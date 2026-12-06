@@ -179,6 +179,11 @@
     <string name="mode_touch_desc">点哪里就点到哪里，像操作自己的手机</string>
     <string name="mode_touch_short">点哪里是哪里</string>
     <string name="mode_touch_phone_short">和用手机一样</string>
+    <string name="mode_native_touch">原生触屏</string>
+    <string name="mode_native_touch_desc">将平板变身 Windows 原生多点触摸屏，支持系统原生滚动、双指缩放与长按右键</string>
+    <string name="mode_native_touch_short">Windows 多点触控</string>
+    <string name="mode_native_touch_unsupported">需 Win10 1809+</string>
+    <string name="mode_native_touch_hint">原生触屏模式下，所有单指与多指手势都会直接交给 Windows 系统原生处理，以下鼠触与模拟滚动选项不生效。</string>
     <string name="play_audio">播放对方的声音</string>
     <string name="play_audio_desc">连接后自动打开声音</string>
     <string name="av_sync">音画同步</string>
@@ -540,6 +545,7 @@
     <string name="tips_trackpad">触控板模式</string>
     <string name="tips_touch">触屏模式</string>
     <string name="tips_passthrough">像操作自己的手机一样</string>
+    <string name="tips_native_touch">Windows 原生触屏模式</string>
     <string name="tips_menu">右侧的圆钮是菜单：键盘、快捷键、操作方式、画质……圆钮可以拖到别处。</string>
     <string name="g_slide">单指滑动</string>
     <string name="g_tap">单击</string>
@@ -566,6 +572,12 @@
     <string name="g_nav_keys_desc">返回、主页、最近任务</string>
     <string name="g_fingers">两个及以上手指</string>
     <string name="g_fingers_desc">也原样传过去：双指缩放、多指手势</string>
+    <string name="g_native_single">单指点击 / 滑动</string>
+    <string name="g_native_single_desc">直接触发 Windows 原生触摸点击、拖动与惯性滚动</string>
+    <string name="g_native_long_press">单指长按</string>
+    <string name="g_native_long_press_desc">出现 Windows 长按圆环后松手即弹出右键菜单</string>
+    <string name="g_native_multi">双指及多指手势</string>
+    <string name="g_native_multi_desc">原样透传给 Windows：双指捏合缩放、系统边缘与多指手势</string>
     <string name="g_menu_keyboard">菜单 → 键盘</string>
 
     <!-- 被控端的提示 -->

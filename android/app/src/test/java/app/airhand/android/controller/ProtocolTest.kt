@@ -106,6 +106,13 @@ class ProtocolTest {
     }
 
     @Test
+    fun touchStreamAndNativeTouchMode() {
+        assertFalse(Input.touch(1, Input.DOWN, 0.25f, 0.75f).has("stream"))
+        assertEquals(2, Input.touch(1, Input.MOVE, 0.5f, 0.5f, stream = 2).getInt("stream"))
+        assertEquals(app.airhand.android.data.TouchMode.NATIVE_TOUCH, app.airhand.android.data.TouchMode.of("native_touch"))
+    }
+
+    @Test
     fun commandsMatchRust() {
         val want = (0 until fixture.getJSONArray("commands").length()).map { fixture.getJSONArray("commands").getJSONObject(it) }
             .associateBy { it.getString("cmd") }

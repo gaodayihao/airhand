@@ -86,6 +86,9 @@ class Gestures(
 
     var mode = Mode.TRACKPAD
 
+    /** 多点触摸时是否在本机画按下水波纹（Windows 原生触屏已有系统反馈时关闭） */
+    var multitouchRipple = true
+
     /** 发相对移动（见类的说明）。只对触控板和触屏方式有用：直通、多点触摸是控制手机，没有光标 */
     var relative = false
 
@@ -176,7 +179,7 @@ class Gestures(
             touchIds.clear()
             touchPos.clear()
             touchDown(p)
-            out.ripple(p.x, p.y)
+            if (multitouchRipple) out.ripple(p.x, p.y)
             return
         }
         kind = Kind.ONE

@@ -36,9 +36,10 @@ object Input {
     fun text(text: String): JSONObject = event("text").put("text", text)
 
     /** 触摸点：`phase` 是 [DOWN] / [MOVE] / [UP] / [CANCEL]，`id` 小于 10 */
-    fun touch(id: Int, phase: String, x: Float, y: Float): JSONObject =
+    fun touch(id: Int, phase: String, x: Float, y: Float, stream: Int = 0): JSONObject =
         event("touch").put("id", id).put("phase", phase)
             .put("x", x.coerceIn(0f, 1f).toDouble()).put("y", y.coerceIn(0f, 1f).toDouble())
+            .apply { if (stream != 0) put("stream", stream) }
 
     /** 系统操作（被控端在 Hello 里列出的） */
     fun system(action: SystemAction): JSONObject = event("system").put("action", action.wire)

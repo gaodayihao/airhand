@@ -40,9 +40,9 @@ internal object JsonFile {
     }
 }
 
-/** 操作方式：自动（电脑用触控板，手机用触屏）/ 触控板 / 触屏 */
+/** 操作方式：自动（电脑用触控板，手机用触屏）/ 触控板 / 触屏 / 原生触屏 */
 enum class TouchMode(val id: String) {
-    AUTO("auto"), TRACKPAD("trackpad"), TOUCH("touch");
+    AUTO("auto"), TRACKPAD("trackpad"), TOUCH("touch"), NATIVE_TOUCH("native_touch");
 
     companion object {
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO

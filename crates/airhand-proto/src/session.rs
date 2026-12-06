@@ -1049,7 +1049,7 @@ pub enum InputEvent {
     #[n(6)]
     ReleaseAll,
     /// 触摸点（只发给 [`HostHello::touch`] 的被控端）。`id` 区分同时按下的手指（小于 [`MAX_TOUCH_POINTS`]），
-    /// 坐标同 `MouseMove`。同一批里的触摸事件是同一时刻的
+    /// 坐标同 `MouseMove`，相对第 `stream` 路画面。同一批里的触摸事件是同一时刻的
     #[n(7)]
     Touch {
         #[n(0)]
@@ -1060,6 +1060,9 @@ pub enum InputEvent {
         x: f32,
         #[n(3)]
         y: f32,
+        #[cbor(n(4), skip_if = "is_zero")]
+        #[serde(default, skip_serializing_if = "is_zero")]
+        stream: u8,
     },
     /// 系统操作（只发被控端在 [`HostHello::actions`] 里列出的）
     #[n(8)]
@@ -1201,6 +1204,41 @@ mod tests {
                 InputEvent::MouseDelta { dx: 1, dy: 1 },
             ]
         );
+    }
+
+    #[test]
+    fn coalesce_preserves_touch_order_and_stream() {
+        let mut v = vec![
+            InputEvent::Touch {
+                id: 0,
+                phase: TouchPhase::Down,
+                x: 0.2,
+                y: 0.3,
+                stream: 0,
+            },
+            InputEvent::Touch {
+                id: 0,
+                phase: TouchPhase::Move,
+                x: 0.4,
+                y: 0.5,
+                stream: 1,
+            },
+            InputEvent::Touch {
+                id: 1,
+                phase: TouchPhase::Down,
+                x: 0.6,
+                y: 0.7,
+                stream: 1,
+            },
+        ];
+        let expected = v.clone();
+        InputEvent::coalesce(&mut v);
+        assert_eq!(v, expected);
+
+        for ev in &expected {
+            let back: InputEvent = minicbor::decode(&minicbor::to_vec(ev).unwrap()).unwrap();
+            assert_eq!(&back, ev);
+        }
     }
 
     /// 手柄：同一个手柄只有摇杆、扳机变了的相邻状态只留最后一个；按钮变了、换了手柄的不合并；序号超出范围的不执行
@@ -1508,6 +1546,14 @@ mod tests {
                 phase: TouchPhase::Cancel,
                 x: 0.0,
                 y: 1.0,
+                stream: 0,
+            },
+            InputEvent::Touch {
+                id: 2,
+                phase: TouchPhase::Move,
+                x: 0.5,
+                y: 0.5,
+                stream: 2,
             },
             InputEvent::System {
                 action: SystemAction::QuickSettings,
@@ -1522,6 +1568,7 @@ mod tests {
                 { "type": "mouseMove", "x": 0.0, "y": 1.0, "stream": 2 },
                 { "type": "mouseButton", "button": "left", "down": true },
                 { "type": "touch", "id": 1, "phase": "cancel", "x": 0.0, "y": 1.0 },
+                { "type": "touch", "id": 2, "phase": "move", "x": 0.5, "y": 0.5, "stream": 2 },
                 { "type": "system", "action": "quickSettings" },
                 { "type": "releaseAll" }
             ])

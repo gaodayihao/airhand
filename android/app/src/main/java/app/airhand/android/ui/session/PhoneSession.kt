@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Keyboard
@@ -142,21 +143,34 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** 手机上看到的操作方式：触控板 / 触屏（控制手机时"触屏"就是直通） */
-private enum class UiMode { TRACKPAD, TOUCH }
+/** 手机上看到的操作方式：触控板 / 触屏 / 原生触屏（控制手机时只有触控板 / 触屏） */
+private enum class UiMode { TRACKPAD, TOUCH, NATIVE_TOUCH }
 
-/** 实际的手势方式："触屏"在对方是手机时是直通，对方能接收多点触摸时每个手指都传过去 */
+private fun isMobileHost(os: OsKind) = os == OsKind.ANDROID || os == OsKind.IOS
+
+/** 实际的手势方式：原生触屏与手机触屏在对方支持触摸时走多点触摸，不支持时回退 */
 private fun gestureMode(m: UiMode, os: OsKind, touch: Boolean) = when {
     m == UiMode.TRACKPAD -> Gestures.Mode.TRACKPAD
-    touch -> Gestures.Mode.MULTITOUCH
-    os == OsKind.ANDROID || os == OsKind.IOS -> Gestures.Mode.PASSTHROUGH
+    m == UiMode.NATIVE_TOUCH -> when {
+        touch -> Gestures.Mode.MULTITOUCH
+        isMobileHost(os) -> Gestures.Mode.PASSTHROUGH
+        else -> Gestures.Mode.TOUCH
+    }
+    isMobileHost(os) -> if (touch) Gestures.Mode.MULTITOUCH else Gestures.Mode.PASSTHROUGH
     else -> Gestures.Mode.TOUCH
 }
 
-private fun initialMode(setting: TouchMode, os: OsKind) = when (setting) {
+private fun initialMode(setting: TouchMode, os: OsKind, touch: Boolean) = when (setting) {
     TouchMode.TRACKPAD -> UiMode.TRACKPAD
     TouchMode.TOUCH -> UiMode.TOUCH
-    TouchMode.AUTO -> if (os == OsKind.ANDROID || os == OsKind.IOS) UiMode.TOUCH else UiMode.TRACKPAD
+    TouchMode.NATIVE_TOUCH -> if (!isMobileHost(os) && touch) UiMode.NATIVE_TOUCH else UiMode.TOUCH
+    TouchMode.AUTO -> if (isMobileHost(os)) UiMode.TOUCH else UiMode.TRACKPAD
+}
+
+private fun UiMode.toSetting() = when (this) {
+    UiMode.TRACKPAD -> TouchMode.TRACKPAD
+    UiMode.TOUCH -> TouchMode.TOUCH
+    UiMode.NATIVE_TOUCH -> TouchMode.NATIVE_TOUCH
 }
 
 private enum class Page { MAIN, VIDEO, AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, HELP }
@@ -202,7 +216,7 @@ fun PhoneSession(
     val touch = hello?.touch == true
     val actions = hello?.actions ?: emptyList()
 
-    var mode by remember(os) { mutableStateOf(initialMode(settings.touchMode, os)) }
+    var mode by remember(os, touch) { mutableStateOf(initialMode(settings.touchMode, os, touch)) }
     var menu by remember { mutableStateOf(false) }
     // 键盘换成了快捷键面板（控制电脑时）；关了键盘再打开是系统键盘
     var shortcutsOpen by remember { mutableStateOf(false) }
@@ -213,7 +227,7 @@ fun PhoneSession(
     // 防窥模式没能打开：菜单关着时也要让用户知道（关掉提示之后再失败一次时重新显示）
     LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
     val gm = gestureMode(mode, os, touch)
-    val tipKey = gm.name.lowercase()
+    val tipKey = if (gm == Gestures.Mode.MULTITOUCH && !isMobileHost(os)) "native_touch" else gm.name.lowercase()
     val showTips = phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
@@ -243,9 +257,10 @@ fun PhoneSession(
     LaunchedEffect(displays, currentDisplay) {
         displays.firstOrNull { it.index == currentDisplay }?.let { view.setRemoteSize(it.width, it.height) }
     }
-    LaunchedEffect(gm) {
+    LaunchedEffect(gm, os) {
         view.gestures.cancel()
         view.gestures.mode = gm
+        view.gestures.multitouchRipple = isMobileHost(os)
         view.showCursor = gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH
     }
 
@@ -382,7 +397,7 @@ fun PhoneSession(
         }
 
         if (showTips && !covered) {
-            GestureTips(gm, onDone = {
+            GestureTips(gm, os, onDone = {
                 app.updateSettings { it.copy(tipsSeen = it.tipsSeen + tipKey) }
             })
         } else if (showGame && GAME_TIPS !in settings.tipsSeen) {
@@ -454,11 +469,15 @@ fun PhoneSession(
                         MouseTouchCategoryPage(
                             session = session,
                             os = os,
+                            touch = touch,
                             mode = mode,
                             settings = settings,
                             debugTouchpadLog = debugTouchpadLog,
                             onDebugTouchpadLog = { debugTouchpadLog = it },
-                            onMode = { mode = it },
+                            onMode = { m ->
+                                mode = m
+                                app.updateSettings { it.copy(touchMode = m.toSetting()) }
+                            },
                             onUpdate = { update -> app.updateSettings(update) },
                         )
                     }
@@ -501,7 +520,7 @@ fun PhoneSession(
                         }
                     }
                     Page.HELP -> SubPage(stringResource(R.string.menu_help), { page = Page.MAIN }) {
-                        GestureHelp(gm)
+                        GestureHelp(gm, os)
                     }
                 }
             }
@@ -781,14 +800,23 @@ private fun MainMenu(
 }
 
 @Composable
-private fun ModeCard(icon: ImageVector, title: String, desc: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun ModeCard(
+    icon: ImageVector,
+    title: String,
+    desc: String,
+    selected: Boolean,
+    modifier: Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     val c = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
+        enabled = enabled,
         shape = RoundedCornerShape(16.dp),
         color = if (selected) c.primaryContainer else c.surfaceContainerHigh,
         border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, c.primary) else null,
-        modifier = modifier,
+        modifier = modifier.alpha(if (enabled) 1f else 0.45f),
     ) {
         Column(Modifier.padding(14.dp)) {
             Icon(icon, null, tint = if (selected) c.primary else c.onSurfaceVariant)
@@ -1184,6 +1212,7 @@ private fun AudioCategoryPage(session: RemoteSession) {
 private fun MouseTouchCategoryPage(
     session: RemoteSession,
     os: OsKind,
+    touch: Boolean,
     mode: UiMode,
     settings: Settings,
     debugTouchpadLog: Boolean,
@@ -1192,21 +1221,45 @@ private fun MouseTouchCategoryPage(
     onUpdate: ((Settings) -> Settings) -> Unit,
 ) {
     val mouseLock by session.mouseLock.collectAsState()
-    val lockable = os != OsKind.ANDROID && os != OsKind.IOS
+    val mobileHost = isMobileHost(os)
+    val lockable = !mobileHost
 
     Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        ModeCard(Icons.Outlined.Mouse, stringResource(R.string.mode_trackpad), stringResource(R.string.mode_trackpad_short), mode == UiMode.TRACKPAD, Modifier.weight(1f)) {
-            onMode(UiMode.TRACKPAD)
-        }
+        ModeCard(
+            Icons.Outlined.Mouse,
+            stringResource(R.string.mode_trackpad),
+            stringResource(R.string.mode_trackpad_short),
+            mode == UiMode.TRACKPAD,
+            Modifier.weight(1f),
+        ) { onMode(UiMode.TRACKPAD) }
         ModeCard(
             Icons.Outlined.TouchApp,
             stringResource(R.string.mode_touch),
-            stringResource(if (os == OsKind.ANDROID) R.string.mode_touch_phone_short else R.string.mode_touch_short),
+            stringResource(if (mobileHost) R.string.mode_touch_phone_short else R.string.mode_touch_short),
             mode == UiMode.TOUCH,
             Modifier.weight(1f),
         ) { onMode(UiMode.TOUCH) }
+        if (!mobileHost) {
+            ModeCard(
+                Icons.Outlined.Gesture,
+                stringResource(R.string.mode_native_touch),
+                stringResource(if (touch) R.string.mode_native_touch_short else R.string.mode_native_touch_unsupported),
+                mode == UiMode.NATIVE_TOUCH,
+                Modifier.weight(1f),
+                enabled = touch,
+            ) { onMode(UiMode.NATIVE_TOUCH) }
+        }
     }
     Spacer(Modifier.height(6.dp))
+    if (mode == UiMode.NATIVE_TOUCH && !mobileHost) {
+        Text(
+            stringResource(R.string.mode_native_touch_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+        )
+        return
+    }
     if (lockable) {
         ToggleRow(
             title = stringResource(if (mouseLock) R.string.menu_mouse_lock_on else R.string.menu_mouse_lock_off),
@@ -1496,7 +1549,7 @@ private fun MenuRow(title: String, desc: String, onClick: () -> Unit) {
 
 // ───────────────────────────── 手势说明 ─────────────────────────────
 
-private fun gestureList(mode: Gestures.Mode): List<Pair<Int, Int>> = when (mode) {
+private fun gestureList(mode: Gestures.Mode, os: OsKind): List<Pair<Int, Int>> = when (mode) {
     Gestures.Mode.TRACKPAD -> listOf(
         R.string.g_slide to R.string.g_move_pointer,
         R.string.g_tap to R.string.g_left_click,
@@ -1522,17 +1575,26 @@ private fun gestureList(mode: Gestures.Mode): List<Pair<Int, Int>> = when (mode)
         R.string.g_nav_keys to R.string.g_nav_keys_desc,
         R.string.g_three_tap to R.string.g_keyboard,
     )
-    Gestures.Mode.MULTITOUCH -> listOf(
-        R.string.g_touch to R.string.g_same_as_phone,
-        R.string.g_fingers to R.string.g_fingers_desc,
-        R.string.g_nav_keys to R.string.g_nav_keys_desc,
-        R.string.g_menu_keyboard to R.string.g_keyboard,
-    )
+    Gestures.Mode.MULTITOUCH -> if (isMobileHost(os)) {
+        listOf(
+            R.string.g_touch to R.string.g_same_as_phone,
+            R.string.g_fingers to R.string.g_fingers_desc,
+            R.string.g_nav_keys to R.string.g_nav_keys_desc,
+            R.string.g_menu_keyboard to R.string.g_keyboard,
+        )
+    } else {
+        listOf(
+            R.string.g_native_single to R.string.g_native_single_desc,
+            R.string.g_native_long_press to R.string.g_native_long_press_desc,
+            R.string.g_native_multi to R.string.g_native_multi_desc,
+            R.string.g_menu_keyboard to R.string.g_keyboard,
+        )
+    }
 }
 
 @Composable
-private fun GestureHelp(mode: Gestures.Mode) {
-    gestureList(mode).forEach { (g, a) ->
+private fun GestureHelp(mode: Gestures.Mode, os: OsKind) {
+    gestureList(mode, os).forEach { (g, a) ->
         Row(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
             Text(stringResource(g), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(130.dp))
             Text(stringResource(a), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1542,7 +1604,7 @@ private fun GestureHelp(mode: Gestures.Mode) {
 
 /** 第一次用某种操作方式时的手势说明 */
 @Composable
-private fun GestureTips(mode: Gestures.Mode, onDone: () -> Unit) {
+private fun GestureTips(mode: Gestures.Mode, os: OsKind, onDone: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
@@ -1557,14 +1619,15 @@ private fun GestureTips(mode: Gestures.Mode, onDone: () -> Unit) {
                         when (mode) {
                             Gestures.Mode.TRACKPAD -> R.string.tips_trackpad
                             Gestures.Mode.TOUCH -> R.string.tips_touch
-                            Gestures.Mode.PASSTHROUGH, Gestures.Mode.MULTITOUCH -> R.string.tips_passthrough
+                            Gestures.Mode.PASSTHROUGH -> R.string.tips_passthrough
+                            Gestures.Mode.MULTITOUCH -> if (isMobileHost(os)) R.string.tips_passthrough else R.string.tips_native_touch
                         },
                     ),
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(horizontal = 24.dp),
                 )
                 Spacer(Modifier.height(8.dp))
-                GestureHelp(mode)
+                GestureHelp(mode, os)
                 Text(
                     stringResource(R.string.tips_menu),
                     style = MaterialTheme.typography.bodySmall,

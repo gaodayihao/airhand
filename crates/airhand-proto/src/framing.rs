@@ -451,6 +451,7 @@ mod tests {
                 phase: TouchPhase::Down,
                 x: 0.25,
                 y: 0.5,
+                stream: 0,
             },
             InputEvent::System {
                 action: SystemAction::Recents,

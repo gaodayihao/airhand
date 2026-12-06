@@ -39,7 +39,9 @@ class GesturesTest {
         override fun pan(dx: Float, dy: Float) {}
         override fun follow() {}
         override fun haptic() {}
-        override fun ripple(x: Float, y: Float) {}
+        override fun ripple(x: Float, y: Float) {
+            ripples++
+        }
         override fun toggleKeyboard() {
             log += "keyboard"
         }
@@ -375,6 +377,20 @@ class GesturesTest {
         assertEquals(8, events.size)
         assertTrue(log.none { it == "keyboard" })
         assertTrue(buttons().isEmpty())
+    }
+
+    private var ripples = 0
+
+    @Test
+    fun multitouchRippleCanBeDisabled() {
+        ripples = 0
+        g.mode = Gestures.Mode.MULTITOUCH
+        g.multitouchRipple = false
+        g.down(p(400f, 250f, id = 0), 0)
+        assertEquals(0, ripples)
+        g.multitouchRipple = true
+        g.down(p(400f, 250f, id = 1), 10)
+        assertEquals(1, ripples)
     }
 
     // ───────────── 开着游戏按键：空白处拖动转视角 ─────────────

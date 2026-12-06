@@ -184,6 +184,11 @@
     <string name="mode_touch_desc">Tap exactly where you want, like on your own phone</string>
     <string name="mode_touch_short">Tap where you want</string>
     <string name="mode_touch_phone_short">Just like your phone</string>
+    <string name="mode_native_touch">Native touch</string>
+    <string name="mode_native_touch_desc">Turns your tablet into a native Windows multi-touch screen with native scrolling, pinch-to-zoom, and long-press right-click</string>
+    <string name="mode_native_touch_short">Windows multi-touch</string>
+    <string name="mode_native_touch_unsupported">Needs Win10 1809+</string>
+    <string name="mode_native_touch_hint">In Native touch mode, all single- and multi-finger gestures are handled directly by Windows, so the mouse and simulated scroll options below do not apply.</string>
     <string name="play_audio">Play the remote sound</string>
     <string name="play_audio_desc">Turn on sound when connected</string>
     <string name="av_sync">A/V sync</string>
@@ -547,6 +552,7 @@
     <string name="tips_trackpad">Trackpad mode</string>
     <string name="tips_touch">Touch mode</string>
     <string name="tips_passthrough">Just like using your own phone</string>
+    <string name="tips_native_touch">Windows native touch mode</string>
     <string name="tips_menu">The round button on the side is the menu: keyboard, shortcuts, touch input, quality… You can drag it out of the way.</string>
     <string name="g_slide">Slide one finger</string>
     <string name="g_tap">Tap</string>
@@ -573,6 +579,12 @@
     <string name="g_nav_keys_desc">Back, Home, Recent apps</string>
     <string name="g_fingers">Two or more fingers</string>
     <string name="g_fingers_desc">Passed through as well: pinch to zoom, multi-finger gestures</string>
+    <string name="g_native_single">Single-finger tap / swipe</string>
+    <string name="g_native_single_desc">Triggers native Windows touch taps, drags, and inertial scrolling</string>
+    <string name="g_native_long_press">Long press</string>
+    <string name="g_native_long_press_desc">Wait for the Windows long-press ring, then release to right-click</string>
+    <string name="g_native_multi">Multi-finger gestures</string>
+    <string name="g_native_multi_desc">Passed directly to Windows: pinch-to-zoom, edge and multi-finger gestures</string>
     <string name="g_menu_keyboard">Menu → Keyboard</string>
 
     <!-- Notices from the host -->

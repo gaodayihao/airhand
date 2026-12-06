@@ -615,6 +615,10 @@ impl Platform for Desktop {
             ?view,
             "desktop session starting"
         );
+        #[cfg(windows)]
+        let touch = crate::host::input::synthetic_touch_supported();
+        #[cfg(not(windows))]
+        let touch = false;
         self.out.send(&HostMsg::Hello(HostHello {
             hostname,
             os,
@@ -623,8 +627,7 @@ impl Platform for Desktop {
             current_display: view.first().map_or(0, |v| v.display),
             codecs,
             platform: PLATFORM,
-            // 桌面被控端只有鼠标键盘：不接收触摸，也没有手机那样的系统操作（快捷键由控制端发按键）
-            touch: false,
+            touch,
             actions: Vec::new(),
             shown: view.iter().map(|v| v.display).collect(),
             // 每个显示器一路：采集、编码各是各的（硬件编码器同时开不了那么多时自己退回软件编码）

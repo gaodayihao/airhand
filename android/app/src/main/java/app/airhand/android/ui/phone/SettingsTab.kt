@@ -736,6 +736,7 @@ fun touchModeName(m: TouchMode): String = stringResource(
         TouchMode.AUTO -> R.string.mode_auto
         TouchMode.TRACKPAD -> R.string.mode_trackpad
         TouchMode.TOUCH -> R.string.mode_touch
+        TouchMode.NATIVE_TOUCH -> R.string.mode_native_touch
     },
 )
 
@@ -745,6 +746,7 @@ fun touchModeDesc(m: TouchMode): String = stringResource(
         TouchMode.AUTO -> R.string.mode_auto_desc
         TouchMode.TRACKPAD -> R.string.mode_trackpad_desc
         TouchMode.TOUCH -> R.string.mode_touch_desc
+        TouchMode.NATIVE_TOUCH -> R.string.mode_native_touch_desc
     },
 )
 

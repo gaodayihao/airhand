@@ -195,26 +195,43 @@ fn run<I: Inject>(mut injector: I, jobs: mpsc::Receiver<Job>, shared: &Shared) {
 }
 
 /// 一个输入事件按哪个显示器换算坐标（`displays` 的第 `i` 项是第 `i` 路画面的，见 `airhand_proto::session` 的"多屏"）：
-/// 绝对移动按它说的那一路（没有这一路的按第 0 路），别的（触摸）按第 0 路；键盘、相对移动用不到它
+/// 绝对移动和触摸按它说的那一路（没有这一路的按第 0 路）；键盘、相对移动用不到它
 fn display_for<'a>(event: &InputEvent, displays: &'a [DisplayInfo]) -> &'a DisplayInfo {
     let stream = match event {
-        InputEvent::MouseMove { stream, .. } => *stream as usize,
+        InputEvent::MouseMove { stream, .. } | InputEvent::Touch { stream, .. } => *stream as usize,
         _ => 0,
     };
     displays.get(stream).unwrap_or(&displays[0])
 }
 
-/// 注入一批输入。太长的文字（见 [`TEXT_PIECE`]）分成小段，会话结束了就不再往下输
+/// 注入一批输入。连续同路画面的触摸事件成帧一次交给注入器；太长的文字（见 [`TEXT_PIECE`]）分成小段，会话结束了就不再往下输
 fn inject<I: Inject>(
     injector: &mut I,
     events: &[InputEvent],
     displays: &[DisplayInfo],
     shared: &Shared,
 ) {
-    for event in events {
+    let mut i = 0;
+    while i < events.len() {
         if shared.closed.load(Ordering::Acquire) {
             return;
         }
+        if let InputEvent::Touch { stream, .. } = &events[i] {
+            let mut j = i + 1;
+            while j < events.len() {
+                if matches!(events[j], InputEvent::Touch { stream: s, .. } if s == *stream) {
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            let display = display_for(&events[i], displays);
+            injector.handle(&events[i..j], display);
+            i = j;
+            continue;
+        }
+        let event = &events[i];
+        i += 1;
         let display = display_for(event, displays);
         let InputEvent::Text { text } = event else {
             injector.handle(std::slice::from_ref(event), display);
@@ -355,7 +372,48 @@ mod tests {
         assert_eq!(display_for(&mv(1), &displays).name, "second");
         assert_eq!(display_for(&mv(0), &displays).name, "test");
         assert_eq!(display_for(&mv(3), &displays).name, "test");
+        let touch = |stream| InputEvent::Touch {
+            id: 0,
+            phase: airhand_proto::session::TouchPhase::Down,
+            x: 0.5,
+            y: 0.5,
+            stream,
+        };
+        assert_eq!(display_for(&touch(1), &displays).name, "second");
+        assert_eq!(display_for(&touch(0), &displays).name, "test");
+        assert_eq!(display_for(&touch(3), &displays).name, "test");
         assert_eq!(display_for(&key("KeyA", true), &displays).name, "test");
+    }
+
+    #[test]
+    fn contiguous_touch_events_on_same_stream_are_batched() {
+        let touch = |id, stream| InputEvent::Touch {
+            id,
+            phase: airhand_proto::session::TouchPhase::Move,
+            x: 0.1 * id as f32,
+            y: 0.2,
+            stream,
+        };
+        let batch = vec![
+            touch(0, 0),
+            touch(1, 0),
+            touch(2, 1),
+            key("KeyA", true),
+            touch(3, 1),
+        ];
+        let second = DisplayInfo {
+            index: 1,
+            name: "second".into(),
+            x: 1920,
+            ..display()
+        };
+        let (mut thread, probe) = start();
+        probe.permit(4);
+        thread.handle(batch, &[display(), second]);
+        assert_eq!(probe.next(), Call::Input(vec![touch(0, 0), touch(1, 0)]));
+        assert_eq!(probe.next(), Call::Input(vec![touch(2, 1)]));
+        assert_eq!(probe.next(), Call::Input(vec![key("KeyA", true)]));
+        assert_eq!(probe.next(), Call::Input(vec![touch(3, 1)]));
     }
 
     /// 会话把输入交出去就返回，注入器还卡在前一批上也一样；注入的顺序就是交来的顺序

@@ -179,8 +179,13 @@ fn main() {
     }
 
     std::thread::sleep(Duration::from_secs(secs / 2));
-    let touch_ev =
-        |id: u8, phase: TouchPhase, x: f32, y: f32| InputEvent::Touch { id, phase, x, y };
+    let touch_ev = |id: u8, phase: TouchPhase, x: f32, y: f32| InputEvent::Touch {
+        id,
+        phase,
+        x,
+        y,
+        stream: 0,
+    };
     if let (Some((x, y)), true) = (tap, touch) {
         println!("touch tap at {x},{y}");
         input(vec![touch_ev(0, TouchPhase::Down, x, y)]);

@@ -53,6 +53,7 @@ fn inputs() -> Vec<InputEvent> {
             phase: TouchPhase::Down,
             x: 0.25,
             y: 0.75,
+            stream: 0,
         },
         InputEvent::System {
             action: SystemAction::Back,
