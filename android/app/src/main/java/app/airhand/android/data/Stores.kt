@@ -100,7 +100,7 @@ data class Settings(
      * 对方把光标画进了画面里时（拖动、缩放窗口等）也画本机的光标：跟手，只是和画面里的那个一起有两个。
      * 关掉时只看画面里的（见 [app.airhand.android.ui.session.RemoteView]）
      */
-    val localCursor: Boolean = true,
+    val localCursor: Boolean = false,
     /** 外接鼠标的滚轮反过来滚（屏幕上的双指滑动不变） */
     val reverseWheel: Boolean = false,
     /** 外接鼠标滚轮的速度：百分比，[WHEEL_SPEED_MIN]..[WHEEL_SPEED_MAX] */

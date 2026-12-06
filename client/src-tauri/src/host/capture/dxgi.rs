@@ -398,6 +398,7 @@ const DESKTOP_FORMATS: [DXGI_FORMAT; 2] =
     [DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT];
 
 pub struct DxgiCapturer {
+    index: u8,
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
     dup: IDXGIOutputDuplication,
@@ -507,6 +508,7 @@ impl DxgiCapturer {
                 tracing::info!(index, ?rotation, "the display is rotated");
             }
             Ok(Self {
+                index,
                 device,
                 ctx,
                 dup,
@@ -571,6 +573,12 @@ enum Copied {
     Staging(ID3D11Texture2D, u32, u32),
 }
 
+impl Drop for DxgiCapturer {
+    fn drop(&mut self) {
+        crate::host::cursor_suppress::set_in_frame(self.index, false);
+    }
+}
+
 impl Capturer for DxgiCapturer {
     fn next(
         &mut self,
@@ -578,6 +586,9 @@ impl Capturer for DxgiCapturer {
         pool: &mut FramePool,
         draw: bool,
     ) -> Result<CaptureUpdate> {
+        if draw {
+            crate::host::cursor_suppress::set_in_frame(self.index, false);
+        }
         if !draw {
             self.drawn_fresh = false;
         } else if !self.drawn_fresh
@@ -621,18 +632,33 @@ impl Capturer for DxgiCapturer {
             self.pointer.pos = pos;
         }
         if info.LastMouseUpdateTime != 0 || !self.hw_cursor {
-            let visibility = if self.hw_cursor {
+            let raw_visibility = if self.hw_cursor {
                 CursorVisibility::Shown
             } else {
                 software_cursor(&self.desktop)
             };
+            let want_suppress = raw_visibility == CursorVisibility::InFrame
+                && !draw
+                && !crate::host::desktop::input_is_secure();
+            let suppressed = crate::host::cursor_suppress::set_in_frame(self.index, want_suppress);
+            let visibility = if suppressed {
+                CursorVisibility::Shown
+            } else {
+                raw_visibility
+            };
             update.cursor_visibility = Some(visibility);
             // 硬件光标不在这块显示器上、显示着：它在别的显示器上（见 software_cursor）。同时看好几个显示器时
-            // 这块显示器报的不算数（见 CursorSnapshot::here）
-            update.cursor_here = Some(self.hw_cursor || visibility != CursorVisibility::Shown);
+            // 这块显示器报的不算数（见 CursorSnapshot::here）。这里按未抑制前的 raw_visibility 判定归属。
+            update.cursor_here = Some(self.hw_cursor || raw_visibility != CursorVisibility::Shown);
         }
-        if info.PointerShapeBufferSize > 0 {
-            update.cursor_shape = self.pointer_shape(info.PointerShapeBufferSize);
+        if info.PointerShapeBufferSize > 0 && !crate::host::cursor_suppress::is_active() {
+            if let Some(shape) = self.pointer_shape(info.PointerShapeBufferSize) {
+                let ignore_blank = crate::host::cursor_suppress::should_ignore_transparent_shape()
+                    && crate::host::cursor_suppress::is_fully_transparent(&shape);
+                if !ignore_blank {
+                    update.cursor_shape = Some(shape);
+                }
+            }
             pointer_changed = true;
         }
 

@@ -5,6 +5,8 @@ pub mod capture;
 pub(crate) mod clock;
 mod cursor;
 #[cfg(windows)]
+pub(crate) mod cursor_suppress;
+#[cfg(windows)]
 pub(crate) mod desktop;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod dock;
@@ -246,6 +248,9 @@ async fn run(
 ) {
     // 上次意外退出时虚拟显示器还启用着、防窥撤下的本机显示器还没放回来：先恢复，再接会话
     let _ = tokio::task::spawn_blocking(virtual_display::recover).await;
+    // 上次意外退出时若透明光标抑制未清理：先兜底恢复一次系统光标并安装 panic hook
+    #[cfg(windows)]
+    let _ = tokio::task::spawn_blocking(cursor_suppress::recover_on_startup).await;
     let events = Arc::new(TrayStatus {
         hub,
         gate: gate.clone(),

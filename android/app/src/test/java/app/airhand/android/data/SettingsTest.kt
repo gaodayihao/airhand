@@ -7,14 +7,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsTest {
-    /** 拖动窗口时显示本地光标：默认打开（保存的设置里没有这一项也是打开），关掉之后记得住 */
+    /** 拖动窗口时显示本地光标：默认关闭（保存的设置里没有这一项也是关闭），打开之后记得住 */
     @Test
-    fun localCursorIsOnByDefaultAndRemembered() {
-        assertTrue(Settings().localCursor)
-        assertTrue(Settings.parse(JSONObject().put("navKeys", false)).localCursor)
-        val off = Settings(localCursor = false)
-        assertFalse(Settings.parse(off.toJson()).localCursor)
-        assertEquals(off, Settings.parse(off.toJson()))
+    fun localCursorIsOffByDefaultAndRemembered() {
+        assertFalse(Settings().localCursor)
+        assertFalse(Settings.parse(JSONObject().put("navKeys", false)).localCursor)
+        val on = Settings(localCursor = true)
+        assertTrue(Settings.parse(on.toJson()).localCursor)
+        assertEquals(on, Settings.parse(on.toJson()))
     }
 
     /** 外接鼠标滚轮与双指滑动偏好：默认值、范围校验与持久化 */

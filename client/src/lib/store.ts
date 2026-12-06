@@ -96,12 +96,12 @@ export function loadEnhance(): EnhanceLevel {
   }
 }
 
-/** 本地光标的设置（读不到就是打开） */
+/** 本地光标的设置（读不到就是关闭） */
 export function loadLocalCursor(): boolean {
   try {
-    return globalThis.localStorage?.getItem(LOCAL_CURSOR_KEY) !== "0";
+    return globalThis.localStorage?.getItem(LOCAL_CURSOR_KEY) === "1";
   } catch {
-    return true;
+    return false;
   }
 }
 
