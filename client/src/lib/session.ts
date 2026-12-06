@@ -42,13 +42,14 @@ import {
   type SystemAction,
   type FileEntry,
   type FileError,
+  type WindowCanvasTargets,
 } from "./api";
 import { download as downloadFiles, LocalFiles } from "./files";
 import * as media from "./media";
 import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
-import { RemoteInput } from "./input";
+import { RemoteInput, type Locate } from "./input";
 import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
 import type { AvSyncStats } from "./avsync";
 import { bestCodec, codecUsable } from "./codec";
@@ -58,7 +59,7 @@ import { CODEC_LABEL } from "./presets";
 import { store } from "./store";
 import { fitSize, viewMaxShort } from "./fit";
 import { renderPlan, type Area, type EnhanceLevel } from "./enhance";
-import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
+import { hitTest, layoutTiles, mapOverflowAcrossDisplays, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
 import { ViewScroll } from "./scroll-style";
 
@@ -281,6 +282,7 @@ export class RemoteSession implements GamepadTarget {
   private interactive = false;
   private visible = true;
   private readonly input: RemoteInput;
+  private hookUnsubs: (() => void)[] = [];
   /** 原始大小显示时画面跟着指针移动（只在主窗口：弹出窗口总是按窗口大小显示） */
   private readonly scroller = new ViewScroll(
     () => (this.nativeScale && this.zoom === 1 && !this.input.relative && !this.input.gamePaused ? store.get().scrollStyle : "bar"),
@@ -339,10 +341,29 @@ export class RemoteSession implements GamepadTarget {
         this.videoSync = sync;
       },
     });
-    this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
+    this.input = this.newInput(
+      this.screen,
+      (x, y) => this.locate(x, y),
+      "main",
+      (x, y) => this.outsideMain(x, y),
+    );
     this.swapCtrlCommand = saved?.swapCtrlCommand ?? false;
     // 这台电脑上次用的鼠标模式（不算换：不用告诉谁）。之后用户换了（菜单、快捷键）：告诉对方画不画光标、记下来
     this.input.setMode(saved?.mouse ?? "auto", false);
+    if (api.keyboardHook) {
+      this.hookUnsubs = [
+        api.keyboardHook.onKey(({ label, code, down }) => {
+          if (this.disposed) return;
+          const target = this.inputForLabel(label);
+          if (target?.interactive) target.handleHookKey(code, down);
+        }),
+        api.keyboardHook.onRelease(({ label }) => {
+          if (this.disposed) return;
+          const target = this.inputForLabel(label);
+          if (target?.interactive) target.releaseAll();
+        }),
+      ];
+    }
     this.audio.onClock = (hostUs, localMs, appliedMs) => this.view.audioClock(hostUs, localMs, appliedMs);
     this.audio.onUnsupported = () => {
       this.notice = { kind: "noOpus" };
@@ -356,7 +377,12 @@ export class RemoteSession implements GamepadTarget {
    * 一个画面（主窗口的，或者弹出窗口的，见 popout.ts）上的鼠标键盘。`locate`：指针在第几路画面上的哪里。
    * 几个画面的鼠标模式是同一个：在哪个画面上换了（快捷键），别的也跟着换
    */
-  private newInput(screen: HTMLElement, locate: (x: number, y: number) => { x: number; y: number; stream: number }) {
+  private newInput(
+    screen: HTMLElement,
+    locate: Locate,
+    sourceLabel: string,
+    isOutside: (x: number, y: number) => boolean,
+  ) {
     const input = new RemoteInput(
       screen,
       () => this.sid !== null && !this.disposed,
@@ -365,6 +391,9 @@ export class RemoteSession implements GamepadTarget {
       },
       locate,
     );
+    input.isOutside = isOutside;
+    input.locateOutside = (clientX, clientY, localHit) =>
+      this.locateCrossWindow(sourceLabel, clientX, clientY, localHit.stream);
     // 鼠标切换了绝对 / 相对、锁定了 / 解除了：本机指针显示与否、工具栏的状态跟着变
     input.onModeChange = () => {
       this.applyCursor();
@@ -408,7 +437,12 @@ export class RemoteSession implements GamepadTarget {
   private emit() {
     // 弹出窗口里的画面：连着的时候就能操作（主窗口的由 CanvasHost 管，见 setInteractive）
     const live = this.state === "live" && !this.disposed;
-    for (const d of this.popouts.values()) if (d.input.interactive !== live) d.input.interactive = live;
+    for (const d of this.popouts.values()) {
+      if (d.input.interactive !== live) {
+        d.input.interactive = live;
+        this.reportCanvasFocus(d.popout.label, live);
+      }
+    }
     this.version++;
     for (const l of this.listeners) l();
   }
@@ -626,6 +660,9 @@ export class RemoteSession implements GamepadTarget {
     this.disposed = true;
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);
+    this.hookUnsubs?.forEach((u) => u());
+    this.hookUnsubs = [];
+    this.reportCanvasFocus("main", false);
     this.input.dispose();
     this.view.dispose();
     clearTimeout(this.viewTimer);
@@ -1179,12 +1216,85 @@ export class RemoteSession implements GamepadTarget {
     return hit ? { x: hit.x, y: hit.y, stream: main[hit.index] } : { x: 0, y: 0, stream: main[0] ?? 0 };
   }
 
+  private outsideMain(x: number, y: number): boolean {
+    const main = this.mainStreams;
+    return !main.some((i) => {
+      const r = this.canvases[i]?.getBoundingClientRect();
+      return r && x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height;
+    });
+  }
+
   /** 指针（弹出窗口里的坐标）在那个窗口的画面上的哪里 */
   private locatePopout(popout: Popout, x: number, y: number): { x: number; y: number; stream: number } {
     const i = this.canvasHome.indexOf(popout);
     const c = this.canvases[i];
     const hit = c ? hitTest([c.getBoundingClientRect()], x, y) : null;
     return hit ? { x: hit.x, y: hit.y, stream: i } : { x: 0, y: 0, stream: Math.max(0, i) };
+  }
+
+  private outsidePopout(popout: Popout, x: number, y: number): boolean {
+    const i = this.canvasHome.indexOf(popout);
+    const r = this.canvases[i]?.getBoundingClientRect();
+    return !r || x < r.left || x > r.left + r.width || y < r.top || y > r.top + r.height;
+  }
+
+  /**
+   * 拖动窗口越出当前画布边界时，跨主窗口 + 所有 Popout 窗口的物理位置命中目标画面；
+   * 若落在桌面窗口间隙中，则按远端 DisplayInfo 拓扑映射至相邻已开启的流。
+   * 仅在当前开启多路画面时生效，单屏查看模式返回 null（保持贴边）。
+   */
+  private locateCrossWindow(
+    sourceLabel: string,
+    clientX: number,
+    clientY: number,
+    fallbackStream: number,
+  ): Promise<{ x: number; y: number; stream: number } | null> | null {
+    const count = this.streamCount;
+    if (count <= 1) return null;
+
+    const streamByDisplay = new Map<number, number>();
+    for (let s = 0; s < count; s++) {
+      const d = this.shown[s];
+      if (d !== undefined && d < this.displays.length) streamByDisplay.set(d, s);
+    }
+    const sourceDisplayIdx = this.shown[fallbackStream] ?? 0;
+
+    if (api.locateGlobalPointer) {
+      const targets: WindowCanvasTargets[] = [];
+      const mainRects = this.mainStreams
+        .filter((s) => s < count && this.canvases[s])
+        .map((s) => {
+          const r = this.canvases[s].getBoundingClientRect();
+          return { stream: s, left: r.left, top: r.top, width: r.width, height: r.height };
+        });
+      if (mainRects.length > 0) targets.push({ label: "main", rects: mainRects });
+
+      for (const d of this.popouts.values()) {
+        const s = this.canvasHome.indexOf(d.popout);
+        if (s >= 0 && s < count && this.canvases[s]) {
+          const r = this.canvases[s].getBoundingClientRect();
+          targets.push({
+            label: d.popout.label,
+            rects: [{ stream: s, left: r.left, top: r.top, width: r.width, height: r.height }],
+          });
+        }
+      }
+
+      return api.locateGlobalPointer(targets, sourceLabel, fallbackStream).then((res) => {
+        if (!res) return null;
+        if (res.kind === "hit") return { stream: res.stream, x: res.x, y: res.y };
+        const srcDisp = this.shown[res.stream] ?? sourceDisplayIdx;
+        return mapOverflowAcrossDisplays(this.displays, srcDisp, res.nx, res.ny, streamByDisplay);
+      });
+    }
+
+    // 非 Windows 桌面端或网页版兜底：按本地 CSS 越界比例结合远端拓扑映射
+    const c = this.canvases[fallbackStream];
+    if (!c) return null;
+    const r = c.getBoundingClientRect();
+    const nx = (clientX - r.left) / Math.max(1, r.width);
+    const ny = (clientY - r.top) / Math.max(1, r.height);
+    return Promise.resolve(mapOverflowAcrossDisplays(this.displays, sourceDisplayIdx, nx, ny, streamByDisplay));
   }
 
   /**
@@ -1549,7 +1659,12 @@ export class RemoteSession implements GamepadTarget {
 
   /** 弹出窗口准备好了：这个显示器的画面换过去，挂上鼠标键盘 */
   private attachPopout(name: string, popout: Popout) {
-    const input = this.newInput(popout.screen, (x, y) => this.locatePopout(popout, x, y));
+    const input = this.newInput(
+      popout.screen,
+      (x, y) => this.locatePopout(popout, x, y),
+      popout.label,
+      (x, y) => this.outsidePopout(popout, x, y),
+    );
     input.setMode(this.input.mode, false);
     input.setRemoteCursorHidden(!this.cursorVisible);
     const d: Detached = { name, popout, input };
@@ -1566,6 +1681,8 @@ export class RemoteSession implements GamepadTarget {
     this.releaseAll();
     this.popoutsChanged();
     popout.focus();
+    input.focus();
+    this.reportCanvasFocus(popout.label, this.state === "live" && !this.disposed);
   }
 
   /** 关掉 name 的弹出窗口（不重新摆画面，调用的地方接着摆）。在那边按着的键、鼠标键让对方都放开 */
@@ -1573,10 +1690,14 @@ export class RemoteSession implements GamepadTarget {
     const d = this.popouts.get(name);
     if (!d) return;
     this.popouts.delete(name);
+    this.reportCanvasFocus(d.popout.label, false);
     d.input.dispose();
     d.popout.onClosed = null;
     d.popout.close();
     this.releaseAll();
+    if (this.interactive && this.state === "live" && !this.disposed) {
+      this.reportCanvasFocus("main", true);
+    }
   }
 
   /** 弹出 / 放回了显示器：重新摆好画面，马上告诉对方看哪几个、每一路要多大 */
@@ -1606,7 +1727,11 @@ export class RemoteSession implements GamepadTarget {
   /** 切到第 index 个显示器的弹出窗口 */
   focusPopout(index: number) {
     const name = this.displays[index]?.name;
-    if (name !== undefined) this.popouts.get(name)?.popout.focus();
+    const d = name !== undefined ? this.popouts.get(name) : undefined;
+    if (d) {
+      d.popout.focus();
+      d.input.focus();
+    }
   }
 
   setClipboardSync(v: boolean) {
@@ -1724,6 +1849,14 @@ export class RemoteSession implements GamepadTarget {
   }
 
   focus() { this.input.focus(); }
+  reportCanvasFocus(label: string, focused: boolean) {
+    void api.keyboardHook?.setCanvasFocus(label, focused);
+  }
+  private inputForLabel(label: string): RemoteInput | null {
+    if (label === "main") return this.input;
+    for (const d of this.popouts.values()) if (d.popout.label === label) return d.input;
+    return null;
+  }
   private releaseAll() { this.input.releaseAll(); }
   private enqueue(events: InputEvent[], urgent: boolean) { this.input.enqueue(events, urgent); }
 }

@@ -88,3 +88,52 @@ export function hitTest(
     y: clamp((y - r.top) / Math.max(1, r.height)),
   };
 }
+
+/**
+ * 当拖动指针超出源显示器画布（[0, 1] 外）时，按远端 `DisplayInfo` 的虚拟桌面拓扑映射为当前已开启的某路流与归一化坐标：
+ * - 先在已开启的流里找包含该虚拟桌面坐标的显示器；
+ * - 落在显示器之间的空白区域时，找距离虚拟坐标最近的一块已开启显示器并贴边；
+ * - 若只开启了 1 路流（单屏查看模式），自然贴边截断在当前流，不会越权切换。
+ */
+export function mapOverflowAcrossDisplays(
+  displays: Placed[],
+  sourceDisplayIdx: number,
+  nx: number,
+  ny: number,
+  streamByDisplay: ReadonlyMap<number, number>,
+): { stream: number; x: number; y: number } | null {
+  if (streamByDisplay.size === 0) return null;
+  const dSrc = displays[sourceDisplayIdx];
+  if (!dSrc) return null;
+  const vx = dSrc.x + nx * Math.max(1, dSrc.width);
+  const vy = dSrc.y + ny * Math.max(1, dSrc.height);
+  const clamp = (v: number) => Math.min(1, Math.max(0, v));
+
+  let bestDisplay = -1;
+  let bestStream = 0;
+  let bestDist = Infinity;
+
+  for (const [dispIdx, stream] of streamByDisplay) {
+    const d = displays[dispIdx];
+    if (!d) continue;
+    const w = Math.max(1, d.width);
+    const h = Math.max(1, d.height);
+    const dx = Math.max(d.x - vx, 0, vx - (d.x + w));
+    const dy = Math.max(d.y - vy, 0, vy - (d.y + h));
+    const dist = dx * dx + dy * dy;
+    // 若坐标正好压在两屏接缝上，优先切换到另一块相邻屏
+    if (dist < bestDist || (dist === 0 && bestDist === 0 && dispIdx !== sourceDisplayIdx)) {
+      bestDist = dist;
+      bestDisplay = dispIdx;
+      bestStream = stream;
+    }
+  }
+
+  if (bestDisplay < 0) return null;
+  const target = displays[bestDisplay];
+  return {
+    stream: bestStream,
+    x: clamp((vx - target.x) / Math.max(1, target.width)),
+    y: clamp((vy - target.y) / Math.max(1, target.height)),
+  };
+}

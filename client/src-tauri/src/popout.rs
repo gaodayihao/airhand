@@ -12,6 +12,7 @@
 //! 弹出的窗口带系统的标题栏（不像控制台是无边框的），全屏就是窗口本身的全屏：没有控制台那样被拖动边缘
 //! 改大小拦住顶端的问题（见 [`crate::fullscreen`]）。macOS 上是系统全屏（单独的桌面空间）。
 
+use serde::{Deserialize, Serialize};
 use tauri::webview::{Color, NewWindowFeatures, NewWindowResponse};
 use tauri::{
     AppHandle, Manager, Monitor, PhysicalPosition, PhysicalSize, Url, WebviewUrl, WebviewWindow,
@@ -105,6 +106,134 @@ pub fn close_all(app: &AppHandle) {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct CanvasRect {
+    pub stream: u8,
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WindowCanvasTargets {
+    pub label: String,
+    pub rects: Vec<CanvasRect>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum GlobalPointerResult {
+    Hit { stream: u8, x: f64, y: f64 },
+    Overflow { stream: u8, nx: f64, ny: f64 },
+}
+
+#[derive(Debug, Clone)]
+struct PhysicalCanvasRect<'a> {
+    label: &'a str,
+    stream: u8,
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+}
+
+fn locate_in_physical_rects(
+    pt_x: f64,
+    pt_y: f64,
+    rects: &[PhysicalCanvasRect<'_>],
+    source_label: Option<&str>,
+    source_stream: Option<u8>,
+) -> Option<GlobalPointerResult> {
+    let mut source_rect: Option<&PhysicalCanvasRect<'_>> = None;
+    for r in rects {
+        if source_rect.is_none()
+            && source_label.is_some_and(|l| l == r.label)
+            && source_stream.is_none_or(|s| s == r.stream)
+        {
+            source_rect = Some(r);
+        }
+        let w = r.width.max(1.0);
+        let h = r.height.max(1.0);
+        if pt_x >= r.left && pt_x <= r.left + w && pt_y >= r.top && pt_y <= r.top + h {
+            return Some(GlobalPointerResult::Hit {
+                stream: r.stream,
+                x: ((pt_x - r.left) / w).clamp(0.0, 1.0),
+                y: ((pt_y - r.top) / h).clamp(0.0, 1.0),
+            });
+        }
+    }
+    let src = source_rect.or_else(|| {
+        source_label.and_then(|l| rects.iter().find(|r| r.label == l))
+    })?;
+    let w = src.width.max(1.0);
+    let h = src.height.max(1.0);
+    Some(GlobalPointerResult::Overflow {
+        stream: src.stream,
+        nx: (pt_x - src.left) / w,
+        ny: (pt_y - src.top) / h,
+    })
+}
+
+/// 查询当前全局物理光标是否落在主窗或任意弹出窗口的远程画面矩形内，否则返回相对起始画布的未截断越界比例坐标。
+#[cfg(windows)]
+pub fn locate_global_pointer(
+    app: &AppHandle,
+    targets: &[WindowCanvasTargets],
+    source_label: Option<&str>,
+    source_stream: Option<u8>,
+) -> Option<GlobalPointerResult> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let mut pt = POINT::default();
+    unsafe { GetCursorPos(&mut pt) }.ok()?;
+
+    let mut physical = Vec::new();
+    for target in targets {
+        if target.label != crate::CONSOLE && !target.label.starts_with(PREFIX) {
+            continue;
+        }
+        let Some(win) = app.get_webview_window(&target.label) else {
+            continue;
+        };
+        let Ok(pos) = win.inner_position() else {
+            continue;
+        };
+        let Ok(scale) = win.scale_factor() else {
+            continue;
+        };
+        for r in &target.rects {
+            physical.push(PhysicalCanvasRect {
+                label: &target.label,
+                stream: r.stream,
+                left: pos.x as f64 + r.left * scale,
+                top: pos.y as f64 + r.top * scale,
+                width: (r.width * scale).max(1.0),
+                height: (r.height * scale).max(1.0),
+            });
+        }
+    }
+
+    locate_in_physical_rects(
+        f64::from(pt.x),
+        f64::from(pt.y),
+        &physical,
+        source_label,
+        source_stream,
+    )
+}
+
+#[cfg(not(windows))]
+pub fn locate_global_pointer(
+    _app: &AppHandle,
+    _targets: &[WindowCanvasTargets],
+    _source_label: Option<&str>,
+    _source_stream: Option<u8>,
+) -> Option<GlobalPointerResult> {
+    None
+}
+
 /// 新窗口放在哪：本机有好几个显示器时放到控制台不在、也还没有弹出窗口的那个显示器上（都有了就是控制台不在的那个），
 /// 只有一个显示器时放在控制台所在的显示器上。占那个显示器可用区域的 [`SHARE`]，居中
 fn place(app: &AppHandle, window: &WebviewWindow) {
@@ -159,6 +288,60 @@ mod tests {
         assert_eq!(
             label(&format!("about:blank#popout-{}", "a".repeat(64))),
             None
+        );
+    }
+
+    #[test]
+    fn locate_hits_mixed_dpi_main_and_popout_and_overflows_gap() {
+        // 主窗口在 150% DPI 屏上，物理原点 (0, 0)，画布 CSS (0, 0, 1000, 600) -> 物理 (0, 0, 1500, 900)
+        // Popout 在 100% DPI 副屏上，物理原点 (1920, 0)，画布 CSS (0, 50, 1280, 720) -> 物理 (1920, 50, 1280, 720)
+        let rects = vec![
+            PhysicalCanvasRect {
+                label: "main",
+                stream: 0,
+                left: 0.0,
+                top: 0.0,
+                width: 1000.0 * 1.5,
+                height: 600.0 * 1.5,
+            },
+            PhysicalCanvasRect {
+                label: "popout-1",
+                stream: 1,
+                left: 1920.0,
+                top: 50.0,
+                width: 1280.0,
+                height: 720.0,
+            },
+        ];
+
+        // 命中 Popout 中点
+        assert_eq!(
+            locate_in_physical_rects(2560.0, 410.0, &rects, Some("main"), Some(0)),
+            Some(GlobalPointerResult::Hit {
+                stream: 1,
+                x: 0.5,
+                y: 0.5,
+            })
+        );
+
+        // 从 Popout 拖回主窗口内部
+        assert_eq!(
+            locate_in_physical_rects(750.0, 450.0, &rects, Some("popout-1"), Some(1)),
+            Some(GlobalPointerResult::Hit {
+                stream: 0,
+                x: 0.5,
+                y: 0.5,
+            })
+        );
+
+        // 落在两窗口之间空白缝隙 (1650, 450)：相对主窗口 stream 0 的未截断比例为 nx = 1.1, ny = 0.5
+        assert_eq!(
+            locate_in_physical_rects(1650.0, 450.0, &rects, Some("main"), Some(0)),
+            Some(GlobalPointerResult::Overflow {
+                stream: 0,
+                nx: 1.1,
+                ny: 0.5,
+            })
         );
     }
 }

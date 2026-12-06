@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
+import { hitTest, layoutTiles, mapOverflowAcrossDisplays, placeDisplays } from "../src/lib/screens.ts";
 
 const d = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
 
@@ -68,4 +68,46 @@ test("指针落在哪一路画面上：里面就是它，缝里、外面时找�
   // 外面：最近的那一块的边上
   assert.deepEqual(hitTest(rects, -20, 120), { index: 0, x: 0, y: 1 });
   assert.equal(hitTest([], 0, 0), null);
+});
+
+test("拓扑越界映射：左右/上下/不同分辨率拼接正确跨屏，单屏查看模式保持贴边截断", () => {
+  // 屏 0: 1920x1080@(0,0), 屏 1: 2560x1440@(1920,-180)（右偏上）
+  const displays = [d(0, 0, 1920, 1080), d(1920, -180, 2560, 1440)];
+  const both = new Map([[0, 0], [1, 1]]);
+
+  // 从屏 0 右边缘向右拖出 (nx = 1.5, ny = 0.5 -> vx = 2880, vy = 540)，落入屏 1
+  const rightHit = mapOverflowAcrossDisplays(displays, 0, 1.5, 0.5, both);
+  assert.ok(rightHit);
+  assert.equal(rightHit.stream, 1);
+  assert.ok(Math.abs(rightHit.x - (2880 - 1920) / 2560) < 1e-9);
+  assert.ok(Math.abs(rightHit.y - (540 - -180) / 1440) < 1e-9);
+
+  // 从屏 1 左边缘向左拖回 (nx = -0.25, ny = 0.5 -> vx = 1280, vy = 540)，落入屏 0
+  const leftHit = mapOverflowAcrossDisplays(displays, 1, -0.25, 0.5, both);
+  assert.ok(leftHit);
+  assert.equal(leftHit.stream, 0);
+  assert.ok(Math.abs(leftHit.x - 1280 / 1920) < 1e-9);
+  assert.ok(Math.abs(leftHit.y - 0.5) < 1e-9);
+
+  // 上下拼接：屏 1 在屏 0 上方
+  const vertical = [d(0, 0, 1920, 1080), d(0, -1080, 1920, 1080)];
+  assert.deepEqual(mapOverflowAcrossDisplays(vertical, 0, 0.5, -0.5, both), {
+    stream: 1,
+    x: 0.5,
+    y: 0.5,
+  });
+
+  // 落在两屏边缘外空白处：向距离最近的那块屏贴边
+  const gapHit = mapOverflowAcrossDisplays(displays, 0, 1.2, -0.5, both);
+  assert.ok(gapHit);
+  assert.equal(gapHit.stream, 1);
+  assert.equal(gapHit.y, 0);
+
+  // 单屏查看模式（仅开启屏 0）：向屏 1 方向拖出依然贴边在 stream 0
+  const single = new Map([[0, 0]]);
+  assert.deepEqual(mapOverflowAcrossDisplays(displays, 0, 1.5, 0.5, single), {
+    stream: 0,
+    x: 1,
+    y: 0.5,
+  });
 });

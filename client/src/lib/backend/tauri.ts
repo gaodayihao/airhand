@@ -6,7 +6,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { Backend, PopoutFrames, SavedDevice, ServerConfig, ServerSettings, UpdateStatus, Updates, WindowFrame } from "../api";
+import type {
+  Backend,
+  GlobalPointerResult,
+  KeyboardHook,
+  PopoutFrames,
+  SavedDevice,
+  ServerConfig,
+  ServerSettings,
+  UpdateStatus,
+  Updates,
+  WindowCanvasTargets,
+  WindowFrame,
+} from "../api";
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
 
@@ -61,12 +73,27 @@ const serverSettings: ServerSettings = {
   set: (server, fingerprint) => invoke<ServerConfig>("set_server_config", { server, fingerprint }),
 };
 
+const keyboardHook: KeyboardHook = {
+  setEnabled: (enabled) =>
+    invoke<void>("set_keyboard_hook_enabled", { enabled }).catch((e) =>
+      console.warn("set_keyboard_hook_enabled failed", e),
+    ),
+  setCanvasFocus: (label, focused) =>
+    invoke<void>("set_remote_canvas_focus", { label, focused }).catch((e) =>
+      console.warn("set_remote_canvas_focus failed", e),
+    ),
+  onKey: (cb) => unlistenLater(listen<{ label: string; code: string; down: boolean }>("hook-key", (e) => cb(e.payload))),
+  onRelease: (cb) => unlistenLater(listen<{ label: string }>("hook-release", (e) => cb(e.payload))),
+  onSuspended: (cb) => unlistenLater(listen<{ label: string; suspended: boolean }>("hook-suspended", (e) => cb(e.payload))),
+};
+
 class DesktopConsole extends ConsoleLink implements Backend {
   readonly kind = "desktop" as const;
   readonly frame = windowFrame();
   readonly popouts = popoutFrames;
   readonly updates = updates;
   readonly serverSettings = serverSettings;
+  readonly keyboardHook = keyboardHook;
 
   constructor() {
     super(() => invoke<string>("console_url"));
@@ -111,6 +138,17 @@ class DesktopConsole extends ConsoleLink implements Backend {
       }),
     );
   }
+
+  readonly locateGlobalPointer = (
+    targets: WindowCanvasTargets[],
+    sourceLabel?: string,
+    sourceStream?: number,
+  ) =>
+    invoke<GlobalPointerResult | null>("locate_global_pointer", {
+      targets,
+      sourceLabel,
+      sourceStream,
+    });
 }
 
 export function tauriBackend(): Backend {

@@ -79,12 +79,15 @@ interface State {
   localCursor: boolean;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
+  /** Windows 桌面端：是否在远程画面聚焦时接管 Win / Alt+Tab 等系统快捷键（默认开启） */
+  captureSystemKeys: boolean;
 }
 
 const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
+const CAPTURE_SYSTEM_KEYS_KEY = "airhand.captureSystemKeys";
 
 /** 上次选的画面增强（读不到就是关） */
 export function loadEnhance(): EnhanceLevel {
@@ -112,6 +115,15 @@ export function loadScrollStyle(): ScrollStyle {
     return SCROLL_STYLES.find((m) => m === v) ?? "auto";
   } catch {
     return "auto";
+  }
+}
+
+/** Windows 系统快捷键接管设置（读不到就是开启） */
+export function loadCaptureSystemKeys(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(CAPTURE_SYSTEM_KEYS_KEY) !== "0";
+  } catch {
+    return true;
   }
 }
 
@@ -151,6 +163,7 @@ let state: State = {
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   scrollStyle: loadScrollStyle(),
+  captureSystemKeys: loadCaptureSystemKeys(),
 };
 
 const listeners = new Set<() => void>();
@@ -253,6 +266,12 @@ export const store = {
     if (scrollStyle === state.scrollStyle) return;
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);
     set({ scrollStyle });
+  },
+  /** Windows 控制端接管系统快捷键（Win / Alt+Tab 等） */
+  setCaptureSystemKeys: (captureSystemKeys: boolean) => {
+    if (captureSystemKeys === state.captureSystemKeys) return;
+    saveLocal(CAPTURE_SYSTEM_KEYS_KEY, captureSystemKeys ? "1" : "0");
+    set({ captureSystemKeys });
   },
 
   // ── 标签 ──

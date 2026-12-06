@@ -521,6 +521,35 @@ export interface PopoutFrames {
   close(label: string): Promise<void>;
 }
 
+/** 窗口内某个远程画布的 CSS 矩形（相对该窗口客户端区域左上角） */
+export interface CanvasRect {
+  stream: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** 一次跨窗口指针查询的窗口画布列表 */
+export interface WindowCanvasTargets {
+  label: string;
+  rects: CanvasRect[];
+}
+
+/** Rust 物理屏幕坐标命中结果 */
+export type GlobalPointerResult =
+  | { kind: "hit"; stream: number; x: number; y: number }
+  | { kind: "overflow"; stream: number; nx: number; ny: number };
+
+/** Windows 桌面控制端系统快捷键钩子（见 src-tauri/src/keyboard_hook.rs） */
+export interface KeyboardHook {
+  setEnabled(enabled: boolean): Promise<void>;
+  setCanvasFocus(label: string, focused: boolean): Promise<void>;
+  onKey(cb: (ev: { label: string; code: string; down: boolean }) => void): () => void;
+  onRelease(cb: (ev: { label: string }) => void): () => void;
+  onSuspended(cb: (ev: { label: string; suspended: boolean }) => void): () => void;
+}
+
 /** 控制台与控制端服务之间的通道。会话的部分两种运行方式共用（console.ts 的 ConsoleLink） */
 export interface Backend {
   /** desktop = 桌面版（Tauri 窗口）；web = 网页版（浏览器） */
@@ -595,6 +624,14 @@ export interface Backend {
   readonly updates?: Updates;
   /** 改中转服务器的设置（只有桌面版） */
   readonly serverSettings?: ServerSettings;
+  /** 跨窗口（主窗 + Popout）物理鼠标命中查询（只有 Windows 桌面版） */
+  readonly locateGlobalPointer?: (
+    targets: WindowCanvasTargets[],
+    sourceLabel?: string,
+    sourceStream?: number,
+  ) => Promise<GlobalPointerResult | null>;
+  /** Windows 控制端系统快捷键钩子（只有桌面版） */
+  readonly keyboardHook?: KeyboardHook;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

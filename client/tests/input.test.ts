@@ -507,3 +507,67 @@ test("长按 Esc 也能放开自动锁定（被控端光标隐藏着），点一
   assert.equal(input.locked, true);
   input.dispose();
 });
+
+test("拖动越界时触发单飞跨窗定位，松手保持跨窗坐标并清理状态", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const batches: any[][] = [];
+  let resolveCross!: (v: { x: number; y: number; stream: number } | null) => void;
+  let calls = 0;
+  const input = new RemoteInput(canvas, () => true, events => batches.push(events));
+  input.interactive = true;
+  input.locateOutside = () => {
+    calls++;
+    return new Promise((res) => { resolveCross = res; });
+  };
+
+  // 按下左键在本地画布内
+  fire("pointerdown", { button: 0, buttons: 1, clientX: 50, clientY: 50, pointerId: 1 });
+  // 拖出画布右侧（outside = true）：触发第一次 locateOutside
+  fire("pointermove", { button: -1, buttons: 1, clientX: 120, clientY: 50, pointerId: 1 });
+  // 在途期间再来一次越界移动：单飞合并，不再多发 invoke
+  fire("pointermove", { button: -1, buttons: 1, clientX: 140, clientY: 50, pointerId: 1 });
+  assert.equal(calls, 1);
+
+  resolveCross({ stream: 1, x: 0.2, y: 0.5 });
+  await Promise.resolve();
+  await Promise.resolve();
+  // 期间有一次 pending，应当再查询一次
+  assert.equal(calls, 2);
+  resolveCross({ stream: 1, x: 0.4, y: 0.5 });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // 在跨窗状态松开左键：mouseUp 前的 mouseMove 必须使用最新的跨窗坐标 (stream 1, 0.4, 0.5)
+  fire("pointerup", { button: 0, buttons: 0, clientX: 140, clientY: 50, pointerId: 1 });
+  await Promise.resolve();
+
+  const all = batches.flat();
+  const upIdx = all.findIndex(e => e.type === "mouseButton" && !e.down);
+  assert.ok(upIdx > 0);
+  assert.deepEqual(all[upIdx - 1], { type: "mouseMove", x: 0.4, y: 0.5, stream: 1 });
+  input.dispose();
+});
+
+test("handleHookKey 直接入队系统快捷键并同步 pressed 与 releaseAll", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const batches: any[][] = [];
+  const input = new RemoteInput(canvas, () => true, events => batches.push(events));
+  input.interactive = true;
+
+  input.focus();
+  input.handleHookKey("MetaLeft", true);
+  input.handleHookKey("KeyD", true);
+  input.handleHookKey("KeyD", false);
+  input.handleHookKey("MetaLeft", false);
+  fire("blur", {});
+  await Promise.resolve();
+
+  assert.deepEqual(batches.flat(), [
+    { type: "key", code: "MetaLeft", down: true },
+    { type: "key", code: "KeyD", down: true },
+    { type: "key", code: "KeyD", down: false },
+    { type: "key", code: "MetaLeft", down: false },
+    { type: "releaseAll" },
+  ]);
+  input.dispose();
+});

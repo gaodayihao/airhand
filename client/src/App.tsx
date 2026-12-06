@@ -54,6 +54,12 @@ function Console() {
   const view = useStore((s) => s.view);
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
+  const captureSystemKeys = useStore((s) => s.captureSystemKeys);
+  const confirm = useStore((s) => s.confirm);
+
+  useEffect(() => {
+    void api.keyboardHook?.setEnabled(captureSystemKeys && confirm === null);
+  }, [captureSystemKeys, confirm]);
 
   useEffect(() => {
     const unLang = api.onLangChanged(setLang);

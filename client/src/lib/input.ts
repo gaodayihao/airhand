@@ -95,6 +95,11 @@ type Lockable = HTMLElement & { requestPointerLock(options?: { unadjustedMovemen
 
 /** 指针（屏幕坐标）在第几路画面上、在它上面的归一化坐标（0..1） */
 export type Locate = (clientX: number, clientY: number) => { x: number; y: number; stream: number };
+export type LocateOutside = (
+  clientX: number,
+  clientY: number,
+  localHit: { x: number; y: number; stream: number },
+) => Promise<{ x: number; y: number; stream: number } | null> | null;
 
 export class RemoteInput {
   /** 画面（几路画面拼在一起时是包着它们的元素）：事件挂在它上面，锁定指针也是它 */
@@ -126,6 +131,12 @@ export class RemoteInput {
   /** 拦下来的快捷键：抬起时也不发 */
   private swallowed = new Set<string>();
   private abort = new AbortController();
+  isOutside: ((clientX: number, clientY: number) => boolean) | null = null;
+  locateOutside: LocateOutside | null = null;
+  private crossInFlight = false;
+  private crossSeq = 0;
+  private crossLatest: { x: number; y: number; stream: number } | null = null;
+  private crossPending: { clientX: number; clientY: number; localHit: { x: number; y: number; stream: number } } | null = null;
 
   // ── 相对移动 ──
   /** 被控端的光标隐藏了（按着鼠标键时出现了先不算，见 setRemoteCursorHidden） */
@@ -260,6 +271,7 @@ export class RemoteInput {
     this.hiddenMoveSince = null;
     this.userUnlocked = false;
     this.swallowing = false;
+    this.clearCrossWindow();
     this.cancelEscHold();
     this.unlock();
   }
@@ -267,11 +279,31 @@ export class RemoteInput {
   releaseAll() {
     this.pressed.clear();
     this.buttons = 0;
+    this.clearCrossWindow();
     this.enqueue([{ type: "releaseAll" }], true);
     this.settleRemoteCursor();
     this.onReleaseAll?.();
   }
+
+  private clearCrossWindow() {
+    this.crossSeq++;
+    this.crossLatest = null;
+    this.crossPending = null;
+  }
   focus() { this.canvas.focus({ preventScroll: true }); }
+
+  /** 由 Windows 低级键盘钩子转发的系统快捷键，直接进入发送队列，避免与 DOM keydown/keyup 重复 */
+  handleHookKey(code: string, down: boolean) {
+    if (!this._interactive || !code) return;
+    if (down) {
+      if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
+      this.pressed.add(code);
+      this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
+    } else {
+      this.pressed.delete(code);
+      this.enqueue([{ type: "key", code: this.outgoingCode(code), down: false }], true);
+    }
+  }
   /**
    * 画面在指针下面移动了（原始大小时的滚屏方式，见 scroll-style.ts）：指着的地方变了，按指针现在的位置再发一次。
    * `at`：指针现在在哪（被推回去了），不给就是没动
@@ -434,15 +466,64 @@ export class RemoteInput {
 
   // ───────────────────────── 事件 ─────────────────────────
 
-  /** 绝对坐标：在第几路画面上的哪里（第 0 路不写 stream） */
-  private pos(e: Point): { x: number; y: number; stream?: number } {
+  /** 绝对坐标：在第几路画面上的哪里（第 0 路不写 stream），以及是否已超出当前窗口画布 */
+  private posRaw(e: Point): { x: number; y: number; stream: number; outside: boolean } {
     if (this.locate) {
-      const { x, y, stream } = this.locate(e.clientX, e.clientY);
-      return stream ? { x, y, stream } : { x, y };
+      const hit = this.locate(e.clientX, e.clientY);
+      const outside = this.isOutside ? this.isOutside(e.clientX, e.clientY) : false;
+      return { x: hit.x, y: hit.y, stream: hit.stream, outside };
     }
     const r = this.canvas.getBoundingClientRect();
-    return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width))),
-      y: Math.min(1, Math.max(0, (e.clientY - r.top) / Math.max(1, r.height))) };
+    const rawX = (e.clientX - r.left) / Math.max(1, r.width);
+    const rawY = (e.clientY - r.top) / Math.max(1, r.height);
+    const outside = this.isOutside
+      ? this.isOutside(e.clientX, e.clientY)
+      : rawX < 0 || rawX > 1 || rawY < 0 || rawY > 1;
+    return {
+      x: Math.min(1, Math.max(0, rawX)),
+      y: Math.min(1, Math.max(0, rawY)),
+      stream: 0,
+      outside,
+    };
+  }
+
+  /** 绝对坐标：在第几路画面上的哪里（第 0 路不写 stream） */
+  private pos(e: Point): { x: number; y: number; stream?: number } {
+    const { x, y, stream } = this.posRaw(e);
+    return stream ? { x, y, stream } : { x, y };
+  }
+
+  private queryCrossWindow(clientX: number, clientY: number, localHit: { x: number; y: number; stream: number }) {
+    if (!this.locateOutside) return;
+    if (this.crossInFlight) {
+      this.crossPending = { clientX, clientY, localHit };
+      return;
+    }
+    const seq = this.crossSeq;
+    const gen = this.generation;
+    const promise = this.locateOutside(clientX, clientY, localHit);
+    if (!promise) return;
+    this.crossInFlight = true;
+    void promise.then((res) => {
+      this.crossInFlight = false;
+      if (this.abort.signal.aborted || gen !== this.generation || seq !== this.crossSeq || this.buttons === 0 || this.relative) {
+        this.crossPending = null;
+        return;
+      }
+      if (res) {
+        this.crossLatest = res;
+        const moveEv: InputEvent = res.stream
+          ? { type: "mouseMove", x: res.x, y: res.y, stream: res.stream }
+          : { type: "mouseMove", x: res.x, y: res.y };
+        this.enqueue([moveEv], false);
+      }
+      const pending = this.crossPending;
+      this.crossPending = null;
+      if (pending) this.queryCrossWindow(pending.clientX, pending.clientY, pending.localHit);
+    }).catch(() => {
+      this.crossInFlight = false;
+      this.crossPending = null;
+    });
   }
 
   /** 按着的鼠标键变了：发按下 / 松开（同时按几个键时，后按的键也只在 pointermove 里出现） */
@@ -489,7 +570,21 @@ export class RemoteInput {
     } else {
       // 绝对坐标：先移到按下 / 松开的位置
       this.lastPointer = { clientX: e.clientX, clientY: e.clientY };
-      this.enqueue([{ type: "mouseMove", ...this.pos(e) }, ...buttons], urgent || buttons.length > 0);
+      const localHit = this.posRaw(e);
+      let movePos: { x: number; y: number; stream?: number };
+      if (localHit.outside && this.locateOutside && (this.buttons !== 0 || this.crossLatest !== null)) {
+        const hit = this.crossLatest ?? localHit;
+        movePos = hit.stream ? { x: hit.x, y: hit.y, stream: hit.stream } : { x: hit.x, y: hit.y };
+        if (this.buttons !== 0) {
+          this.queryCrossWindow(e.clientX, e.clientY, { x: localHit.x, y: localHit.y, stream: localHit.stream });
+        } else {
+          this.clearCrossWindow();
+        }
+      } else {
+        if (!localHit.outside || this.buttons === 0) this.clearCrossWindow();
+        movePos = localHit.stream ? { x: localHit.x, y: localHit.y, stream: localHit.stream } : { x: localHit.x, y: localHit.y };
+      }
+      this.enqueue([{ type: "mouseMove", ...movePos }, ...buttons], urgent || buttons.length > 0);
     }
     // 松开最后一个键（照上面的方式发出去之后）：按着键期间光标出现了的，现在解除
     if (buttons.length) this.settleRemoteCursor();

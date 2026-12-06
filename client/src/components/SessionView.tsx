@@ -14,6 +14,7 @@ import { type MsgKey, t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
 import { errorText, gamepadHint, noticeText, problemText, sessionStateText } from "../lib/messages";
+import { OS } from "../lib/platform";
 import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
@@ -187,6 +188,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   useT();
   useSession(s);
   const immersive = useStore((st) => st.immersive);
+  const captureSystemKeys = useStore((st) => st.captureSystemKeys);
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
@@ -218,6 +220,18 @@ export function SessionView({ s }: { s: RemoteSession }) {
     const t = window.setTimeout(() => setToast(null), 2400);
     return () => clearTimeout(t);
   }, [toast]);
+
+  useEffect(() => {
+    const active = s.state === "live" && menu === null;
+    s.reportCanvasFocus("main", active);
+    return () => s.reportCanvasFocus("main", false);
+  }, [menu, s, s.state]);
+
+  useEffect(() => {
+    return api.keyboardHook?.onSuspended(({ suspended }) => {
+      setToast(t(suspended ? "session.hookSuspended" : "session.hookResumed"));
+    });
+  }, []);
 
   // 第一次锁定鼠标时（自动模式里被控端隐藏光标、进入游戏模式）提示怎么放开：
   // 全屏时 Esc 发给了对方，指针也碰不到顶端叫出工具栏
@@ -424,6 +438,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           <div className="menu-anchor">
             <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
               <IconKeyboard size={17} />
+              {api.kind === "desktop" && OS === "win" && captureSystemKeys && <span className="tb-dot" />}
             </button>
             {menu === "keys" && (
               <Dropdown onClose={closeMenu}>
@@ -466,6 +481,27 @@ export function SessionView({ s }: { s: RemoteSession }) {
                         checked={s.swapCtrlCommand}
                         onChange={(e) => {
                           s.setSwapCtrlCommand(e.target.checked);
+                          closeMenu();
+                          s.focus();
+                        }}
+                      />
+                    </label>
+                  </>
+                )}
+                {api.kind === "desktop" && OS === "win" && (
+                  <>
+                    <div className="dd-sep" />
+                    <label className="dd-item toggle">
+                      <span>
+                        {t("session.captureSystemKeys")}
+                        <span className="muted small block">{t("session.captureSystemKeysHint")}</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="switch"
+                        checked={captureSystemKeys}
+                        onChange={(e) => {
+                          store.setCaptureSystemKeys(e.target.checked);
                           closeMenu();
                           s.focus();
                         }}

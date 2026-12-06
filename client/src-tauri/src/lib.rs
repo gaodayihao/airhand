@@ -29,6 +29,7 @@ mod e2e;
 mod ephemeral;
 mod fullscreen;
 pub mod host;
+mod keyboard_hook;
 #[cfg(target_os = "macos")]
 mod login_item;
 mod pointer;
@@ -796,6 +797,29 @@ fn popout_close(app: AppHandle, label: String) -> Result<(), Problem> {
     }
 }
 
+/// 跨窗口物理鼠标定位（主窗 + Popout 混合 DPI 拖动切换目标画面，见 [`popout::locate_global_pointer`]）
+#[tauri::command]
+fn locate_global_pointer(
+    app: AppHandle,
+    targets: Vec<popout::WindowCanvasTargets>,
+    source_label: Option<String>,
+    source_stream: Option<u8>,
+) -> Option<popout::GlobalPointerResult> {
+    popout::locate_global_pointer(&app, &targets, source_label.as_deref(), source_stream)
+}
+
+/// 启用 / 关闭 Windows 控制端系统快捷键钩子（仅 Windows 生效）
+#[tauri::command]
+fn set_keyboard_hook_enabled(app: AppHandle, enabled: bool) {
+    keyboard_hook::set_enabled(&app, enabled);
+}
+
+/// 更新当前获得焦点的远程画面窗口（"main" 或 "popout-*"），控制钩子是否拦截系统键
+#[tauri::command]
+fn set_remote_canvas_focus(app: AppHandle, label: String, focused: bool) {
+    keyboard_hook::set_canvas_focus(&app, &label, focused);
+}
+
 /// 自动更新的状态（控制台的设置里显示；之后的变化是 `update-changed` 事件）
 #[tauri::command]
 fn update_status(state: tauri::State<'_, AppState>) -> update::UpdateStatus {
@@ -952,6 +976,9 @@ pub fn run() {
             popout_fullscreen,
             popout_focus,
             popout_close,
+            locate_global_pointer,
+            set_keyboard_hook_enabled,
+            set_remote_canvas_focus,
             devices_load,
             devices_save,
             server_config,
@@ -965,6 +992,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            keyboard_hook::init(handle.clone());
             if tray::available() {
                 tray::create(&handle)?;
             }
@@ -1038,10 +1066,17 @@ pub fn run() {
             });
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if window.label() == CONSOLE && matches!(event, WindowEvent::Destroyed) {
+        .on_window_event(|window, event| match event {
+            WindowEvent::Destroyed if window.label() == CONSOLE => {
                 on_console_destroyed(window.app_handle());
             }
+            WindowEvent::Focused(true) => {
+                keyboard_hook::on_window_focus(window);
+            }
+            WindowEvent::Focused(false) => {
+                keyboard_hook::on_window_blur(window);
+            }
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("can't initialize Tauri");
@@ -1071,6 +1106,7 @@ pub fn run() {
         } => api.prevent_exit(),
         RunEvent::Exit => {
             EXITING.store(true, Ordering::Release);
+            keyboard_hook::shutdown();
             let state = app.state::<AppState>();
             {
                 let mut sv = state.services.lock().unwrap();

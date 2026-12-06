@@ -7,7 +7,7 @@ import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
-import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
+import { hitTest, layoutTiles, mapOverflowAcrossDisplays, placeDisplays } from "../src/lib/screens.ts";
 import { RemoteInput } from "../src/lib/input.ts";
 
 /** 沙箱里建的对象原型不同，按 JSON 比较 */
@@ -52,7 +52,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
-    fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
+    fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, mapOverflowAcrossDisplays, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     store: { get: () => storeState },
     // 手柄：记下交给了哪个会话、震动、要重发
@@ -855,4 +855,31 @@ test("对方电脑被标记成 Windows To Go 的提示：不盖住别的提示�
   other.onEvent({ type: "notice", notice: { kind: "noDisplays" } });
   other.onEvent({ type: "notice", notice: { kind: "windowsToGo" } });
   assert.equal(other.notice?.kind, "noDisplays");
+});
+
+test("跨窗口拖动定位：多屏且存在 Popout 时命中目标流，单屏查看模式返回 null", async () => {
+  const h = sessionHarness();
+  const s = h.session;
+  s.displays = [
+    { index: 0, name: "D1", x: 0, y: 0, width: 1920, height: 1080, primary: true },
+    { index: 1, name: "D2", x: 1920, y: 0, width: 1920, height: 1080, primary: false },
+  ];
+  s.shown = [0];
+  assert.equal(s.locateCrossWindow("main", 150, 50, 0), null, "单屏模式不触发跨窗定位");
+
+  // 开启双屏：屏 0 在主窗，屏 1 在 Popout
+  const pop = fakePopout(1280, 720);
+  pop.label = "popout-1";
+  const c0 = fakeCanvas();
+  Object.assign(c0.style, { left: "0px", top: "0px", width: "100px", height: "100px" });
+  const c1 = fakeCanvas();
+  Object.assign(c1.style, { left: "0px", top: "0px", width: "1280px", height: "720px" });
+  s.canvases = [c0, c1];
+  s.canvasHome = [null, pop];
+  s.shown = [0, 1];
+  s.popouts.set("D2", { name: "D2", popout: pop, input: { dispose() {} } });
+
+  // 没有 locateGlobalPointer 时走拓扑溢出兜底：从主窗右边缘往右拖 50px (nx=1.5) 落到屏 1 中央
+  const fallbackRes = await s.locateCrossWindow("main", 150, 50, 0);
+  assert.deepEqual(fallbackRes, { stream: 1, x: 0.5, y: 0.5 });
 });
