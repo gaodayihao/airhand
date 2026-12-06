@@ -102,7 +102,10 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     override val keyboard = KeyboardController(
         swapCtrlCommand = { session?.let { it.os == OsKind.MAC && it.swapCtrlCommand.value } == true },
-    ) { events -> session?.input(events, true) }
+    ) { events ->
+        if (::view.isInitialized) view.noteKeyboardInput()
+        session?.input(events, true)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

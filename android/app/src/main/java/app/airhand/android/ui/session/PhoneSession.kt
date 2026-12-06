@@ -227,6 +227,8 @@ fun PhoneSession(
     val displays by session.displays.collectAsState()
     val currentDisplay by session.currentDisplay.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
+    var debugTouchpadLog by remember { mutableStateOf(view.debugTouchpadLog) }
+    LaunchedEffect(debugTouchpadLog) { view.debugTouchpadLog = debugTouchpadLog }
     LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
     LaunchedEffect(cursor) { view.setCursor(cursor) }
     LaunchedEffect(mouseLock) { view.mouseLock = mouseLock }
@@ -454,6 +456,8 @@ fun PhoneSession(
                             os = os,
                             mode = mode,
                             settings = settings,
+                            debugTouchpadLog = debugTouchpadLog,
+                            onDebugTouchpadLog = { debugTouchpadLog = it },
                             onMode = { mode = it },
                             onUpdate = { update -> app.updateSettings(update) },
                         )
@@ -1061,7 +1065,7 @@ private fun Displays(session: RemoteSession, onDone: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Quality(session: RemoteSession) {
+private fun Quality(session: RemoteSession, savedCodec: String) {
     val q by session.quality.collectAsState()
     val hello by session.hello.collectAsState()
     val encoder by session.encoder.collectAsState()
@@ -1085,12 +1089,18 @@ private fun Quality(session: RemoteSession) {
     HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
     Text(stringResource(R.string.codec), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
     val hostCodecs = hello?.codecs ?: listOf(Codec.H264)
+    val autoSelected = savedCodec.isEmpty()
     FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = autoSelected,
+            onClick = { session.setCodec(null) },
+            label = { Text(stringResource(R.string.codec_auto)) },
+        )
         Codec.PRIORITY.reversed().forEach { c ->
             val ok = c in hostCodecs && c in VideoDecoder.decodable
             FilterChip(
-                selected = q.codec == c,
-                onClick = { session.setQuality(q.copy(codec = c)) },
+                selected = !autoSelected && q.codec == c,
+                onClick = { session.setCodec(c) },
                 enabled = ok,
                 label = { Text(c.label) },
             )
@@ -1137,7 +1147,7 @@ private fun VideoCategoryPage(
     }
 
     MenuSection(stringResource(R.string.menu_quality))
-    Quality(session)
+    Quality(session, settings.codec)
 
     if (displays.size > 1) {
         MenuSection(stringResource(R.string.menu_displays))
@@ -1176,6 +1186,8 @@ private fun MouseTouchCategoryPage(
     os: OsKind,
     mode: UiMode,
     settings: Settings,
+    debugTouchpadLog: Boolean,
+    onDebugTouchpadLog: (Boolean) -> Unit,
     onMode: (UiMode) -> Unit,
     onUpdate: ((Settings) -> Settings) -> Unit,
 ) {
@@ -1260,6 +1272,13 @@ private fun MouseTouchCategoryPage(
         desc = stringResource(R.string.touch_scroll_fling_desc),
         checked = settings.touchScrollFling,
     ) { v -> onUpdate { it.copy(touchScrollFling = v) } }
+
+    HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
+    ToggleRow(
+        title = stringResource(R.string.touchpad_debug_log),
+        desc = stringResource(R.string.touchpad_debug_log_desc),
+        checked = debugTouchpadLog,
+    ) { v -> onDebugTouchpadLog(v) }
 }
 
 /** 分类 4：键盘与输入（双击浮标开关键盘、剪贴板、Mac 互换 Ctrl/⌘、快捷键/系统操作） */

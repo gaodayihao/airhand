@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -178,6 +179,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
                 game.releaseAll()
                 gestures.cancel()
                 freeIds.clear()
+                touchpad.releaseButtons()
+                touchpad.reset()
             }
             updateCapture()
             gameLayer.invalidate()
@@ -410,11 +413,31 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
 
     private var cursor = CursorState()
+    private var lastKeyboardInputMs = 0L
+    private var cursorHiddenSinceMs = 0L
+    private var captureCheckToken: Any? = null
+
+    /** 外接触控板调试日志开关（打开后输出 MotionEvent 原始字段到 logcat `AirhandTouchpad`） */
+    var debugTouchpadLog = false
 
     fun setCursor(c: CursorState) {
+        val wasVisible = cursor.visible
         cursor = c
+        if (wasVisible && !c.visible) {
+            cursorHiddenSinceMs = SystemClock.uptimeMillis()
+        } else if (c.visible) {
+            cursorHiddenSinceMs = 0L
+        }
         updateRelative()
         overlay.invalidate()
+    }
+
+    /** 记录最近一次键盘输入，避免 Windows “打字时隐藏指针” 误触发抓指针导致触控板轻触失灵 */
+    fun noteKeyboardInput() {
+        lastKeyboardInputMs = SystemClock.uptimeMillis()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasPointerCapture() && !mouseLock) {
+            updateCapture()
+        }
     }
 
     // ───────────────────────────── 相对移动 ─────────────────────────────
@@ -485,8 +508,32 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     /** 相对移动时抓住外接鼠标：系统指针隐藏，鼠标事件都交给 [onCapturedPointerEvent]（原始移动量） */
     private fun updateCapture() {
+        timers.cancel(captureCheckToken)
+        captureCheckToken = null
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val want = gestures.relative && mouseSeen && hasWindowFocus() && editor == null
+        var want = gestures.relative && mouseSeen && hasWindowFocus() && editor == null
+        if (want && !mouseLock) {
+            val now = SystemClock.uptimeMillis()
+            val typingAge = if (lastKeyboardInputMs > 0L) now - lastKeyboardInputMs else Long.MAX_VALUE
+            val hiddenAge = if (cursorHiddenSinceMs > 0L) now - cursorHiddenSinceMs else CURSOR_HIDE_CAPTURE_DELAY_MS
+            if (typingAge < TYPING_CAPTURE_SUPPRESS_MS) {
+                want = false
+                val remaining = max(
+                    TYPING_CAPTURE_SUPPRESS_MS - typingAge,
+                    (CURSOR_HIDE_CAPTURE_DELAY_MS - hiddenAge).coerceAtLeast(0L),
+                )
+                captureCheckToken = timers.after(remaining) {
+                    captureCheckToken = null
+                    updateCapture()
+                }
+            } else if (hiddenAge < CURSOR_HIDE_CAPTURE_DELAY_MS) {
+                want = false
+                captureCheckToken = timers.after(CURSOR_HIDE_CAPTURE_DELAY_MS - hiddenAge) {
+                    captureCheckToken = null
+                    updateCapture()
+                }
+            }
+        }
         if (want && !hasPointerCapture()) {
             requestPointerCapture()
         } else if (!want && hasPointerCapture()) {
@@ -507,19 +554,29 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     override fun onCapturedPointerEvent(e: MotionEvent): Boolean {
         if (!interactive) return false
+        logTouchpadEvent("captured", e)
         if (e.actionMasked == MotionEvent.ACTION_SCROLL) {
             scroll(e)
             return true
         }
-        // 抓住时的坐标就是移动量（一个事件里可能带着几次采样）
-        var dx = e.x
-        var dy = e.y
-        for (i in 0 until e.historySize) {
-            dx += e.getHistoricalX(i)
-            dy += e.getHistoricalY(i)
+        if (e.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
+            // 抓住时的坐标就是移动量（一个事件里可能带着几次采样）
+            var dx = e.x
+            var dy = e.y
+            for (i in 0 until e.historySize) {
+                dx += e.getHistoricalX(i)
+                dy += e.getHistoricalY(i)
+            }
+            if (dx != 0f || dy != 0f) sendDelta(dx, dy)
         }
-        if (dx != 0f || dy != 0f) sendDelta(dx, dy)
-        mouseButtons(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_BUTTON_PRESS -> touchpad.onButtonPress(e.actionButton, e.buttonState)
+            MotionEvent.ACTION_BUTTON_RELEASE -> touchpad.onButtonRelease(e.actionButton, e.buttonState)
+            else -> {
+                val upOrCancel = e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL
+                touchpad.syncButtons(if (upOrCancel) 0 else e.buttonState)
+            }
+        }
         return true
     }
 
@@ -588,7 +645,34 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     // ───────────────────────────── 触摸 / 鼠标 ─────────────────────────────
 
-    private var mouseButtons = 0
+    private var activeTouchEvent: MotionEvent? = null
+
+    private val touchpad = TouchpadStateMachine(
+        touchSlop = touchSlop,
+        notchPx = SwipeWheel.NOTCH_DP * density,
+        out = object : TouchpadStateMachine.Out {
+            override fun move(x: Float, y: Float) {
+                val ev = activeTouchEvent
+                if (ev != null) moveMouse(ev) else moveAbsolute(x, y)
+            }
+
+            override fun buttons(events: List<Pair<String, Boolean>>) {
+                if (events.isNotEmpty()) host.onInput(events.map { (name, down) -> Input.button(name, down) }, true)
+            }
+
+            override fun wheel(h: Float, v: Float, eventTimeMs: Long) = wheelBy(h, v, eventTimeMs)
+
+            override fun onButtonsChanged(newMask: Int) {
+                updateRelative()
+            }
+        },
+    )
+
+    private val mouseButtons: Int get() = touchpad.mouseButtons
+
+    private fun isPointerDevice(e: MotionEvent): Boolean =
+        e.isFromSource(InputDevice.SOURCE_MOUSE) ||
+            (e.isFromSource(InputDevice.SOURCE_TOUCHPAD) && gestures.mode != Gestures.Mode.PASSTHROUGH)
 
     /** 被系统改成单指滑动的外接鼠标滚轮（[SwipeWheel]）；编辑方案时和真的滚轮一样不发 */
     private val swipeWheel = SwipeWheel(SwipeWheel.NOTCH_DP * density) { h, v, t ->
@@ -598,15 +682,18 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (!interactive) return false
-        val fromMouse = e.isFromSource(InputDevice.SOURCE_MOUSE)
-        if (fromMouse) swipeWheel.pointerAt(e.x, e.y)
+        val fromPointer = isPointerDevice(e)
+        if (e.isFromSource(InputDevice.SOURCE_MOUSE)) swipeWheel.pointerAt(e.x, e.y)
         // 先认被系统改成滑动的滚轮：编辑方案时也不能拿它拖按钮
-        if (!fromMouse && swipeWheel.touch(e.actionMasked, e.x, e.y, e.eventTime, swipeLike(e))) return true
+        if (!fromPointer && swipeWheel.touch(e.actionMasked, e.x, e.y, e.eventTime, swipeLike(e))) return true
         editor?.let {
             edit(it, e)
             return true
         }
-        if (fromMouse) return mouse(e)
+        if (fromPointer) {
+            logTouchpadEvent("touch", e)
+            return mouse(e)
+        }
         val wasPressing = gestures.pressing
         if (game.layout != null) split(e) else touch(e)
         if (gestures.pressing != wasPressing) updateRelative()
@@ -749,18 +836,31 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     }
 
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
-        if (!interactive || !e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
+        val fromTouchpad = e.isFromSource(InputDevice.SOURCE_TOUCHPAD) && gestures.mode != Gestures.Mode.PASSTHROUGH
+        if (!interactive || (!e.isFromSource(InputDevice.SOURCE_CLASS_POINTER) && !fromTouchpad)) {
+            return super.onGenericMotionEvent(e)
+        }
         // 鼠标指针停在哪（编辑方案时也记着）：被系统改成滑动的滚轮从这里开始
         if (e.isFromSource(InputDevice.SOURCE_MOUSE)) swipeWheel.pointerAt(e.x, e.y)
         // 编辑方案时不操作对方
         if (editor != null) return true
+        logTouchpadEvent("generic", e)
         when (e.actionMasked) {
             MotionEvent.ACTION_HOVER_MOVE -> {
-                moveMouse(e)
+                if (e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) moveMouse(e)
                 return true
             }
             MotionEvent.ACTION_SCROLL -> {
                 scroll(e)
+                return true
+            }
+            MotionEvent.ACTION_BUTTON_PRESS -> {
+                if (e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) moveMouse(e)
+                touchpad.onButtonPress(e.actionButton, e.buttonState)
+                return true
+            }
+            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                touchpad.onButtonRelease(e.actionButton, e.buttonState)
                 return true
             }
         }
@@ -812,33 +912,77 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             if (dx != 0f || dy != 0f) sendDelta(dx, dy)
             return
         }
+        moveAbsolute(e.x, e.y)
+    }
+
+    private fun moveAbsolute(x: Float, y: Float) {
         if (content.width() <= 0f || content.height() <= 0f) return
-        val nx = ((e.x - content.left) / content.width()).coerceIn(0f, 1f)
-        val ny = ((e.y - content.top) / content.height()).coerceIn(0f, 1f)
+        val nx = ((x - content.left) / content.width()).coerceIn(0f, 1f)
+        val ny = ((y - content.top) / content.height()).coerceIn(0f, 1f)
         gestures.setCursor(nx, ny)
         overlay.invalidate()
         host.onInput(listOf(Input.move(nx, ny)), false)
     }
 
-    /** 外接鼠标：位置一一对应（相对移动时发移动量），按键原样发过去 */
+    /** 外接鼠标 / 触控板统一入口：按 buttonState 分流物理拖动与无按键轻触 / 双指滚动 */
     private fun mouse(e: MotionEvent): Boolean {
-        moveMouse(e)
-        mouseButtons(e)
+        if (!mouseSeen && e.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            mouseSeen = true
+            updateCapture()
+        }
+        val pointerCount = e.pointerCount.coerceAtLeast(1)
+        var sumX = 0f
+        var sumY = 0f
+        for (i in 0 until pointerCount) {
+            sumX += e.getX(i)
+            sumY += e.getY(i)
+        }
+        val cx = sumX / pointerCount
+        val cy = sumY / pointerCount
+        val isTwoFingerSwipe = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            e.classification == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE
+        val gestureScrollX = if (isTwoFingerSwipe) e.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE) else 0f
+        val gestureScrollY = if (isTwoFingerSwipe) e.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE) else 0f
+        activeTouchEvent = e
+        try {
+            touchpad.onTouch(
+                actionMasked = e.actionMasked,
+                x = e.x,
+                y = e.y,
+                pointerCount = pointerCount,
+                cx = cx,
+                cy = cy,
+                buttonState = e.buttonState,
+                isTwoFingerSwipe = isTwoFingerSwipe,
+                gestureScrollX = gestureScrollX,
+                gestureScrollY = gestureScrollY,
+                eventTimeMs = e.eventTime,
+                isSourcePointer = e.isFromSource(InputDevice.SOURCE_CLASS_POINTER),
+            )
+        } finally {
+            activeTouchEvent = null
+        }
         return true
     }
 
-    /** 鼠标按键变了：发按下 / 松开 */
-    private fun mouseButtons(e: MotionEvent) {
-        val now = if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) 0 else e.buttonState
-        val changed = now xor mouseButtons
-        val events = ArrayList<Any>()
-        for ((bit, name) in MOUSE_BUTTONS) {
-            if (changed and bit != 0) events += Input.button(name, now and bit != 0)
-        }
-        mouseButtons = now
-        if (events.isNotEmpty()) host.onInput(events, true)
-        // 松开最后一个键（照上面的方式发出去之后）：按着键期间光标出现了的，现在改回发位置
-        if (changed != 0) updateRelative()
+    private fun logTouchpadEvent(stage: String, e: MotionEvent) {
+        if (!debugTouchpadLog) return
+        val cls = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) e.classification else -1
+        val gx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            e.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE)
+        } else 0f
+        val gy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            e.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE)
+        } else 0f
+        val tool = if (e.pointerCount > 0) e.getToolType(0) else -1
+        Log.d(
+            TOUCHPAD_LOG_TAG,
+            "$stage src=0x${Integer.toHexString(e.source)} act=${MotionEvent.actionToString(e.actionMasked)} " +
+                "btn=0x${Integer.toHexString(e.buttonState)} actBtn=0x${Integer.toHexString(e.actionButton)} " +
+                "cls=$cls ptrs=${e.pointerCount} tool=$tool pos=(${e.x},${e.y}) " +
+                "scroll=(${e.getAxisValue(MotionEvent.AXIS_HSCROLL)},${e.getAxisValue(MotionEvent.AXIS_VSCROLL)}) " +
+                "gesture=($gx,$gy)",
+        )
     }
 
     // ───────────────────────────── 键盘 ─────────────────────────────
@@ -880,7 +1024,11 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         // 菜单、通知栏、切到后台：游戏按键按着的都松开（手指的抬起不一定会送到这里），切换着的也松开，
         // 不然角色会一直走下去；外接键盘按着的键也一样
         if (!hasWindowFocus) {
+            timers.cancel(captureCheckToken)
+            captureCheckToken = null
             smooth.cancel()
+            touchpad.releaseButtons()
+            touchpad.reset()
             game.releaseAll()
             host.keyboard.releaseKeys()
             imeBypass.clear()
@@ -888,7 +1036,11 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     }
 
     override fun onDetachedFromWindow() {
+        timers.cancel(captureCheckToken)
+        captureCheckToken = null
         smooth.cancel()
+        touchpad.releaseButtons()
+        touchpad.reset()
         gestures.cancel()
         super.onDetachedFromWindow()
     }
@@ -907,6 +1059,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     fun hardwareKey(e: KeyEvent): Boolean {
         if (!interactive || editor != null || !hasWindowFocus() || e.keyCode in LOCAL_KEYS) return false
         if (e.device?.isVirtual != false) return false
+        noteKeyboardInput()
         return host.keyboard.key(e)
     }
 
@@ -926,11 +1079,21 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     }
 
     /** 外接键盘（连上之前、断线时）和软键盘发来的按键：原样发过去（返回、音量键留给本机） */
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
-        if (interactive && passKey(event)) host.keyboard.key(event) else super.onKeyDown(keyCode, event)
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (interactive && passKey(event)) {
+            noteKeyboardInput()
+            return host.keyboard.key(event)
+        }
+        return super.onKeyDown(keyCode, event)
+    }
 
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
-        if (interactive && passKey(event)) host.keyboard.key(event) else super.onKeyUp(keyCode, event)
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (interactive && passKey(event)) {
+            noteKeyboardInput()
+            return host.keyboard.key(event)
+        }
+        return super.onKeyUp(keyCode, event)
+    }
 
     private fun passKey(e: KeyEvent): Boolean {
         if (e.keyCode in LOCAL_KEYS) return false
@@ -939,13 +1102,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     companion object {
         const val MAX_ZOOM = 5f
-        private val MOUSE_BUTTONS = listOf(
-            MotionEvent.BUTTON_PRIMARY to Input.LEFT,
-            MotionEvent.BUTTON_SECONDARY to Input.RIGHT,
-            MotionEvent.BUTTON_TERTIARY to Input.MIDDLE,
-            MotionEvent.BUTTON_BACK to Input.BACK,
-            MotionEvent.BUTTON_FORWARD to Input.FORWARD,
-        )
+        private const val TOUCHPAD_LOG_TAG = "AirhandTouchpad"
+        private const val TYPING_CAPTURE_SUPPRESS_MS = 1500L
+        private const val CURSOR_HIDE_CAPTURE_DELAY_MS = 250L
         private val LOCAL_KEYS = setOf(
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE,
             KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_APP_SWITCH,

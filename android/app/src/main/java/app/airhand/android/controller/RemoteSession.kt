@@ -158,7 +158,7 @@ class RemoteSession(
     var onRumble: ((pad: Int, large: Int, small: Int) -> Unit)? = null
     val quality = MutableStateFlow(
         Preset.of(app.settings.value.preset).quality(
-            VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264,
+            initialCodec(app.settings.value.codec, VideoDecoder.decodable),
         ),
     )
 
@@ -867,5 +867,10 @@ class RemoteSession(
         }
     }
 }
+
+internal fun initialCodec(savedWire: String, decodable: Collection<Codec>): Codec =
+    Codec.fromWire(savedWire)?.takeIf { it in decodable }
+        ?: Codec.PRIORITY.firstOrNull { it in decodable }
+        ?: Codec.H264
 
 private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { optString(it) }
