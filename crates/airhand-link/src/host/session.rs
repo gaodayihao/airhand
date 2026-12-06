@@ -133,7 +133,7 @@ pub const CONFIRM_TIMEOUT: Duration = crate::secure::STEP_TIMEOUT;
 const WATCHDOG: Duration = Duration::from_secs(5);
 
 /// 控制端要被控端做的事（会话开始之后才有，见模块说明）
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Request {
     /// 一批输入（不会是空的）。过时的已经换成了 [`InputEvent::ReleaseAll`]，不认识的事件已经去掉了
     Input(Vec<InputEvent>),
@@ -159,6 +159,26 @@ pub enum Request {
     Privacy(bool),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
+    /// 锁屏一键登录（明文仅在安全桌面上注入并立即擦除，禁止落日志）
+    Unlock(String),
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Input(v) => f.debug_tuple("Input").field(v).finish(),
+            Self::Settings(s) => f.debug_tuple("Settings").field(s).finish(),
+            Self::Keyframe(k) => f.debug_tuple("Keyframe").field(k).finish(),
+            Self::View(v) => f.debug_tuple("View").field(v).finish(),
+            Self::Clipboard(t) => f.debug_tuple("Clipboard").field(t).finish(),
+            Self::ClipboardFiles(o) => f.debug_tuple("ClipboardFiles").field(o).finish(),
+            Self::Audio(b) => f.debug_tuple("Audio").field(b).finish(),
+            Self::Mic(b) => f.debug_tuple("Mic").field(b).finish(),
+            Self::Privacy(b) => f.debug_tuple("Privacy").field(b).finish(),
+            Self::Terminal(t) => f.debug_tuple("Terminal").field(t).finish(),
+            Self::Unlock(_) => f.debug_tuple("Unlock").field(&"<redacted>").finish(),
+        }
+    }
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：

@@ -211,6 +211,8 @@ impl Platform for Phone {
             Request::Privacy(_) => {}
             // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
             Request::Terminal(_) => {}
+            // 手机端不做 Windows 锁屏一键登录
+            Request::Unlock(_) => {}
         }
         Ok(())
     }

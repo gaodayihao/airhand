@@ -104,7 +104,7 @@ class MessagesTest {
         assertTrue("带 detail 的 Problem 解析结果不对: $withDetail", "certMismatch" !in withDetail && "incompatible" !in withDetail)
         // 提示的种类变了：除了补文案，还要检查 RemoteSession.handleEvent 对提示的处理（xxxRecovered 撤下 xxxFailed）
         assertEquals(
-            listOf("noDisplays", "wayland", "captureFailed", "captureRecovered", "audioFailed", "audioRecovered", "missingPermissions", "awdl", "windowsToGo"),
+            listOf("noDisplays", "wayland", "captureFailed", "captureRecovered", "audioFailed", "audioRecovered", "missingPermissions", "awdl", "windowsToGo", "unlockNeedsService"),
             notices.map { it.kind },
         )
         assertEquals(listOf("captureFailed", "audioFailed"), notices.filter { it.hasDetail }.map { it.kind })
@@ -169,6 +169,8 @@ class MessagesTest {
         assertNull(Messages.forViewer(Notice("awdl", active = true)))
         // 对方电脑被标记成 Windows To Go：同上
         assertNull(Messages.forViewer(Notice("windowsToGo")))
+        // 未以服务运行无法一键解锁：电视只看不操作，不显示
+        assertNull(Messages.forViewer(Notice("unlockNeedsService")))
     }
 
     /** 从 Rust 源码里取出一个开放枚举（`open_enum!`）在 JSON 里的名字：`Back = 0 => "back",` 里的 "back" */

@@ -281,6 +281,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
+        ControllerMsg::Unlock { password } => Request::Unlock(password),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) | ControllerMsg::Terminal(None) => {
             return None;

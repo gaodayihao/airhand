@@ -13,6 +13,10 @@ use std::cell::Cell;
 
 use tracing::debug;
 use windows::Win32::Foundation::{GENERIC_ALL, HANDLE};
+use windows::Win32::System::RemoteDesktop::{
+    WTS_CURRENT_SERVER_HANDLE, WTS_SESSIONSTATE_LOCK, WTSFreeMemory,
+    WTSGetActiveConsoleSessionId, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
+};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, GetThreadDesktop,
     GetUserObjectInformationW, HDESK, OpenInputDesktop, SetThreadDesktop, UOI_NAME,
@@ -73,6 +77,41 @@ pub fn input_is_secure() -> bool {
         let target = name(input);
         let _ = CloseDesktop(input);
         target.is_some_and(|n| n.eq_ignore_ascii_case("Winlogon"))
+    }
+}
+
+/// 当前控制台会话是否处于系统锁屏状态（直接读取 `WTSSessionInfoEx` 的 `SessionFlags`，排除 UAC 弹窗误报，
+/// 并兼容 Win10/11 锁屏壁纸 `LockApp.exe` 停留在 `Default` 桌面的阶段）。
+pub fn is_session_locked() -> bool {
+    unsafe {
+        let session_id = WTSGetActiveConsoleSessionId();
+        if session_id == u32::MAX {
+            return false;
+        }
+        let mut buf: windows::core::PWSTR = windows::core::PWSTR::null();
+        let mut bytes: u32 = 0;
+        let ok = WTSQuerySessionInformationW(
+            Some(WTS_CURRENT_SERVER_HANDLE),
+            session_id,
+            WTSSessionInfoEx,
+            &mut buf,
+            &mut bytes,
+        )
+        .is_ok();
+        let locked = if ok
+            && !buf.0.is_null()
+            && (bytes as usize) >= std::mem::size_of::<WTSINFOEXW>()
+        {
+            let info = &*(buf.0 as *const WTSINFOEXW);
+            info.Level == 1
+                && info.Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK as i32
+        } else {
+            false
+        };
+        if !buf.0.is_null() {
+            WTSFreeMemory(buf.0.cast());
+        }
+        locked
     }
 }
 

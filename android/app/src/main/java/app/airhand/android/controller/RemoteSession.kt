@@ -176,6 +176,11 @@ class RemoteSession(
     /** 对方的端到端加密公钥：连上时确认过的（之后重连只认它） */
     @Volatile
     private var hostKey: String? = hostKey
+    private val _hostKeyFlow = MutableStateFlow(hostKey)
+    val hostKeyFlow: StateFlow<String?> = _hostKeyFlow.asStateFlow()
+
+    /** 被控端当前是否处于系统锁屏界面（Windows 服务模式上报，UAC 弹窗不计入） */
+    val isLocked = MutableStateFlow(false)
 
     /** 配对码：连上之后就不要了 */
     @Volatile
@@ -295,6 +300,7 @@ class RemoteSession(
                     sid = -1
                     resetPrivacy()
                     resetGamepads()
+                    isLocked.value = false
                     decoder.resetStream()
                     stats.value = null
                     stopAudio()
@@ -382,9 +388,13 @@ class RemoteSession(
         // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）；手柄也是
         resetPrivacy()
         resetGamepads()
+        isLocked.value = false
         resume = Resume.fromJson(ok.optJSONArray("resume")) ?: resume
         // 端到端握手确认过的对方公钥：之后重连只认它；配对码用过了
-        ok.optString("hostKey").takeIf { it.isNotBlank() }?.let { hostKey = it }
+        ok.optString("hostKey").takeIf { it.isNotBlank() }?.let {
+            hostKey = it
+            _hostKeyFlow.value = it
+        }
         safety.value = ok.optString("safety").takeIf { it.isNotBlank() }
         pairing = null
         grantName = ok.optString("hostName")
@@ -580,6 +590,7 @@ class RemoteSession(
                 gamepadState.value = GamepadSupport.fromWire(e.optStringOrNull("state"))
             }
             "rumble" -> onRumble?.invoke(e.optInt("pad"), e.optInt("large"), e.optInt("small"))
+            "lockState" -> isLocked.value = e.optBoolean("locked")
         }
     }
 
@@ -805,6 +816,12 @@ class RemoteSession(
 
     fun sendClipboard(text: String) {
         if (text.isNotEmpty()) command { Commands.clipboard(it, text) }
+    }
+
+    /** 发送锁屏登录密码到被控端注入（仅通过现有 E2E 控制通道直传，严禁落日志） */
+    fun unlock(password: String) {
+        if (viewOnly || closed || _phase.value != Phase.Live || password.isEmpty()) return
+        command { Commands.unlock(it, password) }
     }
 
     /** 以键盘输入的方式把文本打到对方当前的输入框里 */

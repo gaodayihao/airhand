@@ -133,7 +133,9 @@ export type RemoteNotice =
   /** 对方 Mac 走 Wi-Fi、AWDL（隔空投送等用的 Wi-Fi 直连）开着，画面可能周期性地卡顿；active 为 false 时撤下 */
   | { kind: "awdl"; active: boolean }
   /** 对方电脑（Windows）被标记成了 Windows To Go，系统不给用硬件编码器，画面只能软件编码 */
-  | { kind: "windowsToGo" };
+  | { kind: "windowsToGo" }
+  /** 被控端未以 Windows 系统服务模式运行，无法在锁屏界面自动输入密码 */
+  | { kind: "unlockNeedsService" };
 
 export interface AppInfo {
   version: string;
@@ -433,6 +435,8 @@ export type SessionEvent =
   | { type: "terminalExited"; term: number; code: number | null }
   /** 终端开不了、接不回来 */
   | { type: "terminalFailed"; term: number; error: TermError; detail: string | null }
+  /** 被控端是否处于锁屏界面 */
+  | { type: "lockState"; locked: boolean }
   | { type: "closed"; reason: Problem; retry: boolean };
 
 export type MouseButton = "left" | "right" | "middle" | "back" | "forward";
@@ -504,7 +508,9 @@ export type Command =
   /** 显示了到 offset 为止的输出（累积） */
   | { cmd: "terminalAck"; sid: number; term: number; offset: number }
   /** 关掉终端（结束里面的程序） */
-  | { cmd: "terminalClose"; sid: number; term: number };
+  | { cmd: "terminalClose"; sid: number; term: number }
+  /** 锁屏一键登录：向被控端发送密码并注入 */
+  | { cmd: "unlock"; sid: number; password: string };
 
 /** 桌面版的弹出窗口（Tauri 窗口，按 label 找到它，见 src-tauri/src/popout.rs） */
 export interface PopoutFrames {

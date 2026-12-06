@@ -113,6 +113,7 @@ object Messages {
         }
         "awdl" -> R.string.notice_mac_awdl
         "windowsToGo" -> R.string.notice_windows_to_go
+        "unlockNeedsService" -> R.string.notice_unlock_needs_service
         else -> null
     }
 
@@ -122,7 +123,7 @@ object Messages {
      *（电视上的提示关不掉，又没法去对方电脑上改）。返回 null 表示不显示
      */
     fun forViewer(n: Notice): Notice? = when {
-        n.kind == "awdl" || n.kind == "windowsToGo" -> null
+        n.kind == "awdl" || n.kind == "windowsToGo" || n.kind == "unlockNeedsService" -> null
         n.kind != "missingPermissions" -> n
         !n.screen -> null
         else -> n.copy(input = false)

@@ -73,6 +73,9 @@ const WAKE_WAIT: Duration = Duration::from_secs(3);
 const AWDL_CHECK: Duration = Duration::from_secs(5);
 /// 接不了手柄（缺驱动、没有权限）时隔多久再看一次，例如对方刚装好 usbip-win2
 const GAMEPAD_CHECK: Duration = Duration::from_secs(5);
+/// Windows 检查锁屏状态变化的间隔
+#[cfg(windows)]
+const LOCK_CHECK: Duration = Duration::from_millis(500);
 
 /// 显示器列表变了之后，每一路画面看的显示器在新列表里的序号：按名字找（插拔别的显示器时序号可能变），
 /// 找不到（被拔掉了）的那一路不要了；一路都不剩就改看主显示器（新列表的第一个，见 [`resolve_view`]）。
@@ -122,6 +125,21 @@ async fn awdl_due(tick: &mut Option<Interval>) {
             t.tick().await;
         }
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(windows)]
+async fn lock_due(tick: &mut Interval) {
+    tick.tick().await;
+}
+
+#[cfg(windows)]
+async fn unlock_done(
+    tasks: &mut tokio::task::JoinSet<super::unlock::UnlockOutcome>,
+) -> Option<super::unlock::UnlockOutcome> {
+    match tasks.join_next().await {
+        Some(Ok(outcome)) => Some(outcome),
+        Some(Err(_)) | None => None,
     }
 }
 
@@ -278,6 +296,15 @@ struct Desktop {
     gamepad_sent: Option<gamepad::Status>,
     /// 接不了手柄（缺驱动、没有权限）时定时再看看
     gamepad_tick: Interval,
+    /// Windows：定时轮询锁屏状态变化
+    #[cfg(windows)]
+    lock_tick: Interval,
+    /// Windows：最近一次上报给控制端的锁屏状态（未变则不重发）
+    #[cfg(windows)]
+    lock_sent: Option<bool>,
+    /// Windows：异步执行的锁屏一键登录任务
+    #[cfg(windows)]
+    unlock_tasks: tokio::task::JoinSet<super::unlock::UnlockOutcome>,
 }
 
 /// 控制端的麦克风（见 [`super::mic`]）
@@ -329,6 +356,12 @@ enum Tick {
     Gamepad,
     /// 该再看一下能不能接手柄了（装好驱动了没有）
     GamepadCheck,
+    /// Windows：检查锁屏状态变化
+    #[cfg(windows)]
+    LockCheck,
+    /// Windows：一次锁屏一键登录任务完成
+    #[cfg(windows)]
+    UnlockDone(Option<super::unlock::UnlockOutcome>),
 }
 
 impl Desktop {
@@ -388,7 +421,23 @@ impl Desktop {
             }),
             awdl_told: false,
             presence,
+            #[cfg(windows)]
+            lock_tick: ticker(LOCK_CHECK),
+            #[cfg(windows)]
+            lock_sent: None,
+            #[cfg(windows)]
+            unlock_tasks: tokio::task::JoinSet::new(),
         }
+    }
+
+    #[cfg(windows)]
+    fn send_lock_state(&mut self, locked: bool) -> Result<()> {
+        if self.lock_sent == Some(locked) {
+            return Ok(());
+        }
+        self.out.send(&HostMsg::LockState { locked })?;
+        self.lock_sent = Some(locked);
+        Ok(())
     }
 
     /// 告诉控制端防窥模式现在怎么样（和上次说的一样就不说了；这个平台没有防窥模式就不说）
@@ -661,6 +710,13 @@ impl Platform for Desktop {
             .await
             .unwrap_or_else(|_| gamepad::status());
         self.send_gamepad(status)?;
+        #[cfg(windows)]
+        {
+            let locked = tokio::task::spawn_blocking(super::desktop::is_session_locked)
+                .await
+                .unwrap_or(false);
+            self.send_lock_state(locked)?;
+        }
         Ok(())
     }
 
@@ -745,6 +801,24 @@ impl Platform for Desktop {
             }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
             Request::Terminal(_) => {}
+            Request::Unlock(mut password) => {
+                #[cfg(windows)]
+                {
+                    if !crate::winsvc::is_agent() {
+                        // SAFETY: 非服务模式无权注入安全桌面，立即擦除明文密码并提示控制端。
+                        unsafe { password.as_bytes_mut().fill(0) };
+                        password.clear();
+                        self.out.send(&notice(Notice::UnlockNeedsService))?;
+                    } else {
+                        self.unlock_tasks.spawn(super::unlock::run(password));
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    unsafe { password.as_bytes_mut().fill(0) };
+                    password.clear();
+                }
+            }
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {
@@ -761,23 +835,52 @@ impl Platform for Desktop {
     }
 
     async fn next_event(&mut self) -> Tick {
-        tokio::select! {
-            _ = self.clip_tick.tick() => Tick::Clipboard,
-            // 声音采集打不开 / 恢复了（只在控制端开着声音时）
-            failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
-            _ = self.permission_tick.tick() => Tick::Permissions,
-            _ = self.display_tick.tick() => Tick::Displays,
-            status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
-            // 只关心别的会话放开了麦克风：自己打开、放开的时候不在等
-            _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
-            _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
-            _ = self.privacy_changes.changed() => Tick::Privacy,
-            // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
-            _ = self.display_changes.changed() => Tick::Displays,
-            () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
-            Ok(()) = self.gamepad_changes.changed() => Tick::Gamepad,
-            _ = self.gamepad_tick.tick(), if self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
-                Tick::GamepadCheck
+        #[cfg(windows)]
+        {
+            tokio::select! {
+                _ = self.clip_tick.tick() => Tick::Clipboard,
+                // 声音采集打不开 / 恢复了（只在控制端开着声音时）
+                failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
+                _ = self.permission_tick.tick() => Tick::Permissions,
+                _ = self.display_tick.tick() => Tick::Displays,
+                status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
+                // 只关心别的会话放开了麦克风：自己打开、放开的时候不在等
+                _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
+                _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
+                _ = self.privacy_changes.changed() => Tick::Privacy,
+                // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
+                _ = self.display_changes.changed() => Tick::Displays,
+                () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
+                Ok(()) = self.gamepad_changes.changed() => Tick::Gamepad,
+                _ = self.gamepad_tick.tick(), if self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
+                    Tick::GamepadCheck
+                }
+                () = lock_due(&mut self.lock_tick) => Tick::LockCheck,
+                res = unlock_done(&mut self.unlock_tasks), if !self.unlock_tasks.is_empty() => {
+                    Tick::UnlockDone(res)
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            tokio::select! {
+                _ = self.clip_tick.tick() => Tick::Clipboard,
+                // 声音采集打不开 / 恢复了（只在控制端开着声音时）
+                failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
+                _ = self.permission_tick.tick() => Tick::Permissions,
+                _ = self.display_tick.tick() => Tick::Displays,
+                status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
+                // 只关心别的会话放开了麦克风：自己打开、放开的时候不在等
+                _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
+                _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
+                _ = self.privacy_changes.changed() => Tick::Privacy,
+                // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
+                _ = self.display_changes.changed() => Tick::Displays,
+                () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
+                Ok(()) = self.gamepad_changes.changed() => Tick::Gamepad,
+                _ = self.gamepad_tick.tick(), if self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
+                    Tick::GamepadCheck
+                }
             }
         }
     }
@@ -873,6 +976,19 @@ impl Platform for Desktop {
                 } else {
                     let status = mic::probe(self.session_id).await;
                     self.send_mic(status)?;
+                }
+            }
+            #[cfg(windows)]
+            Tick::LockCheck => {
+                let locked = tokio::task::spawn_blocking(super::desktop::is_session_locked)
+                    .await
+                    .unwrap_or(false);
+                self.send_lock_state(locked)?;
+            }
+            #[cfg(windows)]
+            Tick::UnlockDone(outcome) => {
+                if outcome == Some(super::unlock::UnlockOutcome::NeedsService) {
+                    self.out.send(&notice(Notice::UnlockNeedsService))?;
                 }
             }
         }

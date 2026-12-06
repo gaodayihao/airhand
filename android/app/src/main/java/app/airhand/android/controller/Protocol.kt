@@ -142,6 +142,7 @@ object Commands {
     /** 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 [RemoteSession.setPrivacy]） */
     fun privacy(sid: Int, on: Boolean): JSONObject = cmd("privacy", sid).put("on", on)
     fun clipboard(sid: Int, text: String): JSONObject = cmd("clipboard", sid).put("text", text)
+    fun unlock(sid: Int, password: String): JSONObject = cmd("unlock", sid).put("password", password)
     fun disconnect(sid: Int): JSONObject = cmd("disconnect", sid)
 
     // ── 远程终端（见 [TerminalSession] 和 Rust 的 airhand_proto::terminal）──

@@ -25,6 +25,8 @@ mod power;
 pub(crate) mod sck;
 mod session;
 pub(crate) mod terminal;
+#[cfg(windows)]
+pub(crate) mod unlock;
 pub mod virtual_display;
 #[cfg(target_os = "linux")]
 pub(crate) mod x11;

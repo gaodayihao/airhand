@@ -124,6 +124,7 @@ class ProtocolTest {
         assertSame(want["audio"], Commands.audio(3, true))
         assertSame(want["clipboard"], Commands.clipboard(3, "hi"))
         assertSame(want["privacy"], Commands.privacy(3, true))
+        assertSame(want["unlock"], Commands.unlock(3, "demo"))
         assertSame(want["disconnect"], Commands.disconnect(3))
         // 远程终端（TerminalSession）
         assertSame(want["terminalOpen"], Commands.terminalOpen(3, 1, 120, 40, "0f".repeat(16) to 4096L))
@@ -138,7 +139,7 @@ class ProtocolTest {
         assertEquals(
             setOf("ack", "clipboardSync", "clipboardCleared", "mic", "view"),
             want.keys - setOf(
-                "input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "disconnect",
+                "input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "unlock", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )

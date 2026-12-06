@@ -280,6 +280,12 @@ pub enum HostMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(17)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermEvent>),
+    /// 被控端当前桌面是否处于锁屏状态（仅 Windows 服务模式可用；UAC 弹窗不计入）。
+    #[n(18)]
+    LockState {
+        #[n(0)]
+        locked: bool,
+    },
 }
 
 open_enum! {
@@ -402,7 +408,8 @@ impl HostMsg {
             | HostMsg::Privacy { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
-            | HostMsg::Terminal(_) => SessionLane::Control,
+            | HostMsg::Terminal(_)
+            | HostMsg::LockState { .. } => SessionLane::Control,
         }
     }
 }
@@ -478,6 +485,9 @@ pub enum Notice {
     /// 会话开始时是这样就发一次（重启之前不会变）
     #[n(8)]
     WindowsToGo,
+    /// 被控端未以 Windows SYSTEM 服务模式运行，无法在锁屏安全桌面上注入密码
+    #[n(9)]
+    UnlockNeedsService,
 }
 
 open_enum! {
@@ -708,7 +718,7 @@ impl Codec {
 }
 
 /// 控制端 → 被控端。变体的编号是线上的类型，不能改、不能复用。走哪条通道见模块说明
-#[derive(Encode, Decode, Debug, Clone)]
+#[derive(Encode, Decode, Clone)]
 pub enum ControllerMsg {
     /// 批量输入事件（鼠标移动会被合并）。不认识的事件（对方版本新增的）被控端跳过，同一批里的其它照常执行。
     ///
@@ -780,6 +790,46 @@ pub enum ControllerMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(14)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermRequest>),
+    /// 请求在被控端锁屏界面自动填密登录（明文仅走端到端加密控制通道，禁止落日志）
+    #[n(15)]
+    Unlock {
+        #[n(0)]
+        password: String,
+    },
+}
+
+impl std::fmt::Debug for ControllerMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Input { t, events } => f
+                .debug_struct("Input")
+                .field("t", t)
+                .field("events", events)
+                .finish(),
+            Self::Settings(s) => f.debug_tuple("Settings").field(s).finish(),
+            Self::RequestKeyframe { after, stream } => f
+                .debug_struct("RequestKeyframe")
+                .field("after", after)
+                .field("stream", stream)
+                .finish(),
+            Self::SelectDisplay { index } => f
+                .debug_struct("SelectDisplay")
+                .field("index", index)
+                .finish(),
+            Self::Clipboard { text } => f.debug_struct("Clipboard").field("text", text).finish(),
+            Self::Audio { enabled } => f.debug_struct("Audio").field("enabled", enabled).finish(),
+            Self::Direct(offer) => f.debug_tuple("Direct").field(offer).finish(),
+            Self::Mic { enabled } => f.debug_struct("Mic").field("enabled", enabled).finish(),
+            Self::View { streams } => f.debug_struct("View").field("streams", streams).finish(),
+            Self::Files(msg) => f.debug_tuple("Files").field(msg).finish(),
+            Self::Privacy { on } => f.debug_struct("Privacy").field("on", on).finish(),
+            Self::Terminal(req) => f.debug_tuple("Terminal").field(req).finish(),
+            Self::Unlock { .. } => f
+                .debug_struct("Unlock")
+                .field("password", &"<redacted>")
+                .finish(),
+        }
+    }
 }
 
 impl ControllerMsg {
@@ -797,7 +847,8 @@ impl ControllerMsg {
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }
-            | Self::Terminal(_) => SessionLane::Control,
+            | Self::Terminal(_)
+            | Self::Unlock { .. } => SessionLane::Control,
         }
     }
 }
@@ -1492,6 +1543,23 @@ mod tests {
         assert_eq!(on.lane(), SessionLane::Control);
         let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&on).unwrap()).unwrap();
         assert!(matches!(back, ControllerMsg::Privacy { on: true }));
+
+        // 锁屏状态与一键登录：走控制通道，Debug 不得泄露密码明文
+        let locked = HostMsg::LockState { locked: true };
+        assert_eq!(locked.lane(), SessionLane::Control);
+        let back: HostMsg = minicbor::decode(&minicbor::to_vec(&locked).unwrap()).unwrap();
+        assert!(matches!(back, HostMsg::LockState { locked: true }));
+
+        let unlock = ControllerMsg::Unlock {
+            password: "super-secret-password".into(),
+        };
+        assert_eq!(unlock.lane(), SessionLane::Control);
+        assert!(!format!("{unlock:?}").contains("super-secret-password"));
+        let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&unlock).unwrap()).unwrap();
+        assert!(matches!(
+            back,
+            ControllerMsg::Unlock { ref password } if password == "super-secret-password"
+        ));
 
         // 按钮不认识的输入事件：解得出来，被控端不执行
         let e = InputEvent::MouseButton {

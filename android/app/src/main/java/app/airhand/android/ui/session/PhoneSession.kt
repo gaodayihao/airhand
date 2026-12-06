@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.HighQuality
@@ -53,11 +55,14 @@ import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardCommandKey
 import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
 import androidx.compose.material.icons.outlined.StayCurrentPortrait
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -108,6 +113,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -241,6 +250,19 @@ fun PhoneSession(
     val displays by session.displays.collectAsState()
     val currentDisplay by session.currentDisplay.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
+    val isLocked by session.isLocked.collectAsState()
+    val hostKey by session.hostKeyFlow.collectAsState()
+    var hasSavedCred by remember(hostKey) { mutableStateOf(!hostKey.isNullOrEmpty() && app.credentials.has(hostKey!!)) }
+    var unlockDialogOpen by remember { mutableStateOf(false) }
+    var unlockEditing by remember { mutableStateOf(false) }
+    var unlocking by remember { mutableStateOf(false) }
+    LaunchedEffect(isLocked) { if (!isLocked) unlocking = false }
+    LaunchedEffect(unlocking) {
+        if (unlocking) {
+            delay(1500)
+            unlocking = false
+        }
+    }
     var debugTouchpadLog by remember { mutableStateOf(view.debugTouchpadLog) }
     LaunchedEffect(debugTouchpadLog) { view.debugTouchpadLog = debugTouchpadLog }
     LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
@@ -340,6 +362,33 @@ fun PhoneSession(
             ) {
                 // 横屏开着键盘时不显示状态信息：本来就没剩多高了
                 if (settings.showStats && !covered && !(inputBar && landscape)) StatsHud(session)
+                val showUnlock = live && isLocked && !session.viewOnly && !hostKey.isNullOrEmpty() && !covered
+                if (showUnlock) {
+                    UnlockPill(
+                        hasSaved = hasSavedCred,
+                        unlocking = unlocking,
+                        onPrimaryClick = {
+                            if (!hasSavedCred) {
+                                unlockEditing = false
+                                unlockDialogOpen = true
+                            } else if (!unlocking) {
+                                val pwd = app.credentials.get(hostKey!!)
+                                if (pwd != null) {
+                                    unlocking = true
+                                    session.unlock(pwd)
+                                } else {
+                                    hasSavedCred = false
+                                    unlockEditing = false
+                                    unlockDialogOpen = true
+                                }
+                            }
+                        },
+                        onEditClick = {
+                            unlockEditing = true
+                            unlockDialogOpen = true
+                        },
+                    )
+                }
                 messages.forEach { (key, text) ->
                     Box(Modifier.padding(horizontal = 44.dp)) {
                         NoticePill(text) { dismissed = dismissed + key }
@@ -525,6 +574,29 @@ fun PhoneSession(
                 }
             }
         }
+    }
+
+    if (unlockDialogOpen && !hostKey.isNullOrEmpty()) {
+        UnlockPasswordDialog(
+            editing = unlockEditing,
+            locked = isLocked,
+            onDismiss = { unlockDialogOpen = false },
+            onSave = { pwd ->
+                val key = hostKey!!
+                app.credentials.save(key, pwd)
+                hasSavedCred = true
+                unlockDialogOpen = false
+                if (isLocked) {
+                    unlocking = true
+                    session.unlock(pwd)
+                }
+            },
+            onClear = {
+                app.credentials.clear(hostKey!!)
+                hasSavedCred = false
+                unlockDialogOpen = false
+            },
+        )
     }
 
     if (confirmExit) {
@@ -1799,6 +1871,128 @@ private fun NavKey(symbol: String, desc: String, onClick: () -> Unit) {
     ) {
         Text(symbol, color = Color.White, fontSize = 22.sp)
     }
+}
+
+@Composable
+private fun UnlockPill(
+    hasSaved: Boolean,
+    unlocking: Boolean,
+    onPrimaryClick: () -> Unit,
+    onEditClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = Color(0xEA182236),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Brand.accent.copy(alpha = 0.65f)),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 14.dp, end = if (hasSaved) 4.dp else 14.dp, top = 4.dp, bottom = 4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable(enabled = !unlocking, onClick = onPrimaryClick)
+                    .padding(vertical = 4.dp, horizontal = 2.dp),
+            ) {
+                Icon(Icons.Outlined.LockOpen, null, tint = Brand.accent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = stringResource(
+                        when {
+                            unlocking -> R.string.unlock_logging_in
+                            hasSaved -> R.string.unlock_one_click
+                            else -> R.string.unlock_setup
+                        },
+                    ),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            if (hasSaved) {
+                IconButton(onClick = onEditClick, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.Outlined.Edit,
+                        contentDescription = stringResource(R.string.unlock_edit_desc),
+                        tint = Color.White.copy(alpha = 0.8f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnlockPasswordDialog(
+    editing: Boolean,
+    locked: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    var password by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(stringResource(if (editing) R.string.unlock_dialog_title_edit else R.string.unlock_dialog_title))
+        },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.unlock_password_label)) },
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    trailingIcon = {
+                        IconButton(onClick = { visible = !visible }) {
+                            Icon(
+                                imageVector = if (visible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = stringResource(
+                                    if (visible) R.string.unlock_hide_password else R.string.unlock_show_password,
+                                ),
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.unlock_local_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(password) },
+                enabled = password.isNotEmpty(),
+            ) {
+                Text(stringResource(if (locked) R.string.unlock_save_and_login else R.string.unlock_save))
+            }
+        },
+        dismissButton = {
+            Row {
+                if (editing) {
+                    TextButton(onClick = onClear) {
+                        Text(stringResource(R.string.unlock_clear), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        },
+    )
 }
 
 @Composable

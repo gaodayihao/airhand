@@ -333,6 +333,8 @@ pub enum SessionEvent {
         error: TermError,
         detail: Option<String>,
     },
+    /// 被控端是否处于锁屏界面（UAC 弹窗不计入）
+    LockState { locked: bool },
     /// `retry=false` 表示对方主动断开，不应自动重连
     Closed { reason: Problem, retry: bool },
 }
@@ -370,6 +372,8 @@ pub enum NoticeView {
     },
     /// 对方电脑（Windows）被标记成了 Windows To Go，系统不给用硬件编码器，画面只能软件编码
     WindowsToGo,
+    /// 被控端未以 Windows SYSTEM 服务模式运行，无法在锁屏安全桌面上注入密码
+    UnlockNeedsService,
 }
 
 impl From<Notice> for NoticeView {
@@ -386,6 +390,7 @@ impl From<Notice> for NoticeView {
             }
             Notice::Awdl { active } => NoticeView::Awdl { active },
             Notice::WindowsToGo => NoticeView::WindowsToGo,
+            Notice::UnlockNeedsService => NoticeView::UnlockNeedsService,
         }
     }
 }
@@ -909,6 +914,9 @@ pub(super) async fn run(
                 }
                 // 对方版本新增的终端消息：跳过
                 HostMsg::Terminal(None) => {}
+                HostMsg::LockState { locked } => {
+                    let _ = out.event(SessionEvent::LockState { locked });
+                }
             }
         }
         #[allow(unreachable_code)]
@@ -1297,6 +1305,18 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&n).unwrap(),
             json!({ "type": "notice", "notice": { "kind": "windowsToGo" } })
+        );
+        let n = SessionEvent::Notice {
+            notice: Notice::UnlockNeedsService.into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&n).unwrap(),
+            json!({ "type": "notice", "notice": { "kind": "unlockNeedsService" } })
+        );
+        let l = SessionEvent::LockState { locked: true };
+        assert_eq!(
+            serde_json::to_value(&l).unwrap(),
+            json!({ "type": "lockState", "locked": true })
         );
         let c = SessionEvent::Closed {
             reason: Problem::from(airhand_proto::session::ByeReason::Kicked),

@@ -126,6 +126,11 @@ export const contract = {
       "cmd": "terminalClose",
       "sid": 3,
       "term": 1
+    },
+    {
+      "cmd": "unlock",
+      "password": "demo",
+      "sid": 3
     }
   ],
   "connectOptions": {

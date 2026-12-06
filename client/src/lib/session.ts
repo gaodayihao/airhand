@@ -718,6 +718,8 @@ export class RemoteSession implements GamepadTarget {
       case "rumble":
         gamepads.rumble(this, ev.pad, ev.large, ev.small);
         return;
+      case "lockState":
+        return;
       case "clipboardFiles":
         this.remoteFiles = { clip: ev.clip, items: ev.items };
         break;

@@ -16,6 +16,7 @@ import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
 import app.airhand.android.core.Updater
+import app.airhand.android.data.CredentialStore
 import app.airhand.android.data.DeviceStore
 import app.airhand.android.data.GameStore
 import app.airhand.android.data.HostCodeStore
@@ -36,6 +37,8 @@ class AirhandApp : Application() {
     lateinit var hostCodes: HostCodeStore
         private set
     lateinit var pairing: PairingStore
+        private set
+    lateinit var credentials: CredentialStore
         private set
 
     /** 游戏按键的方案（控制电脑时叠在画面上的按钮） */
@@ -72,6 +75,7 @@ class AirhandApp : Application() {
         devices = DeviceStore(this)
         hostCodes = HostCodeStore(this)
         pairing = PairingStore(this)
+        credentials = CredentialStore(this)
         games = GameStore(this)
         shortcuts = ShortcutStore(this)
         controller = ControllerClient(settings)

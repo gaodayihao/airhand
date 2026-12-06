@@ -286,6 +286,9 @@ mod tests {
         // 第一次连：只有控制码
         let c: Cmd = serde_json::from_str(r#"{"cmd":"connect","code":"123456"}"#).unwrap();
         assert!(matches!(c, Cmd::Connect { opts, .. } if opts == ConnectOptions::default()));
+        // Unlock 命令的 Debug 输出不得包含明文密码
+        let u: Cmd = serde_json::from_str(r#"{"cmd":"unlock","sid":3,"password":"my-secret-pw"}"#).unwrap();
+        assert!(!format!("{u:?}").contains("my-secret-pw"));
     }
 
     #[test]
