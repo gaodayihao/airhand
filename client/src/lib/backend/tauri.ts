@@ -9,7 +9,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   Backend,
   GlobalPointerResult,
+  HostState,
   KeyboardHook,
+  LocalHost,
   PopoutFrames,
   SavedDevice,
   ServerConfig,
@@ -21,6 +23,7 @@ import type {
 } from "../api";
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
+import type { ThemePref } from "../theme";
 
 /** 把异步注册的监听变成同步返回的取消函数 */
 function unlistenLater(p: Promise<UnlistenFn>): () => void {
@@ -87,6 +90,13 @@ const keyboardHook: KeyboardHook = {
   onSuspended: (cb) => unlistenLater(listen<{ label: string; suspended: boolean }>("hook-suspended", (e) => cb(e.payload))),
 };
 
+/** 本机的被控端（见 src-tauri/src/status.rs 的 HostView、lib.rs 的 Action）：状态由 Rust 维护，托盘菜单里的操作也会发 host-changed */
+const host: LocalHost = {
+  state: () => invoke<HostState>("host_state"),
+  onChanged: (cb) => unlistenLater(listen<HostState>("host-changed", (e) => cb(e.payload))),
+  run: (action) => invoke<void>("app_action", { action }),
+};
+
 class DesktopConsole extends ConsoleLink implements Backend {
   readonly kind = "desktop" as const;
   readonly frame = windowFrame();
@@ -94,6 +104,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly updates = updates;
   readonly serverSettings = serverSettings;
   readonly keyboardHook = keyboardHook;
+  readonly host = host;
 
   constructor() {
     super(() => invoke<string>("console_url"));
@@ -113,6 +124,10 @@ class DesktopConsole extends ConsoleLink implements Backend {
 
   setLanguage(lang: Lang) {
     return invoke<void>("set_language", { lang });
+  }
+
+  setTheme(theme: ThemePref) {
+    return invoke<void>("set_theme", { theme });
   }
 
   onLangChanged(cb: (lang: Lang) => void) {
