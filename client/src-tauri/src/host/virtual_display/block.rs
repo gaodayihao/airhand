@@ -11,8 +11,8 @@
 //! * 钩子的回调在这个线程的消息循环里调用：回调很快就返回（只记一下有没有人按过，消息循环里再告诉 `ending`），
 //!   系统也就不会因为超时把钩子摘掉。
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -20,6 +20,10 @@ use tracing::{info, warn};
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_CONTROL, VK_F12, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL,
+    VK_RMENU, VK_RSHIFT, VK_SHIFT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
     LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW,
@@ -33,9 +37,97 @@ use crate::host::input::INJECTED;
 
 /// 挡下了本机的人按键、点鼠标、滚滚轮：钩子里只记一下，消息循环里再告诉 `ending`（见模块说明）
 static PRESSED: AtomicBool = AtomicBool::new(false);
+/// 本机按下紧急退出热键 `Ctrl+Alt+Shift+F12`：钩子里只置位，消息循环里在独立线程执行回调
+static EMERGENCY: AtomicBool = AtomicBool::new(false);
+/// 钩子自维护的修饰键按下位掩码（低 6 位分别对应左右 Ctrl/Alt/Shift），与 `GetAsyncKeyState` 互备
+static MODS: AtomicU8 = AtomicU8::new(0);
+
+type EmergencyHandler = Arc<dyn Fn() + Send + Sync>;
+static EMERGENCY_HANDLER: LazyLock<Mutex<Option<EmergencyHandler>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+const MOD_LCTRL: u8 = 1 << 0;
+const MOD_RCTRL: u8 = 1 << 1;
+const MOD_LALT: u8 = 1 << 2;
+const MOD_RALT: u8 = 1 << 3;
+const MOD_LSHIFT: u8 = 1 << 4;
+const MOD_RSHIFT: u8 = 1 << 5;
+
+/// 注册本机紧急退出热键（`Ctrl+Alt+Shift+F12`）触发时的回调。
+#[allow(dead_code)]
+pub(crate) fn set_emergency_handler(f: impl Fn() + Send + Sync + 'static) {
+    *EMERGENCY_HANDLER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
+}
+
+fn mod_bit(vk: u32) -> u8 {
+    if vk == VK_LCONTROL.0 as u32 {
+        MOD_LCTRL
+    } else if vk == VK_RCONTROL.0 as u32 {
+        MOD_RCTRL
+    } else if vk == VK_LMENU.0 as u32 {
+        MOD_LALT
+    } else if vk == VK_RMENU.0 as u32 {
+        MOD_RALT
+    } else if vk == VK_LSHIFT.0 as u32 {
+        MOD_LSHIFT
+    } else if vk == VK_RSHIFT.0 as u32 {
+        MOD_RSHIFT
+    } else if vk == VK_CONTROL.0 as u32 {
+        MOD_LCTRL | MOD_RCTRL
+    } else if vk == VK_MENU.0 as u32 {
+        MOD_LALT | MOD_RALT
+    } else if vk == VK_SHIFT.0 as u32 {
+        MOD_LSHIFT | MOD_RSHIFT
+    } else {
+        0
+    }
+}
+
+fn update_mod_mask(mask: u8, vk: u32, down: bool) -> u8 {
+    let bit = mod_bit(vk);
+    if bit == 0 {
+        return mask;
+    }
+    if down { mask | bit } else { mask & !bit }
+}
+
+fn is_emergency_combo(
+    vk: u32,
+    down: bool,
+    tracked_mask: u8,
+    async_ctrl: bool,
+    async_alt: bool,
+    async_shift: bool,
+) -> bool {
+    if !down || vk != VK_F12.0 as u32 {
+        return false;
+    }
+    let ctrl = (tracked_mask & (MOD_LCTRL | MOD_RCTRL)) != 0 || async_ctrl;
+    let alt = (tracked_mask & (MOD_LALT | MOD_RALT)) != 0 || async_alt;
+    let shift = (tracked_mask & (MOD_LSHIFT | MOD_RSHIFT)) != 0 || async_shift;
+    ctrl && alt && shift
+}
+
+fn trigger_emergency_exit() {
+    warn!("local emergency exit hotkey (Ctrl+Alt+Shift+F12) triggered");
+    let handler = EMERGENCY_HANDLER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let _ = std::thread::Builder::new()
+        .name("airhand-emergency-exit".into())
+        .spawn(move || {
+            if let Some(cb) = handler {
+                cb();
+            } else {
+                crate::host::privacy_overlay::stop();
+                crate::host::virtual_display::release_privacy();
+            }
+        });
+}
 
 /// 本机的输入被挡住了（[`Blocker`] 开着期间）。Drop 时放开
-pub(super) struct Blocker {
+pub(crate) struct Blocker {
     stop: Arc<AtomicBool>,
     thread_id: Arc<AtomicU32>,
     thread: Option<JoinHandle<()>>,
@@ -112,11 +204,14 @@ fn run(stop: &AtomicBool, thread_id: &AtomicU32) {
     thread_id.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
     // 上一次防窥留下的不算
     PRESSED.store(false, Ordering::Relaxed);
+    EMERGENCY.store(false, Ordering::Relaxed);
+    MODS.store(0, Ordering::Relaxed);
     let mut hooks: Option<Hooks> = None;
     while !stop.load(Ordering::Acquire) {
         if !crate::host::desktop::on_input_desktop() {
             // 换到安全桌面（或者从它回来）：先卸下钩子才能切换
             hooks = None;
+            MODS.store(0, Ordering::Relaxed);
             crate::host::desktop::follow();
         }
         if hooks.is_none() {
@@ -136,6 +231,9 @@ fn run(stop: &AtomicBool, thread_id: &AtomicU32) {
                 unsafe { DispatchMessageW(&msg) };
             }
         }
+        if EMERGENCY.swap(false, Ordering::AcqRel) {
+            trigger_emergency_exit();
+        }
         if PRESSED.swap(false, Ordering::Relaxed) {
             crate::host::ending::local_input();
         }
@@ -148,12 +246,33 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     if code == HC_ACTION as i32 {
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let ours = k.flags.contains(LLKHF_INJECTED) && k.dwExtraInfo == INJECTED;
-        let release = matches!(wparam.0 as u32, WM_KEYUP | WM_SYSKEYUP);
-        if !ours && !release {
-            if matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
-                PRESSED.store(true, Ordering::Relaxed);
+        let msg = wparam.0 as u32;
+        let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+        let release = matches!(msg, WM_KEYUP | WM_SYSKEYUP);
+        if !ours {
+            if down || release {
+                let prev = MODS.load(Ordering::Relaxed);
+                let next = update_mod_mask(prev, k.vkCode, down);
+                if next != prev {
+                    MODS.store(next, Ordering::Relaxed);
+                }
             }
-            return LRESULT(1);
+            if down {
+                let tracked = MODS.load(Ordering::Relaxed);
+                let async_ctrl = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 };
+                let async_alt = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) < 0 };
+                let async_shift = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 };
+                if is_emergency_combo(k.vkCode, true, tracked, async_ctrl, async_alt, async_shift) {
+                    EMERGENCY.store(true, Ordering::Release);
+                    return LRESULT(1);
+                }
+            }
+            if !release {
+                if down {
+                    PRESSED.store(true, Ordering::Relaxed);
+                }
+                return LRESULT(1);
+            }
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -183,4 +302,69 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emergency_combo_detection() {
+        let mut mask = 0u8;
+        mask = update_mod_mask(mask, VK_LCONTROL.0 as u32, true);
+        mask = update_mod_mask(mask, VK_LMENU.0 as u32, true);
+        assert!(!is_emergency_combo(
+            VK_F12.0 as u32,
+            true,
+            mask,
+            false,
+            false,
+            false
+        ));
+
+        mask = update_mod_mask(mask, VK_RSHIFT.0 as u32, true);
+        assert!(is_emergency_combo(
+            VK_F12.0 as u32,
+            true,
+            mask,
+            false,
+            false,
+            false
+        ));
+        assert!(!is_emergency_combo(
+            VK_F12.0 as u32,
+            false,
+            mask,
+            false,
+            false,
+            false
+        ));
+        assert!(!is_emergency_combo(
+            b'A' as u32,
+            true,
+            mask,
+            false,
+            false,
+            false
+        ));
+
+        mask = update_mod_mask(mask, VK_LMENU.0 as u32, false);
+        assert!(!is_emergency_combo(
+            VK_F12.0 as u32,
+            true,
+            mask,
+            false,
+            false,
+            false
+        ));
+        // GetAsyncKeyState 兜底覆盖漏记的修饰键状态
+        assert!(is_emergency_combo(
+            VK_F12.0 as u32,
+            true,
+            mask,
+            false,
+            true,
+            false
+        ));
+    }
 }

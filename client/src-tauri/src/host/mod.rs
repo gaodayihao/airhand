@@ -19,9 +19,11 @@ pub(crate) mod input;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 pub(crate) mod mic;
-mod pace;
+pub(crate) mod pace;
 mod pipeline;
 mod power;
+#[cfg(windows)]
+pub(crate) mod privacy_overlay;
 #[cfg(target_os = "macos")]
 pub(crate) mod sck;
 mod session;

@@ -37,7 +37,7 @@
 //! 别的地方用的是 [`join`] 得到的 [`Lease`]：每个会话一个，会话结束时丢掉。
 
 #[cfg(windows)]
-mod block;
+pub(crate) mod block;
 #[cfg(target_os = "macos")]
 mod curtain;
 #[cfg(windows)]
