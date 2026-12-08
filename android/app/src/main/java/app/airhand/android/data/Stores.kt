@@ -6,6 +6,8 @@ import android.provider.Settings as SystemSettings
 import android.util.AtomicFile
 import android.util.Log
 import app.airhand.android.BuildConfig
+import app.airhand.android.core.PrivacyMode
+import app.airhand.android.core.PrivacyPresets
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -134,6 +136,22 @@ data class Settings(
      * （和桌面控制台按回车接着最近一次的连法一样）
      */
     val preferTerminal: Boolean = false,
+    /** 首选防窥模式（隐私屏保 / 关闭显示屏） */
+    val privacyMode: PrivacyMode = PrivacyMode.OVERLAY,
+    /** 隐私屏保预设 ID */
+    val privacyPreset: String = PrivacyPresets.DEFAULT,
+    /** 连接后自动开启隐私屏 */
+    val autoPrivacy: Boolean = true,
+    /** 被控端静音运行（控制端照样听到声音） */
+    val hostMute: Boolean = true,
+    /** 远程结束后恢复被控端声音设置 */
+    val restoreAudioOnEnd: Boolean = true,
+    /** 远程结束后被控端锁屏 */
+    val lockOnEnd: Boolean = true,
+    /** 会话悬浮圆钮的横向归一化位置（0=左，1=右；默认右上角） */
+    val menuHandleX: Float = 1f,
+    /** 会话悬浮圆钮的纵向归一化位置（0=上，1=下；默认右上角） */
+    val menuHandleY: Float = 0f,
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -171,6 +189,14 @@ data class Settings(
         .put("checkUpdates", checkUpdates)
         .put("terminalFont", terminalFont)
         .put("preferTerminal", preferTerminal)
+        .put("privacyMode", privacyMode.wire)
+        .put("privacyPreset", privacyPreset)
+        .put("autoPrivacy", autoPrivacy)
+        .put("hostMute", hostMute)
+        .put("restoreAudioOnEnd", restoreAudioOnEnd)
+        .put("lockOnEnd", lockOnEnd)
+        .put("menuHandleX", menuHandleX.toDouble())
+        .put("menuHandleY", menuHandleY.toDouble())
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -220,6 +246,16 @@ data class Settings(
                 terminalFont = o.optInt("terminalFont", d.terminalFont)
                     .takeIf { it in TERMINAL_FONT_MIN..TERMINAL_FONT_MAX } ?: d.terminalFont,
                 preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
+                privacyMode = PrivacyMode.preferredFromWire(o.optStringOrNull("privacyMode")),
+                privacyPreset = PrivacyPresets.sanitize(o.optStringOrNull("privacyPreset")),
+                autoPrivacy = o.optBoolean("autoPrivacy", d.autoPrivacy),
+                hostMute = o.optBoolean("hostMute", d.hostMute),
+                restoreAudioOnEnd = o.optBoolean("restoreAudioOnEnd", d.restoreAudioOnEnd),
+                lockOnEnd = o.optBoolean("lockOnEnd", d.lockOnEnd),
+                menuHandleX = o.optDouble("menuHandleX", d.menuHandleX.toDouble()).toFloat()
+                    .takeIf { it.isFinite() && it in 0f..1f } ?: d.menuHandleX,
+                menuHandleY = o.optDouble("menuHandleY", d.menuHandleY.toDouble()).toFloat()
+                    .takeIf { it.isFinite() && it in 0f..1f } ?: d.menuHandleY,
             )
         }
     }

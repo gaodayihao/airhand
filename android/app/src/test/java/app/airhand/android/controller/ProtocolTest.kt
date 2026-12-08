@@ -2,6 +2,8 @@ package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
+import app.airhand.android.core.PrivacyMode
+import app.airhand.android.core.PrivacyPresets
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Quality
 import app.airhand.android.core.SystemAction
@@ -123,7 +125,8 @@ class ProtocolTest {
         assertSame(want["display"], Commands.display(3, 1))
         assertSame(want["audio"], Commands.audio(3, true))
         assertSame(want["clipboard"], Commands.clipboard(3, "hi"))
-        assertSame(want["privacy"], Commands.privacy(3, true))
+        assertSame(want["privacy"], Commands.privacy(3, PrivacyMode.OVERLAY, "black"))
+        assertSame(want["securityConfig"], Commands.securityConfig(3, hostMute = true, restoreAudioOnEnd = true, lockOnEnd = true))
         assertSame(want["unlock"], Commands.unlock(3, "demo"))
         assertSame(want["disconnect"], Commands.disconnect(3))
         // 远程终端（TerminalSession）
@@ -139,7 +142,7 @@ class ProtocolTest {
         assertEquals(
             setOf("ack", "clipboardSync", "clipboardCleared", "mic", "view"),
             want.keys - setOf(
-                "input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "unlock", "disconnect",
+                "input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "securityConfig", "unlock", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )
@@ -189,6 +192,13 @@ class ProtocolTest {
             listOf(PrivacyState.OFF, PrivacyState.STARTING, PrivacyState.ON, PrivacyState.FAILED),
             PrivacyState.entries.filter { it.usable },
         )
+        assertEquals(listOf("off", "overlay", "displayOff"), PrivacyMode.entries.map { it.wire })
+        for (m in PrivacyMode.entries) assertEquals(m, PrivacyMode.fromWire(m.wire))
+        assertEquals(PrivacyMode.OFF, PrivacyMode.fromWire("somethingNew"))
+        assertEquals(PrivacyMode.OVERLAY, PrivacyMode.preferredFromWire("off"))
+        assertEquals(PrivacyMode.DISPLAY_OFF, PrivacyMode.preferredFromWire("displayOff"))
+        assertEquals("black", PrivacyPresets.sanitize("badPreset"))
+        assertEquals("bsod", PrivacyPresets.sanitize("bsod"))
     }
 
     /** 会话事件 `gamepad` 的状态（Rust 的 `GamepadSupport`，camelCase）；不认识的当作不支持 */
@@ -234,9 +244,32 @@ class ProtocolTest {
     fun connectOptionsMatchRust() {
         val want = fixture.getJSONObject("connectOptions")
         val resume = Resume.fromJson(want.getJSONArray("resume"))
-        val have = Commands.options(resume, Quality(60, 8000, 1080, true, Codec.H265), "ab".repeat(32), "482913", audio = true, privacy = true)
+        val have = Commands.options(
+            resume,
+            Quality(60, 8000, 1080, true, Codec.H265),
+            "ab".repeat(32),
+            "482913",
+            audio = true,
+            privacyMode = PrivacyMode.OVERLAY,
+            privacyPreset = "black",
+            hostMute = true,
+            restoreAudioOnEnd = true,
+            lockOnEnd = true,
+        )
         assertSame(want, have)
-        val cmd = Commands.connect("123 456", resume, Quality(60, 8000, 1080, true, Codec.H265), "ab".repeat(32), "482913", audio = true, privacy = true)
+        val cmd = Commands.connect(
+            "123 456",
+            resume,
+            Quality(60, 8000, 1080, true, Codec.H265),
+            "ab".repeat(32),
+            "482913",
+            audio = true,
+            privacyMode = PrivacyMode.OVERLAY,
+            privacyPreset = "black",
+            hostMute = true,
+            restoreAudioOnEnd = true,
+            lockOnEnd = true,
+        )
         assertEquals("connect", cmd.getString("cmd"))
         assertEquals("123 456", cmd.getString("code"))
         assertSame(want, JSONObject(cmd.toString()).apply { remove("cmd"); remove("code") })

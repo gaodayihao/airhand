@@ -17,6 +17,8 @@ import app.airhand.android.core.Native
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
+import app.airhand.android.core.PrivacyMode
+import app.airhand.android.core.PrivacyPresets
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
@@ -130,9 +132,24 @@ class RemoteSession(
     /** 没能打开防窥的原因（英文技术信息，对方给的） */
     val privacyDetail = MutableStateFlow<String?>(null)
 
-    /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变 */
+    /** 对方当前生效的防窥模式 / 隐私屏保预设 */
+    val privacyMode = MutableStateFlow(PrivacyMode.OFF)
+    val privacyPreset = MutableStateFlow(PrivacyPresets.DEFAULT)
+    val overlaySupported = MutableStateFlow(false)
+    val displayOffSupported = MutableStateFlow(false)
+
+    /** 被控端当前是否处于静音状态 / 不能静音的说明 */
+    val hostMuted = MutableStateFlow(false)
+    val securityDetail = MutableStateFlow<String?>(null)
+
+    /**
+     * 这个会话要的防窥模式：重连时在连接选项里带上，对方就一直保持着；跟着对方说的状态变。
+     * null：新连接，按设置里的自动开启 + 首选模式来
+     */
     @Volatile
-    private var privacyWanted = false
+    private var privacyWanted: PrivacyMode? = null
+    @Volatile
+    private var privacySeenActive = false
 
     /**
      * 对方能不能接这里的手柄（Hello 之后对方会说，见 [Gamepads]）。对方不能接（手机、旧版本）、还没说、重连的间隙里为 null：
@@ -284,8 +301,22 @@ class RemoteSession(
                 // 开始时的画质和要不要声音在端到端握手里就告诉对方：它一开始就按这个建编码器
                 val withAudio = audioOn.value && !background
                 sentAudio = withAudio
-                // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted)
+                // 防窥模式、静音、结束后锁屏也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
+                val sec = app.settings.value
+                val wantedMode = privacyWanted ?: if (sec.autoPrivacy) sec.privacyMode else PrivacyMode.OFF
+                val cmd = Commands.connect(
+                    code,
+                    resume,
+                    settings,
+                    hostKey,
+                    pairing,
+                    withAudio,
+                    wantedMode,
+                    sec.privacyPreset,
+                    sec.hostMute,
+                    sec.restoreAudioOnEnd,
+                    sec.lockOnEnd,
+                )
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -306,6 +337,7 @@ class RemoteSession(
                     stopAudio()
                     if (closed) break
                     if (!end.second) {
+                        if (end.first.kind == "localEmergency") privacyWanted = PrivacyMode.OFF
                         // 对方拒绝 / 没回应 / 断开了我们：第一次就没进去的话回到首页说明原因
                         _phase.value = if (connectedOnce) Phase.Ended(end.first) else Phase.Failed(end.first)
                         break
@@ -580,10 +612,30 @@ class RemoteSession(
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
             "privacy" -> {
                 val s = PrivacyState.fromWire(e.optStringOrNull("state"))
-                // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
-                privacyWanted = s.active
+                val mode = PrivacyMode.fromWire(e.optStringOrNull("mode"))
+                val preset = e.optStringOrNull("preset")?.takeIf { it.isNotBlank() }
+                overlaySupported.value = e.optBoolean("overlaySupported", false)
+                displayOffSupported.value = e.optBoolean("displayOffSupported", s != PrivacyState.UNAVAILABLE)
+                if (s.active) {
+                    val activeMode = if (mode != PrivacyMode.OFF) mode else PrivacyMode.DISPLAY_OFF
+                    privacyMode.value = activeMode
+                    if (preset != null) privacyPreset.value = PrivacyPresets.sanitize(preset)
+                    privacyWanted = activeMode
+                    privacySeenActive = true
+                } else {
+                    privacyMode.value = PrivacyMode.OFF
+                    if (preset != null) privacyPreset.value = PrivacyPresets.sanitize(preset)
+                    if (s == PrivacyState.FAILED || (s == PrivacyState.OFF && privacySeenActive)) {
+                        privacyWanted = PrivacyMode.OFF
+                        privacySeenActive = false
+                    }
+                }
                 privacyDetail.value = e.optStringOrNull("detail")
                 privacyState.value = s
+            }
+            "securityState" -> {
+                hostMuted.value = e.optBoolean("hostMuted", false)
+                securityDetail.value = e.optStringOrNull("detail")
             }
             "gamepad" -> {
                 gamepadDetail.value = e.optStringOrNull("detail")
@@ -614,10 +666,16 @@ class RemoteSession(
         gamepadEnabled.value = on
     }
 
-    /** 新的会话、会话断了：对方还没说它的防窥模式（不显示开关）。要不要开着（[privacyWanted]）留着，重连时告诉对方 */
+    /** 新的会话、会话断了：对方还没说它的防窥模式与静音状态。要不要开着（[privacyWanted]）留着，重连时告诉对方 */
     private fun resetPrivacy() {
         privacyState.value = null
         privacyDetail.value = null
+        privacyMode.value = PrivacyMode.OFF
+        overlaySupported.value = false
+        displayOffSupported.value = false
+        privacySeenActive = false
+        hostMuted.value = false
+        securityDetail.value = null
     }
 
     /** 现在能不能把手机上的文件放进对方的剪贴板（连着） */
@@ -752,18 +810,50 @@ class RemoteSession(
     }
 
     /**
-     * 打开 / 关闭对方的防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了。
-     * 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
+     * 切换被控端防窥模式与隐私屏保预设。选择“隐私屏保”或“关闭显示屏”时同步保存为首选模式。
      */
-    fun setPrivacy(on: Boolean) {
+    fun setPrivacy(mode: PrivacyMode, preset: String = app.settings.value.privacyPreset) {
         if (viewOnly) return
+        val cleanPreset = PrivacyPresets.sanitize(preset)
+        if (mode != PrivacyMode.OFF) {
+            app.updateSettings { it.copy(privacyMode = mode) }
+        }
         val s = privacyState.value
-        if (s != null && !s.usable) return
-        privacyWanted = on
+        if (s != null && !s.usable && mode != PrivacyMode.OFF) return
+        privacyWanted = mode
         if (s == null || handle == 0L || sid < 0 || closed) return
-        command { Commands.privacy(it, on) }
+        val live = s.active
+        if (if (mode == PrivacyMode.OFF) !live else (live && privacyMode.value == mode && privacyPreset.value == cleanPreset)) {
+            return
+        }
+        command { Commands.privacy(it, mode, cleanPreset) }
         privacyDetail.value = null
-        privacyState.value = if (on) PrivacyState.STARTING else PrivacyState.OFF
+        privacyMode.value = mode
+        privacyPreset.value = cleanPreset
+        privacyState.value = if (mode == PrivacyMode.OFF) PrivacyState.OFF else PrivacyState.STARTING
+    }
+
+    /** 切换隐私屏保预设；若当前正在隐私屏保模式下，立即同步给被控端 */
+    fun setPrivacyPreset(preset: String) {
+        val clean = PrivacyPresets.sanitize(preset)
+        app.updateSettings { it.copy(privacyPreset = clean) }
+        if (privacyState.value?.active == true && privacyMode.value == PrivacyMode.OVERLAY) {
+            setPrivacy(PrivacyMode.OVERLAY, clean)
+        }
+    }
+
+    /** 更新被控端静音 / 恢复音量 / 结束锁屏配置，已连上时立即下发 */
+    fun setSecurityConfig(hostMute: Boolean, restoreAudioOnEnd: Boolean, lockOnEnd: Boolean) {
+        app.updateSettings {
+            it.copy(
+                hostMute = hostMute,
+                restoreAudioOnEnd = restoreAudioOnEnd,
+                lockOnEnd = lockOnEnd,
+            )
+        }
+        if (!viewOnly && handle != 0L && sid >= 0 && !closed) {
+            command { Commands.securityConfig(it, hostMute, restoreAudioOnEnd, lockOnEnd) }
+        }
     }
 
     @Synchronized

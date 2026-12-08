@@ -449,6 +449,22 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             updateRelative()
         }
 
+    /** 锁屏 / 一键登录等场景临时禁止抢占 PointerCapture */
+    var captureSuppressed = false
+        set(v) {
+            if (field != v) {
+                field = v
+                updateCapture()
+            }
+        }
+
+    private var capturedPadPointerId = MotionEvent.INVALID_POINTER_ID
+    private var capturedPadLastX = 0f
+    private var capturedPadLastY = 0f
+    private var lastHoverX = 0f
+    private var lastHoverY = 0f
+    private var lastHoverValid = false
+
     /** 被控端当前显示器的大小（像素），触摸的相对移动按它换算 */
     private var remoteSize: Pair<Int, Int>? = null
 
@@ -511,7 +527,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         timers.cancel(captureCheckToken)
         captureCheckToken = null
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        var want = gestures.relative && mouseSeen && hasWindowFocus() && editor == null
+        var want = gestures.relative && mouseSeen && hasWindowFocus() && editor == null && !captureSuppressed
         if (want && !mouseLock) {
             val now = SystemClock.uptimeMillis()
             val typingAge = if (lastKeyboardInputMs > 0L) now - lastKeyboardInputMs else Long.MAX_VALUE
@@ -537,6 +553,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (want && !hasPointerCapture()) {
             requestPointerCapture()
         } else if (!want && hasPointerCapture()) {
+            capturedPadPointerId = MotionEvent.INVALID_POINTER_ID
             releasePointerCapture()
         }
     }
@@ -568,6 +585,48 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
                 dy += e.getHistoricalY(i)
             }
             if (dx != 0f || dy != 0f) sendDelta(dx, dy)
+        } else if (e.isFromSource(InputDevice.SOURCE_TOUCHPAD)) {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    capturedPadPointerId = e.getPointerId(0)
+                    capturedPadLastX = e.x
+                    capturedPadLastY = e.y
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (e.pointerCount == 1) {
+                        val idx = e.findPointerIndex(capturedPadPointerId).let { if (it >= 0) it else 0 }
+                        val pid = e.getPointerId(idx)
+                        val x = e.getX(idx)
+                        val y = e.getY(idx)
+                        if (pid == capturedPadPointerId) {
+                            val dx = x - capturedPadLastX
+                            val dy = y - capturedPadLastY
+                            if (dx != 0f || dy != 0f) sendDelta(dx, dy)
+                        }
+                        capturedPadPointerId = pid
+                        capturedPadLastX = x
+                        capturedPadLastY = y
+                    } else {
+                        capturedPadPointerId = MotionEvent.INVALID_POINTER_ID
+                    }
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    capturedPadPointerId = MotionEvent.INVALID_POINTER_ID
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (e.pointerCount == 2) {
+                        val remainIdx = if (e.actionIndex == 0) 1 else 0
+                        capturedPadPointerId = e.getPointerId(remainIdx)
+                        capturedPadLastX = e.getX(remainIdx)
+                        capturedPadLastY = e.getY(remainIdx)
+                    } else {
+                        capturedPadPointerId = MotionEvent.INVALID_POINTER_ID
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    capturedPadPointerId = MotionEvent.INVALID_POINTER_ID
+                }
+            }
         }
         when (e.actionMasked) {
             MotionEvent.ACTION_BUTTON_PRESS -> touchpad.onButtonPress(e.actionButton, e.buttonState)
@@ -850,6 +909,10 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
                 if (e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) moveMouse(e)
                 return true
             }
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                lastHoverValid = false
+                return true
+            }
             MotionEvent.ACTION_SCROLL -> {
                 scroll(e)
                 return true
@@ -906,12 +969,25 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             updateCapture()
         }
         if (gestures.relative) {
-            // 还没抓住鼠标（Android 7、窗口刚拿到焦点）：用鼠标的原始移动量
-            val dx = e.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
-            val dy = e.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
+            // 还没抓住鼠标（Android 7、窗口刚拿到焦点）：优先读原始移动量，缺失时回退悬停坐标差值
+            val relX = e.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
+            val relY = e.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
+            val (dx, dy) = if (relX != 0f || relY != 0f) {
+                relX to relY
+            } else if (lastHoverValid) {
+                (e.x - lastHoverX) to (e.y - lastHoverY)
+            } else {
+                0f to 0f
+            }
+            lastHoverX = e.x
+            lastHoverY = e.y
+            lastHoverValid = true
             if (dx != 0f || dy != 0f) sendDelta(dx, dy)
             return
         }
+        lastHoverX = e.x
+        lastHoverY = e.y
+        lastHoverValid = true
         moveAbsolute(e.x, e.y)
     }
 
@@ -1026,6 +1102,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (!hasWindowFocus) {
             timers.cancel(captureCheckToken)
             captureCheckToken = null
+            capturedPadPointerId = MotionEvent.INVALID_POINTER_ID
+            lastHoverValid = false
             smooth.cancel()
             touchpad.releaseButtons()
             touchpad.reset()
@@ -1038,6 +1116,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     override fun onDetachedFromWindow() {
         timers.cancel(captureCheckToken)
         captureCheckToken = null
+        capturedPadPointerId = MotionEvent.INVALID_POINTER_ID
+        lastHoverValid = false
         smooth.cancel()
         touchpad.releaseButtons()
         touchpad.reset()

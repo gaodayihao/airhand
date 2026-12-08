@@ -1,6 +1,8 @@
 package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
+import app.airhand.android.core.PrivacyMode
+import app.airhand.android.core.PrivacyPresets
 import app.airhand.android.core.Quality
 import org.json.JSONArray
 import org.json.JSONObject
@@ -108,8 +110,9 @@ object Commands {
      * 控制码加上连接选项（Rust 的 `airhand_link::controller::ConnectOptions`，和桌面版、网页版一样）：
      * `resume`：之前连上时得到的重连凭证（十六进制，见 [Resume]）；`hostKey`：之前记下的对方公钥（只认它）；
      * `pairing`：配对码（对方要求配对时用户输入的）；`settings` / `audio`：开始时的画质和要不要声音（在端到端握手里
-     * 交给对方，它一开始就按这个建编码器）；`privacy`：要不要防窥模式（重连时带上现在的开关，对方一开始就保持着，
-     * 它的屏幕不会在重连的间隙露出来）；`terminal`：终端会话（不要画面和声音，只开终端，见 [TerminalSession]）
+     * 交给对方，它一开始就按这个建编码器）；`privacyMode` / `privacyPreset`：防窥模式与隐私屏保预设；
+     * `hostMute` / `restoreAudioOnEnd` / `lockOnEnd`：被控端静音、结束后恢复声音、结束后锁屏；
+     * `terminal`：终端会话（不要画面和声音，只开终端，见 [TerminalSession]）
      */
     fun connect(
         code: String,
@@ -118,20 +121,42 @@ object Commands {
         hostKey: String? = null,
         pairing: String? = null,
         audio: Boolean = false,
-        privacy: Boolean = false,
+        privacyMode: PrivacyMode = PrivacyMode.OFF,
+        privacyPreset: String = PrivacyPresets.DEFAULT,
+        hostMute: Boolean = false,
+        restoreAudioOnEnd: Boolean = false,
+        lockOnEnd: Boolean = false,
         terminal: Boolean = false,
-    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy).put("cmd", "connect").put("code", code)
+    ): JSONObject = options(
+        resume, settings, hostKey, pairing, audio,
+        privacyMode, privacyPreset, hostMute, restoreAudioOnEnd, lockOnEnd,
+    ).put("cmd", "connect").put("code", code)
         .apply { if (terminal) put("terminal", true) }
 
     /** 连接选项（`ConnectOptions`） */
-    fun options(resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Boolean, privacy: Boolean): JSONObject =
+    fun options(
+        resume: String?,
+        settings: Quality,
+        hostKey: String?,
+        pairing: String?,
+        audio: Boolean,
+        privacyMode: PrivacyMode = PrivacyMode.OFF,
+        privacyPreset: String = PrivacyPresets.DEFAULT,
+        hostMute: Boolean = false,
+        restoreAudioOnEnd: Boolean = false,
+        lockOnEnd: Boolean = false,
+    ): JSONObject =
         JSONObject()
             .put("resume", Resume.toJson(resume))
             .put("hostKey", hostKey ?: JSONObject.NULL)
             .put("pairing", pairing ?: JSONObject.NULL)
             .put("settings", settings.toJson())
             .put("audio", audio)
-            .put("privacy", privacy)
+            .put("privacyMode", privacyMode.wire)
+            .put("privacyPreset", PrivacyPresets.sanitize(privacyPreset))
+            .put("hostMute", hostMute)
+            .put("restoreAudioOnEnd", restoreAudioOnEnd)
+            .put("lockOnEnd", lockOnEnd)
 
     fun input(sid: Int, events: JSONArray): JSONObject = cmd("input", sid).put("events", events)
     fun settings(sid: Int, q: Quality): JSONObject = cmd("settings", sid).put("settings", q.toJson())
@@ -139,8 +164,16 @@ object Commands {
     fun display(sid: Int, index: Int): JSONObject = cmd("display", sid).put("index", index)
     fun audio(sid: Int, enabled: Boolean): JSONObject = cmd("audio", sid).put("enabled", enabled)
 
-    /** 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 [RemoteSession.setPrivacy]） */
-    fun privacy(sid: Int, on: Boolean): JSONObject = cmd("privacy", sid).put("on", on)
+    /** 切换被控端防窥模式与隐私屏保预设（对方说过它的状态之后才有用，见 [RemoteSession.setPrivacy]） */
+    fun privacy(sid: Int, mode: PrivacyMode, preset: String): JSONObject =
+        cmd("privacy", sid).put("mode", mode.wire).put("preset", PrivacyPresets.sanitize(preset))
+
+    /** 下发被控端静音 / 恢复音量 / 结束锁屏策略 */
+    fun securityConfig(sid: Int, hostMute: Boolean, restoreAudioOnEnd: Boolean, lockOnEnd: Boolean): JSONObject =
+        cmd("securityConfig", sid)
+            .put("hostMute", hostMute)
+            .put("restoreAudioOnEnd", restoreAudioOnEnd)
+            .put("lockOnEnd", lockOnEnd)
     fun clipboard(sid: Int, text: String): JSONObject = cmd("clipboard", sid).put("text", text)
     fun unlock(sid: Int, password: String): JSONObject = cmd("unlock", sid).put("password", password)
     fun disconnect(sid: Int): JSONObject = cmd("disconnect", sid)

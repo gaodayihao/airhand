@@ -155,6 +155,7 @@
     <string name="cat_mouse_touch">Mouse &amp; touch</string>
     <string name="cat_keyboard">Keyboard &amp; input</string>
     <string name="cat_on_screen_keys">On-screen keys</string>
+    <string name="cat_security">Security</string>
     <string name="cat_network_device">Network &amp; device</string>
     <string name="cat_about_data">About &amp; data</string>
     <string name="on_screen_keys_game_note">Game keys for computers are in the session menu → On-screen keys, remembered for each computer</string>
@@ -372,6 +373,7 @@
     <string name="menu_help">Gestures</string>
     <string name="hide_keyboard">Hide keyboard</string>
     <string name="display_n">Display %1$d</string>
+    <string name="display_short_n">Display %1$d</string>
     <string name="display_primary">main</string>
     <string name="clipboard_send">Send to the remote clipboard</string>
     <string name="clipboard_send_desc">Sends the text you copied so it can be pasted there</string>
@@ -390,7 +392,45 @@
     <string name="privacy_unavailable">Not available on the remote computer: Airhand has to be installed for all users, together with the virtual display driver</string>
     <string name="privacy_unavailable_mac">Not available on the remote Mac: someone at that Mac has to allow Airhand in System Settings → Privacy &amp; Security → Accessibility first (it\'s needed to block its keyboard and mouse)</string>
     <string name="privacy_not_allowed">The remote computer\'s settings don\'t allow privacy mode (privacy_mode in config.toml)</string>
-    <string name="privacy_note">Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it</string>
+    <string name="privacy_note">Someone at the remote computer can press Ctrl+Alt+Shift+F12 to leave privacy mode at once and end the remote control</string>
+
+    <!-- Security -->
+    <string name="security_lock_on_end">Lock the remote computer when control ends</string>
+    <string name="security_lock_on_end_desc">Locks it after you disconnect (if the connection dropped, after 10 seconds for you to reconnect), which also ends privacy mode</string>
+    <string name="security_host_mute">Mute the remote computer</string>
+    <string name="security_host_mute_desc">Mutes its speakers after you connect; you still hear its sound</string>
+    <string name="security_host_mute_on">The remote computer is muted. Turning this off restores its sound settings</string>
+    <string name="security_host_mute_failed">Couldn\'t mute the remote computer (%1$s)</string>
+    <string name="security_restore_audio">Restore its sound settings when control ends</string>
+    <string name="security_restore_audio_desc">Only if it is still muted on the same speakers; if it was muted before you connected it stays muted</string>
+    <string name="security_restore_audio_need_mute">Turn on “Mute the remote computer” first</string>
+    <string name="security_auto_privacy">Turn on privacy mode after connecting</string>
+    <string name="security_auto_privacy_desc">Uses the mode selected below, right after the handshake</string>
+    <string name="security_privacy_mode">Privacy mode on the remote computer</string>
+    <string name="security_mode_off">Off</string>
+    <string name="security_mode_off_desc">The remote computer\'s screens show normally</string>
+    <string name="security_mode_overlay">Privacy screensaver</string>
+    <string name="security_mode_overlay_desc">Covers every screen with a screensaver picture; window layout is untouched and you still see and control the desktop</string>
+    <string name="security_mode_display_off">Turn the displays off</string>
+    <string name="security_mode_display_off_desc">Blanks all of its monitors (the picture moves to a virtual display)</string>
+    <string name="security_mode_unsupported">Not supported by the remote computer</string>
+    <string name="security_mode_overlay_unsupported">Not available on the remote computer: it needs Windows 10 2004 or later and no exclusive full-screen app</string>
+    <string name="security_mode_display_off_unsupported">Not available on the remote computer: Airhand has to be installed for all users, together with the virtual display driver</string>
+    <string name="security_privacy_presets">Privacy screensaver</string>
+    <string name="security_preset_using">In use</string>
+    <string name="security_note">Someone at the remote computer can press Ctrl+Alt+Shift+F12 to leave privacy mode at once and end the remote control</string>
+    <string name="privacy_preset_black">Classic black</string>
+    <string name="privacy_preset_black_desc">Black screen with a shield</string>
+    <string name="privacy_preset_bsod">Blue screen at work</string>
+    <string name="privacy_preset_bsod_desc">Blue-screen style: working hard</string>
+    <string name="privacy_preset_ai_terminal">AI agent at work</string>
+    <string name="privacy_preset_ai_terminal_desc">Green terminal logs scrolling by</string>
+    <string name="privacy_preset_overtime_desk">Late-night desk</string>
+    <string name="privacy_preset_overtime_desk_desc">Illustrated office desk at midnight</string>
+    <string name="privacy_preset_no_peeking">No peeking</string>
+    <string name="privacy_preset_no_peeking_desc">A cat raising a paw: no peeking</string>
+    <string name="privacy_preset_coffee_coder">Coffee-powered coder</string>
+    <string name="privacy_preset_coffee_coder_desc">A developer on the third coffee</string>
 
     <!-- Gamepads: gamepads connected to this device are plugged into the remote computer as Xbox 360 controllers -->
     <string name="gamepads">Gamepads</string>
@@ -639,6 +679,7 @@
     <string name="problem_host_unresponsive">The other device stopped responding</string>
     <string name="problem_kicked">The other side disconnected you</string>
     <string name="problem_code_changed">The other side changed its control code</string>
+    <string name="problem_local_emergency">Someone at the remote computer pressed the emergency exit hotkey: privacy mode ended and the connection was closed</string>
     <string name="problem_session_ended">The session ended</string>
     <string name="problem_no_session">The session doesn\'t exist anymore</string>
     <string name="problem_no_clipboard_text">There\'s no text on the clipboard</string>

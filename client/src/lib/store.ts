@@ -2,11 +2,12 @@
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import type { AppInfo, Codec, HostState, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
+import type { AppInfo, Codec, HostState, PrivacyMode, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
+import { DEFAULT_PRIVACY_PRESET, parsePreferredMode, parsePrivacyPreset, type PrivacyPresetId } from "./privacy";
 import type { RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
 
@@ -98,6 +99,18 @@ interface State {
   scrollStyle: ScrollStyle;
   /** Windows 桌面端：是否在远程画面聚焦时接管 Win / Alt+Tab 等系统快捷键（默认开启） */
   captureSystemKeys: boolean;
+  /** 安全设置（所有会话通用，连接时交给被控端，见 session.ts）：首选防窥模式（隐私屏保 / 关闭显示屏） */
+  privacyMode: PrivacyMode;
+  /** 隐私屏保预设 */
+  privacyPreset: PrivacyPresetId;
+  /** 连接后自动打开首选防窥模式（默认开） */
+  autoPrivacy: boolean;
+  /** 连接后让被控端静音（默认开；控制端照样听得到） */
+  hostMute: boolean;
+  /** 远程结束后恢复被控端的声音设置（默认开；要先开静音） */
+  restoreAudioOnEnd: boolean;
+  /** 远程结束后让被控端锁屏（默认开） */
+  lockOnEnd: boolean;
 }
 
 const MAX_RECENT = 8;
@@ -105,6 +118,44 @@ const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const CAPTURE_SYSTEM_KEYS_KEY = "airhand.captureSystemKeys";
+const PRIVACY_MODE_KEY = "airhand.privacyMode";
+const PRIVACY_PRESET_KEY = "airhand.privacyPreset";
+const AUTO_PRIVACY_KEY = "airhand.autoPrivacy";
+const HOST_MUTE_KEY = "airhand.hostMute";
+const RESTORE_AUDIO_KEY = "airhand.restoreAudioOnEnd";
+const LOCK_ON_END_KEY = "airhand.lockOnEnd";
+
+/** 默认开的开关（读不到、没存过都是开，只有存了 "0" 才是关） */
+function loadFlag(key: string): boolean {
+  try {
+    return globalThis.localStorage?.getItem(key) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+/** 首选防窥模式（默认隐私屏保） */
+export function loadPrivacyMode(): PrivacyMode {
+  try {
+    return parsePreferredMode(globalThis.localStorage?.getItem(PRIVACY_MODE_KEY));
+  } catch {
+    return parsePreferredMode(null);
+  }
+}
+
+/** 隐私屏保预设（默认纯黑） */
+export function loadPrivacyPreset(): PrivacyPresetId {
+  try {
+    return parsePrivacyPreset(globalThis.localStorage?.getItem(PRIVACY_PRESET_KEY));
+  } catch {
+    return DEFAULT_PRIVACY_PRESET;
+  }
+}
+
+export const loadAutoPrivacy = () => loadFlag(AUTO_PRIVACY_KEY);
+export const loadHostMute = () => loadFlag(HOST_MUTE_KEY);
+export const loadRestoreAudioOnEnd = () => loadFlag(RESTORE_AUDIO_KEY);
+export const loadLockOnEnd = () => loadFlag(LOCK_ON_END_KEY);
 
 /** 上次选的画面增强（读不到就是关） */
 export function loadEnhance(): EnhanceLevel {
@@ -185,6 +236,12 @@ let state: State = {
   localCursor: loadLocalCursor(),
   scrollStyle: loadScrollStyle(),
   captureSystemKeys: loadCaptureSystemKeys(),
+  privacyMode: loadPrivacyMode(),
+  privacyPreset: loadPrivacyPreset(),
+  autoPrivacy: loadAutoPrivacy(),
+  hostMute: loadHostMute(),
+  restoreAudioOnEnd: loadRestoreAudioOnEnd(),
+  lockOnEnd: loadLockOnEnd(),
 };
 
 const listeners = new Set<() => void>();
@@ -299,6 +356,40 @@ export const store = {
     if (captureSystemKeys === state.captureSystemKeys) return;
     saveLocal(CAPTURE_SYSTEM_KEYS_KEY, captureSystemKeys ? "1" : "0");
     set({ captureSystemKeys });
+  },
+  /** 首选防窥模式（`off` 不存：关掉自动开启用 setAutoPrivacy）：下次连接时用 */
+  setPrivacyMode: (mode: PrivacyMode) => {
+    const privacyMode = parsePreferredMode(mode);
+    if (mode === "off" || privacyMode === state.privacyMode) return;
+    saveLocal(PRIVACY_MODE_KEY, privacyMode);
+    set({ privacyMode });
+  },
+  setPrivacyPreset: (id: string) => {
+    const privacyPreset = parsePrivacyPreset(id);
+    if (privacyPreset === state.privacyPreset) return;
+    saveLocal(PRIVACY_PRESET_KEY, privacyPreset);
+    set({ privacyPreset });
+  },
+  setAutoPrivacy: (autoPrivacy: boolean) => {
+    if (autoPrivacy === state.autoPrivacy) return;
+    saveLocal(AUTO_PRIVACY_KEY, autoPrivacy ? "1" : "0");
+    set({ autoPrivacy });
+  },
+  setHostMute: (hostMute: boolean) => {
+    if (hostMute === state.hostMute) return;
+    saveLocal(HOST_MUTE_KEY, hostMute ? "1" : "0");
+    set({ hostMute });
+  },
+  /** 关掉静音时这个的值照样记着（再开静音时不用重新设） */
+  setRestoreAudioOnEnd: (restoreAudioOnEnd: boolean) => {
+    if (restoreAudioOnEnd === state.restoreAudioOnEnd) return;
+    saveLocal(RESTORE_AUDIO_KEY, restoreAudioOnEnd ? "1" : "0");
+    set({ restoreAudioOnEnd });
+  },
+  setLockOnEnd: (lockOnEnd: boolean) => {
+    if (lockOnEnd === state.lockOnEnd) return;
+    saveLocal(LOCK_ON_END_KEY, lockOnEnd ? "1" : "0");
+    set({ lockOnEnd });
   },
 
   // ── 标签 ──

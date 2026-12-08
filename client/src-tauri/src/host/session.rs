@@ -25,7 +25,7 @@ use airhand_link::host::{
 };
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
-    DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, PrivacyMode, PrivacyState,
+    DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, PrivacyMode,
     QualitySettings, StreamView, stricter_short,
 };
 use anyhow::Result;
@@ -45,6 +45,7 @@ use super::mic::{self, MicInput, MicLease, MicSession};
 use super::pipeline::{self, Pipeline};
 use super::power::{self, Awake};
 use super::virtual_display::{self, Lease, Privacy};
+use super::{audio_mute, privacy};
 use crate::clipboard::{self, ClipSync};
 use crate::config;
 use airhand_link::controller::Clip;
@@ -274,9 +275,18 @@ struct Desktop {
     privacy_changes: watch::Receiver<Privacy>,
     display_changes: watch::Receiver<u64>,
     /// 告诉过控制端的防窥状态（一样的不再发）
-    privacy_sent: Option<Privacy>,
-    /// 控制端在握手里要了防窥模式：确认了握手才打开（重放的握手消息不能让本机黑屏）
-    privacy_at_start: bool,
+    privacy_sent: Option<privacy::Status>,
+    /// 隐私屏保遮罩的状态变了（见 [`privacy`]）
+    overlay_changes: watch::Receiver<u64>,
+    /// 会话结束时告诉防窥门面：它开的遮罩接着开着，直到远程控制结束
+    _privacy_guard: privacy::SessionGuard,
+    /// 控制端在握手里要了防窥模式 + 预设：确认了握手才打开（重放的握手消息不能让本机黑屏）
+    privacy_at_start: (PrivacyMode, String),
+    /// 控制端在握手里要了被控端静音 / 结束后恢复声音
+    host_mute_at_start: bool,
+    restore_audio_at_start: bool,
+    /// 告诉过控制端的被控端静音状态（一样的不再发）
+    security_sent: Option<(bool, Option<String>)>,
     /// 控制端在握手里传来的“远程结束后锁屏”策略
     lock_on_end_at_start: bool,
     /// 会话期间不熄屏、不睡眠
@@ -408,10 +418,15 @@ impl Desktop {
                 _session: MicSession::new(session_id),
             },
             privacy_changes: screens.privacy_changes(),
+            overlay_changes: privacy::changes(),
+            _privacy_guard: privacy::SessionGuard(session_id),
             display_changes: screens.display_changes(),
             screens,
             privacy_sent: None,
-            privacy_at_start: false,
+            privacy_at_start: (PrivacyMode::Off, String::new()),
+            host_mute_at_start: false,
+            restore_audio_at_start: false,
+            security_sent: None,
             lock_on_end_at_start: true,
             _awake: None,
             #[cfg(target_os = "macos")]
@@ -445,27 +460,47 @@ impl Desktop {
 
     /// 告诉控制端防窥模式现在怎么样（和上次说的一样就不说了；这个平台没有防窥模式就不说）
     fn send_privacy(&mut self) -> Result<()> {
-        let Some(p) = self.screens.privacy() else {
+        let Some(vd) = self.screens.privacy() else {
+            return Ok(());
+        };
+        let Some(p) = privacy::status(&vd) else {
             return Ok(());
         };
         if self.privacy_sent.as_ref() == Some(&p) {
             return Ok(());
         }
-        let mode = if p.state == PrivacyState::On || p.state == PrivacyState::Starting {
-            PrivacyMode::DisplayOff
-        } else {
-            PrivacyMode::Off
-        };
         self.out.send(&HostMsg::Privacy {
             state: p.state,
             detail: p.detail.clone(),
-            mode,
-            preset: String::new(),
-            overlay_supported: false,
-            display_off_supported: p.state != PrivacyState::Unavailable,
+            mode: p.mode,
+            preset: p.preset.clone(),
+            overlay_supported: p.overlay_supported,
+            display_off_supported: p.display_off_supported,
         })?;
         self.privacy_sent = Some(p);
         Ok(())
+    }
+
+    /// 告诉控制端被控端现在是不是静音着（和上次说的一样就不说了）
+    fn send_security(&mut self, muted: bool, detail: Option<String>) -> Result<()> {
+        let now = (muted, detail);
+        if self.security_sent.as_ref() == Some(&now) {
+            return Ok(());
+        }
+        self.out.send(&HostMsg::SecurityState {
+            host_muted: now.0,
+            detail: now.1.clone(),
+        })?;
+        self.security_sent = Some(now);
+        Ok(())
+    }
+
+    /// 按控制端要的让被控端静音 / 不静音，把结果告诉它
+    fn apply_host_mute(&mut self, mute: bool, restore_on_end: bool) -> Result<()> {
+        self.host_mute_at_start = mute;
+        self.restore_audio_at_start = restore_on_end;
+        let (muted, detail) = audio_mute::set_session_mute(self.session_id, mute, restore_on_end);
+        self.send_security(muted, detail)
     }
 
     /// 告诉控制端能不能接手柄（和上次说的一样就不说了）
@@ -637,7 +672,9 @@ impl Platform for Desktop {
         // 不熄屏。屏幕已经熄了的话叫醒它（不然没有新画面）。Windows 要防窥的不叫：本机的显示器马上要撤下来；
         // macOS 的防窥采集的还是本机的显示器（调黑了，见 virtual_display），睡着的采集不了，照样叫
         self._awake = Some(power::keep_awake());
-        self.privacy_at_start = start.privacy_mode != PrivacyMode::Off;
+        self.privacy_at_start = (start.privacy_mode, start.privacy_preset.clone());
+        self.host_mute_at_start = start.host_mute;
+        self.restore_audio_at_start = start.restore_audio_on_end;
         self.lock_on_end_at_start = start.lock_on_end;
         let dark = start.privacy_mode == PrivacyMode::DisplayOff && cfg!(windows);
         if !dark {
@@ -743,8 +780,12 @@ impl Platform for Desktop {
         ending::set_session_lock_on_end(self.session_id, self.lock_on_end_at_start);
         // 这个控制端的手柄（断线重连的：还插着的那几个）从现在起归这个会话
         self.gamepads.confirmed();
-        if self.privacy_at_start {
-            self.screens.set_privacy(true);
+        if self.privacy_at_start.0 != PrivacyMode::Off {
+            let (mode, preset) = self.privacy_at_start.clone();
+            privacy::set(&self.screens, self.session_id, mode, &preset);
+        }
+        if self.host_mute_at_start {
+            let _ = self.apply_host_mute(true, self.restore_audio_at_start);
         }
         #[cfg(target_os = "macos")]
         {
@@ -807,14 +848,24 @@ impl Platform for Desktop {
                     self.subscribe_audio()?;
                 }
             }
-            Request::Privacy { mode, .. } => {
+            Request::Privacy { mode, preset } => {
                 // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
                 // 它结束了才会退出防窥（见 ending）
                 self.presence.confirmed(self.session_id);
-                self.screens.set_privacy(mode != PrivacyMode::Off);
+                privacy::set(&self.screens, self.session_id, mode, &preset);
             }
-            Request::SecurityConfig { lock_on_end, .. } => {
+            Request::SecurityConfig {
+                host_mute,
+                restore_audio_on_end,
+                lock_on_end,
+            } => {
+                self.presence.confirmed(self.session_id);
                 ending::set_session_lock_on_end(self.session_id, lock_on_end);
+                if host_mute != self.host_mute_at_start
+                    || restore_audio_on_end != self.restore_audio_at_start
+                {
+                    self.apply_host_mute(host_mute, restore_audio_on_end)?;
+                }
             }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
             Request::Terminal(_) => {}
@@ -865,6 +916,7 @@ impl Platform for Desktop {
                 _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
                 _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
                 _ = self.privacy_changes.changed() => Tick::Privacy,
+                _ = self.overlay_changes.changed() => Tick::Privacy,
                 // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
                 _ = self.display_changes.changed() => Tick::Displays,
                 () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
@@ -891,6 +943,7 @@ impl Platform for Desktop {
                 _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
                 _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
                 _ = self.privacy_changes.changed() => Tick::Privacy,
+                _ = self.overlay_changes.changed() => Tick::Privacy,
                 // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
                 _ = self.display_changes.changed() => Tick::Displays,
                 () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,

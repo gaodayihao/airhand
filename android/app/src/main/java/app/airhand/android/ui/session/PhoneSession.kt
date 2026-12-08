@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,6 +45,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
@@ -56,7 +59,10 @@ import androidx.compose.material.icons.outlined.KeyboardCommandKey
 import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.Mouse
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
 import androidx.compose.material.icons.outlined.StayCurrentPortrait
@@ -107,11 +113,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -132,6 +140,8 @@ import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
+import app.airhand.android.core.PrivacyMode
+import app.airhand.android.core.PrivacyPresets
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.SystemAction
 import app.airhand.android.data.Settings
@@ -182,7 +192,7 @@ private fun UiMode.toSetting() = when (this) {
     UiMode.NATIVE_TOUCH -> TouchMode.NATIVE_TOUCH
 }
 
-private enum class Page { MAIN, VIDEO, AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, HELP }
+private enum class Page { MAIN, VIDEO, AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, SECURITY, PRIVACY_MODE, PRIVACY_PRESET, HELP }
 
 /**
  * 手机上的远程画面。
@@ -245,7 +255,12 @@ fun PhoneSession(
     val gameOn = os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
     var editor by remember { mutableStateOf<LayoutEditor?>(null) }
     LaunchedEffect(editor) { view.editor = editor }
-    DisposableEffect(Unit) { onDispose { view.editor = null } }
+    DisposableEffect(Unit) {
+        onDispose {
+            view.editor = null
+            view.captureSuppressed = false
+        }
+    }
 
     val displays by session.displays.collectAsState()
     val currentDisplay by session.currentDisplay.collectAsState()
@@ -256,7 +271,15 @@ fun PhoneSession(
     var unlockDialogOpen by remember { mutableStateOf(false) }
     var unlockEditing by remember { mutableStateOf(false) }
     var unlocking by remember { mutableStateOf(false) }
-    LaunchedEffect(isLocked) { if (!isLocked) unlocking = false }
+    LaunchedEffect(isLocked) {
+        if (!isLocked) {
+            unlocking = false
+            view.noteKeyboardInput()
+        }
+    }
+    LaunchedEffect(isLocked, unlocking) {
+        view.captureSuppressed = isLocked || unlocking
+    }
     LaunchedEffect(unlocking) {
         if (unlocking) {
             delay(1500)
@@ -437,6 +460,11 @@ fun PhoneSession(
             MenuHandle(
                 bottomInset = barBottom + keysBar + navBar,
                 doubleTapKeyboard = settings.doubleTapKeyboard,
+                savedX = settings.menuHandleX,
+                savedY = settings.menuHandleY,
+                onPositionChanged = { nx, ny ->
+                    app.updateSettings { it.copy(menuHandleX = nx, menuHandleY = ny) }
+                },
                 onClick = {
                     page = Page.MAIN
                     menu = true
@@ -476,7 +504,13 @@ fun PhoneSession(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
         ) {
             val menuScroll = rememberScrollState()
-            BackHandler(enabled = page != Page.MAIN) { page = Page.MAIN }
+            BackHandler(enabled = page != Page.MAIN) {
+                page = when (page) {
+                    Page.PRIVACY_PRESET -> Page.PRIVACY_MODE
+                    Page.PRIVACY_MODE -> Page.SECURITY
+                    else -> Page.MAIN
+                }
+            }
             LaunchedEffect(page) { menuScroll.scrollTo(0) }
             Column(
                 Modifier
@@ -568,6 +602,28 @@ fun PhoneSession(
                             ) { v -> app.updateSettings { it.copy(navKeys = v) } }
                         }
                     }
+                    Page.SECURITY -> SubPage(stringResource(R.string.cat_security), { page = Page.MAIN }) {
+                        SecurityCategoryPage(
+                            session = session,
+                            settings = settings,
+                            onAutoPrivacy = { on -> app.updateSettings { it.copy(autoPrivacy = on) } },
+                            onOpenPrivacyMode = { page = Page.PRIVACY_MODE },
+                        )
+                    }
+                    Page.PRIVACY_MODE -> SubPage(stringResource(R.string.security_privacy_mode), { page = Page.SECURITY }) {
+                        PrivacyModePage(
+                            session = session,
+                            settings = settings,
+                            onOpenPresets = { page = Page.PRIVACY_PRESET },
+                        )
+                    }
+                    Page.PRIVACY_PRESET -> SubPage(stringResource(R.string.security_privacy_presets), { page = Page.PRIVACY_MODE }) {
+                        PrivacyPresetPage(
+                            session = session,
+                            settings = settings,
+                            landscape = landscape,
+                        )
+                    }
                     Page.HELP -> SubPage(stringResource(R.string.menu_help), { page = Page.MAIN }) {
                         GestureHelp(gm, os)
                     }
@@ -622,20 +678,30 @@ private const val PRIVACY_NOTICE = "privacy"
 
 // ───────────────────────────── 浮动圆钮 ─────────────────────────────
 
-/** 可以拖动的菜单圆钮，松手后贴到最近的左 / 右边缘；开启 [doubleTapKeyboard] 时双击直接开关键盘 */
+/** 可以拖动的菜单圆钮：默认停在右上角距边界 10px，拖动后记忆位置；开启 [doubleTapKeyboard] 时双击直接开关键盘 */
 @Composable
 private fun MenuHandle(
     bottomInset: androidx.compose.ui.unit.Dp,
     doubleTapKeyboard: Boolean,
+    savedX: Float,
+    savedY: Float,
+    onPositionChanged: (Float, Float) -> Unit,
     onClick: () -> Unit,
     onDoubleTap: () -> Unit,
 ) {
     val density = LocalDensity.current
     val currentClick by rememberUpdatedState(onClick)
     val currentDoubleTap by rememberUpdatedState(onDoubleTap)
-    var side by rememberSaveable { mutableFloatStateOf(1f) } // 0 左 1 右
-    var fy by rememberSaveable { mutableFloatStateOf(0.35f) } // 纵向位置（比例）
+    val currentOnPositionChanged by rememberUpdatedState(onPositionChanged)
+    var fx by remember { mutableFloatStateOf(savedX.coerceIn(0f, 1f)) }
+    var fy by remember { mutableFloatStateOf(savedY.coerceIn(0f, 1f)) }
     var drag by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    LaunchedEffect(savedX, savedY) {
+        if (drag == null) {
+            fx = savedX.coerceIn(0f, 1f)
+            fy = savedY.coerceIn(0f, 1f)
+        }
+    }
     val size = 48.dp
     BoxWithConstraints(
         Modifier
@@ -646,9 +712,17 @@ private fun MenuHandle(
         val wPx = with(density) { maxWidth.toPx() }
         val hPx = with(density) { maxHeight.toPx() }
         val sPx = with(density) { size.toPx() }
-        val margin = with(density) { 8.dp.toPx() }
-        val restX = if (side < 0.5f) margin else wPx - sPx - margin
-        val restY = (fy * (hPx - sPx)).coerceIn(0f, (hPx - sPx).coerceAtLeast(0f))
+        val edgePx = 10f
+        val minX = edgePx.coerceAtMost((wPx - sPx).coerceAtLeast(0f) / 2f)
+        val maxX = (wPx - sPx - edgePx).coerceAtLeast(minX)
+        val minY = edgePx.coerceAtMost((hPx - sPx).coerceAtLeast(0f) / 2f)
+        val maxY = (hPx - sPx - edgePx).coerceAtLeast(minY)
+        val spanX = (maxX - minX).coerceAtLeast(0f)
+        val spanY = (maxY - minY).coerceAtLeast(0f)
+        val restX = minX + fx * spanX
+        val restY = minY + fy * spanY
+        val currentRestX by rememberUpdatedState(restX)
+        val currentRestY by rememberUpdatedState(restY)
         val (x, y) = drag ?: (restX to restY)
         Box(
             Modifier
@@ -660,18 +734,21 @@ private fun MenuHandle(
                 .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
                 .pointerInput(wPx, hPx) {
                     detectDragGestures(
-                        onDragStart = { drag = restX to restY },
+                        onDragStart = { drag = currentRestX to currentRestY },
                         onDragEnd = {
                             val (dx, dy) = drag ?: return@detectDragGestures
-                            side = if (dx + sPx / 2 < wPx / 2) 0f else 1f
-                            fy = if (hPx > sPx) (dy / (hPx - sPx)).coerceIn(0f, 1f) else 0f
+                            val nextFx = if (spanX > 0f) ((dx - minX) / spanX).coerceIn(0f, 1f) else 1f
+                            val nextFy = if (spanY > 0f) ((dy - minY) / spanY).coerceIn(0f, 1f) else 0f
+                            fx = nextFx
+                            fy = nextFy
                             drag = null
+                            currentOnPositionChanged(nextFx, nextFy)
                         },
                         onDragCancel = { drag = null },
                     ) { change, amount ->
                         change.consume()
-                        val (cx, cy) = drag ?: (restX to restY)
-                        drag = (cx + amount.x).coerceIn(0f, wPx - sPx) to (cy + amount.y).coerceIn(0f, hPx - sPx)
+                        val (cx, cy) = drag ?: (currentRestX to currentRestY)
+                        drag = (cx + amount.x).coerceIn(minX, maxX) to (cy + amount.y).coerceIn(minY, maxY)
                     }
                 }
                 .then(
@@ -799,6 +876,9 @@ private fun MainMenu(
     val hostOs by session.hostOs.collectAsState()
     val safety by session.safety.collectAsState()
     val privacy by session.privacyState.collectAsState()
+    val hostMuted by session.hostMuted.collectAsState()
+    val displays by session.displays.collectAsState()
+    val currentDisplay by session.currentDisplay.collectAsState()
 
     Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         OsAvatar(hostOs, 40.dp)
@@ -828,7 +908,31 @@ private fun MainMenu(
                 )
             }
         }
+        IconButton(onClick = { onPage(Page.HELP) }) {
+            Icon(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help))
+        }
         IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
+    }
+    if (displays.size > 1) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            displays.forEach { d ->
+                FilterChip(
+                    selected = d.index == currentDisplay,
+                    onClick = {
+                        session.selectDisplay(d.index)
+                        onClose()
+                    },
+                    leadingIcon = { Icon(Icons.Outlined.Monitor, null, Modifier.size(16.dp)) },
+                    label = { Text(stringResource(R.string.display_short_n, d.index + 1)) },
+                )
+            }
+        }
     }
     Spacer(Modifier.height(8.dp))
 
@@ -862,12 +966,12 @@ private fun MainMenu(
         maxItemsInEachRow = 3,
     ) {
         val cell = Modifier.weight(1f)
-        Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true) { onPage(Page.VIDEO) }
+        Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell) { onPage(Page.VIDEO) }
         Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = avSyncOn && audioOn) { onPage(Page.AUDIO) }
         Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
         Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
         Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
-        Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
+        Action(Icons.Outlined.Security, stringResource(R.string.cat_security), cell, active = privacy?.active == true || hostMuted) { onPage(Page.SECURITY) }
     }
 }
 
@@ -1227,7 +1331,6 @@ private fun VideoCategoryPage(
     onClose: () -> Unit,
 ) {
     val displays by session.displays.collectAsState()
-    val privacy by session.privacyState.collectAsState()
 
     ToggleRow(
         title = stringResource(R.string.show_stats),
@@ -1252,11 +1355,6 @@ private fun VideoCategoryPage(
     if (displays.size > 1) {
         MenuSection(stringResource(R.string.menu_displays))
         Displays(session, onDone = onClose)
-    }
-
-    if (privacy != null) {
-        MenuSection(stringResource(R.string.privacy_toggle))
-        Privacy(session, os)
     }
 }
 
@@ -1556,53 +1654,357 @@ private fun ClipboardActions(session: RemoteSession, onDone: () -> Unit) {
     }
 }
 
-/**
- * 防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了（和桌面版工具栏的盾牌菜单一样）。
- * 开关下面写着现在怎么样：正在打开、开着、没能打开的原因、开不了的原因
- */
 @Composable
-private fun Privacy(session: RemoteSession, os: OsKind) {
-    val state by session.privacyState.collectAsState()
-    val detail by session.privacyDetail.collectAsState()
-    // 会话断了：对方还没重新说（重连上了接着显示，要不要开着已经在握手里告诉它了）
-    val s = state ?: run {
-        Text(
-            stringResource(R.string.session_reconnecting),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-        )
-        return
-    }
-    val mac = os == OsKind.MAC
-    val hint = when (s) {
-        PrivacyState.UNAVAILABLE -> stringResource(if (mac) R.string.privacy_unavailable_mac else R.string.privacy_unavailable)
-        PrivacyState.NOT_ALLOWED -> stringResource(R.string.privacy_not_allowed)
-        PrivacyState.STARTING -> stringResource(if (mac) R.string.privacy_starting_mac else R.string.privacy_starting)
-        PrivacyState.ON -> stringResource(R.string.privacy_on)
-        PrivacyState.FAILED -> stringResource(R.string.privacy_failed, detail ?: "—")
-        PrivacyState.OFF -> stringResource(if (mac) R.string.privacy_off_mac else R.string.privacy_off)
-    }
-    ListItem(
-        headlineContent = { Text(stringResource(R.string.privacy_toggle)) },
-        supportingContent = {
-            Text(hint, color = if (s == PrivacyState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
-        },
-        trailingContent = { Switch(checked = s.active, onCheckedChange = session::setPrivacy, enabled = s.usable) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+private fun SecurityCard(content: @Composable () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = s.usable) { session.setPrivacy(!s.active) }
-            .padding(horizontal = 8.dp),
-    )
-    if (s.usable) {
-        HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
-        Text(
-            stringResource(R.string.privacy_note),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            .padding(horizontal = 16.dp, vertical = 5.dp),
+    ) {
+        Column(Modifier.padding(vertical = 4.dp)) { content() }
+    }
+}
+
+@Composable
+private fun privacyModeLabel(mode: PrivacyMode): String = stringResource(
+    when (mode) {
+        PrivacyMode.OFF -> R.string.security_mode_off
+        PrivacyMode.OVERLAY -> R.string.security_mode_overlay
+        PrivacyMode.DISPLAY_OFF -> R.string.security_mode_display_off
+    },
+)
+
+@Composable
+private fun presetName(id: String): String = stringResource(
+    when (id) {
+        "bsod" -> R.string.privacy_preset_bsod
+        "ai_terminal" -> R.string.privacy_preset_ai_terminal
+        "overtime_desk" -> R.string.privacy_preset_overtime_desk
+        "no_peeking" -> R.string.privacy_preset_no_peeking
+        "coffee_coder" -> R.string.privacy_preset_coffee_coder
+        else -> R.string.privacy_preset_black
+    },
+)
+
+@Composable
+private fun presetDesc(id: String): String = stringResource(
+    when (id) {
+        "bsod" -> R.string.privacy_preset_bsod_desc
+        "ai_terminal" -> R.string.privacy_preset_ai_terminal_desc
+        "overtime_desk" -> R.string.privacy_preset_overtime_desk_desc
+        "no_peeking" -> R.string.privacy_preset_no_peeking_desc
+        "coffee_coder" -> R.string.privacy_preset_coffee_coder_desc
+        else -> R.string.privacy_preset_black_desc
+    },
+)
+
+/** 分类 6：安全（结束锁屏、被控端静音、断开恢复音量、自动防窥、防窥模式与隐私屏保） */
+@Composable
+private fun SecurityCategoryPage(
+    session: RemoteSession,
+    settings: Settings,
+    onAutoPrivacy: (Boolean) -> Unit,
+    onOpenPrivacyMode: () -> Unit,
+) {
+    val privacyState by session.privacyState.collectAsState()
+    val privacyMode by session.privacyMode.collectAsState()
+    val hostMuted by session.hostMuted.collectAsState()
+    val secDetail by session.securityDetail.collectAsState()
+
+    SecurityCard {
+        ToggleRow(
+            title = stringResource(R.string.security_lock_on_end),
+            desc = stringResource(R.string.security_lock_on_end_desc),
+            checked = settings.lockOnEnd,
+        ) { v -> session.setSecurityConfig(settings.hostMute, settings.restoreAudioOnEnd, v) }
+    }
+
+    SecurityCard {
+        val muteDesc = when {
+            secDetail != null && settings.hostMute && !hostMuted ->
+                stringResource(R.string.security_host_mute_failed, secDetail!!)
+            hostMuted -> stringResource(R.string.security_host_mute_on)
+            else -> stringResource(R.string.security_host_mute_desc)
+        }
+        ToggleRow(
+            title = stringResource(R.string.security_host_mute),
+            desc = muteDesc,
+            checked = settings.hostMute,
+        ) { v -> session.setSecurityConfig(v, settings.restoreAudioOnEnd, settings.lockOnEnd) }
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+        ToggleRow(
+            title = stringResource(R.string.security_restore_audio),
+            desc = stringResource(
+                if (settings.hostMute) R.string.security_restore_audio_desc else R.string.security_restore_audio_need_mute,
+            ),
+            checked = settings.restoreAudioOnEnd,
+            enabled = settings.hostMute,
+        ) { v -> session.setSecurityConfig(settings.hostMute, v, settings.lockOnEnd) }
+    }
+
+    SecurityCard {
+        ToggleRow(
+            title = stringResource(R.string.security_auto_privacy),
+            desc = stringResource(R.string.security_auto_privacy_desc),
+            checked = settings.autoPrivacy,
+            onChange = onAutoPrivacy,
         )
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+        val activeMode = if (privacyState?.active == true) privacyMode else PrivacyMode.OFF
+        ListItem(
+            headlineContent = { Text(stringResource(R.string.security_privacy_mode)) },
+            supportingContent = {
+                Text(
+                    if (privacyState == null) stringResource(R.string.security_mode_unsupported) else privacyModeLabel(activeMode),
+                )
+            },
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (privacyState != null) {
+                        Text(
+                            privacyModeLabel(activeMode),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null)
+                }
+            },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenPrivacyMode)
+                .padding(horizontal = 8.dp),
+        )
+    }
+
+    Text(
+        stringResource(R.string.security_note),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+    )
+}
+
+/** 二级页：被控端防窥模式（不启用 / 隐私屏保 / 关闭显示屏） */
+@Composable
+private fun PrivacyModePage(
+    session: RemoteSession,
+    settings: Settings,
+    onOpenPresets: () -> Unit,
+) {
+    val state by session.privacyState.collectAsState()
+    val detail by session.privacyDetail.collectAsState()
+    val activeMode by session.privacyMode.collectAsState()
+    val overlayOk by session.overlaySupported.collectAsState()
+    val displayOffOk by session.displayOffSupported.collectAsState()
+    val current = if (state?.active == true) activeMode else PrivacyMode.OFF
+
+    // 使用 stringResource 取出不可用提示
+    @Composable
+    fun reasonFor(m: PrivacyMode): String? = when {
+        m == PrivacyMode.OFF -> null
+        state == null -> stringResource(R.string.security_mode_unsupported)
+        state == PrivacyState.NOT_ALLOWED -> stringResource(R.string.privacy_not_allowed)
+        m == PrivacyMode.OVERLAY && !overlayOk -> stringResource(R.string.security_mode_overlay_unsupported)
+        m == PrivacyMode.DISPLAY_OFF && !displayOffOk -> stringResource(R.string.security_mode_display_off_unsupported)
+        else -> null
+    }
+
+    val c = MaterialTheme.colorScheme
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(PrivacyMode.OFF, PrivacyMode.OVERLAY, PrivacyMode.DISPLAY_OFF).forEach { m ->
+            val reason = reasonFor(m)
+            val enabled = reason == null
+            val selected = current == m && state != null
+            val desc = reason ?: stringResource(
+                when (m) {
+                    PrivacyMode.OFF -> R.string.security_mode_off_desc
+                    PrivacyMode.OVERLAY -> R.string.security_mode_overlay_desc
+                    PrivacyMode.DISPLAY_OFF -> R.string.security_mode_display_off_desc
+                },
+            )
+            Surface(
+                onClick = { if (enabled) session.setPrivacy(m, settings.privacyPreset) },
+                enabled = enabled,
+                shape = RoundedCornerShape(16.dp),
+                color = if (selected) c.primaryContainer else c.surfaceContainerHigh,
+                border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, c.primary) else null,
+                modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.45f),
+            ) {
+                Row(
+                    Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = selected, onClick = null, enabled = enabled)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(privacyModeLabel(m), style = MaterialTheme.typography.titleSmall)
+                        Text(desc, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        if (state == PrivacyState.FAILED) {
+            Text(
+                stringResource(R.string.privacy_failed, detail ?: "—"),
+                style = MaterialTheme.typography.bodySmall,
+                color = c.error,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+        if (current == PrivacyMode.OVERLAY || (current == PrivacyMode.OFF && overlayOk)) {
+            Surface(
+                onClick = onOpenPresets,
+                shape = RoundedCornerShape(16.dp),
+                color = c.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.security_privacy_presets)) },
+                    supportingContent = { Text(presetName(settings.privacyPreset)) },
+                    trailingContent = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+            }
+        }
+    }
+}
+
+/** 三级页：6 套内置隐私屏保图库（不嵌套 LazyVerticalGrid，避免在 verticalScroll 中崩溃） */
+@Composable
+private fun PrivacyPresetPage(
+    session: RemoteSession,
+    settings: Settings,
+    landscape: Boolean,
+) {
+    val activeMode by session.privacyMode.collectAsState()
+    val activePreset by session.privacyPreset.collectAsState()
+    val state by session.privacyState.collectAsState()
+    val usingId = if (state?.active == true && activeMode == PrivacyMode.OVERLAY) activePreset else settings.privacyPreset
+    val cols = if (landscape) 3 else 2
+
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        PrivacyPresets.ALL.chunked(cols).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                row.forEach { id ->
+                    PresetPreviewCard(
+                        id = id,
+                        using = id == usingId,
+                        modifier = Modifier.weight(1f),
+                        onClick = { session.setPrivacyPreset(id) },
+                    )
+                }
+                repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PresetPreviewCard(
+    id: String,
+    using: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = c.surfaceContainerHigh,
+        border = if (using) androidx.compose.foundation.BorderStroke(2.dp, c.primary) else null,
+        modifier = modifier,
+    ) {
+        Column(Modifier.padding(8.dp)) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(8.dp)),
+            ) {
+                when (id) {
+                    "overtime_desk" -> Image(
+                        painterResource(R.drawable.privacy_overtime_desk),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    "no_peeking" -> Image(
+                        painterResource(R.drawable.privacy_no_peeking),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    "coffee_coder" -> Image(
+                        painterResource(R.drawable.privacy_coffee_coder),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    "bsod" -> Column(
+                        Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF0078D7))
+                            .padding(horizontal = 12.dp),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(":)", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Light)
+                        Spacer(Modifier.height(4.dp))
+                        Box(Modifier.fillMaxWidth(0.6f).height(3.dp).background(Color.White.copy(alpha = 0.75f)))
+                    }
+                    "ai_terminal" -> Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF0B0E0D))
+                            .padding(6.dp),
+                    ) {
+                        Text(
+                            "[codex] analyzing...\n[build] cargo check ok\n[test] 128 passed",
+                            color = Color(0xFF2ECC71),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 8.sp,
+                            lineHeight = 11.sp,
+                        )
+                    }
+                    else -> Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF08090C)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Outlined.Shield, null, tint = Color(0xFF9CA3AF), modifier = Modifier.size(26.dp))
+                    }
+                }
+                if (using) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.security_preset_using),
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(presetName(id), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                presetDesc(id),
+                style = MaterialTheme.typography.bodySmall,
+                color = c.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

@@ -58,6 +58,8 @@ struct State {
     session_locks: HashMap<u64, bool>,
     /// 本轮远程控制期间已经离开的会话中是否有人要求锁屏（多会话取并集，直到本轮结束清空）
     departed_lock: Option<bool>,
+    /// 本机按了紧急退出热键：本轮结束时不锁屏（本机的人要接管电脑）
+    emergency: bool,
 }
 
 /// 要做什么
@@ -76,6 +78,9 @@ enum Action {
 
 impl State {
     fn join(&mut self, session_id: u64) {
+        if self.live.is_empty() {
+            self.emergency = false;
+        }
         self.live.insert(session_id);
     }
 
@@ -84,6 +89,11 @@ impl State {
     }
 
     fn take_end_lock(&mut self) -> bool {
+        if std::mem::take(&mut self.emergency) {
+            self.session_locks.clear();
+            self.departed_lock = None;
+            return false;
+        }
         let mut any_configured = false;
         let mut should_lock = false;
         if let Some(d) = self.departed_lock.take() {
@@ -290,7 +300,13 @@ pub fn local_input() {
 fn run(action: Action) {
     match action {
         Action::Nothing => {}
-        Action::Release => virtual_display::release_privacy(),
+        Action::Release => {
+            virtual_display::release_privacy();
+            crate::host::privacy::release();
+            // 还在控制的会话以外的静音持有者放开（都放开了就恢复声音）
+            let live: Vec<u64> = state().live.iter().copied().collect();
+            crate::host::audio_mute::retain_sessions(&live);
+        }
         Action::Wait(epoch) => spawn(move || {
             std::thread::sleep(RECONNECT);
             let action = state().expire(epoch);
@@ -302,6 +318,7 @@ fn run(action: Action) {
                 lock();
             }
             virtual_display::release_privacy();
+            crate::host::privacy::release();
             crate::host::audio_mute::on_remote_control_ended();
         }),
     }
@@ -340,6 +357,21 @@ fn lock() {
     imp::lock();
 }
 
+/// 本机按了紧急退出热键 `Ctrl+Alt+Shift+F12`（见 `virtual_display::block`）：马上退出防窥、恢复声音，
+/// 不等重连、不锁屏；控制端由调用的一方断开（`ByeReason::LocalEmergency`）
+pub fn emergency_exit() {
+    {
+        let mut s = state();
+        s.emergency = true;
+        s.waiting = false;
+        s.epoch += 1;
+    }
+    info!("local emergency exit: leaving privacy mode and restoring the audio");
+    crate::host::privacy::force_off();
+    virtual_display::release_privacy();
+    crate::host::audio_mute::on_remote_control_ended();
+}
+
 /// 被控端要停下来了（在 `virtual_display::shutdown` 之前调用）：还有远程控制的话按需锁屏并执行音频收尾
 pub fn shutdown() {
     if let Some(should_lock) = state().stop() {
@@ -348,6 +380,7 @@ pub fn shutdown() {
             lock();
         }
     }
+    crate::host::privacy::shutdown();
     crate::host::audio_mute::shutdown();
 }
 
@@ -642,5 +675,19 @@ mod tests {
         s.set_lock_on_end(2, false);
         assert_eq!(s.leave(1, true), Action::Release);
         assert_eq!(s.leave(2, true), Action::End { lock: false });
+    }
+
+    #[test]
+    fn emergency_exit_skips_lock_and_next_round_resets() {
+        let mut s = State::default();
+        s.join(1);
+        s.set_lock_on_end(1, true);
+        s.emergency = true;
+        assert_eq!(s.leave(1, true), Action::End { lock: false });
+
+        // 下一轮新会话连入后，紧急标记被重置，按新会话配置锁屏
+        s.join(2);
+        s.set_lock_on_end(2, true);
+        assert_eq!(s.leave(2, true), Action::End { lock: true });
     }
 }

@@ -316,6 +316,23 @@ impl Drop for Lease {
     }
 }
 
+/// 现在的防窥状态（DisplayOff / macOS 调黑遮罩）
+pub fn privacy_now() -> Privacy {
+    HUB.privacy.borrow().clone()
+}
+
+/// 不管谁开着，防窥马上关掉（隐私屏保接手、本机紧急退出）
+pub fn force_privacy_off() {
+    let mut w = HUB.wants.lock().unwrap();
+    if w.holders.is_empty() && w.linger.is_none() {
+        return;
+    }
+    w.holders.clear();
+    w.linger = None;
+    w.failed = None;
+    publish(&w);
+    w.poke();
+}
 /// 远程控制结束了（或者打开防窥的控制端走了、不会回来了，见 `host::ending`）：打开防窥的会话都不在的话，
 /// 防窥马上关掉。还有会话开着它（例如断线的控制端带着它重连上了）时什么也不做
 pub fn release_privacy() {

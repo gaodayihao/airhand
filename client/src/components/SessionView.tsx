@@ -46,6 +46,7 @@ import {
   IconWarn,
 } from "./Icons";
 import { Popover } from "./Popover";
+import { SecurityPanel } from "./SecurityPanel";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
@@ -121,7 +122,7 @@ type Menu =
   | "clipboard"
   | "audio"
   | "mic"
-  | "privacy"
+  | "security"
   | "gamepad"
   | "sessions";
 
@@ -629,47 +630,26 @@ export function SessionView({ s }: { s: RemoteSession }) {
               )}
             </div>
           )}
-          {s.privacyState !== null && (
-            // 防窥模式：对方说了它的状态才显示（Windows、macOS 被控端）；开不了的也显示，在菜单里说明为什么
-            <div className="menu-anchor">
-              <button
-                className={`tb-btn icon ${menu === "privacy" || privacyActive(s) ? "on" : ""}`}
-                title={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}
-                onClick={() => toggleMenu("privacy")}
-              >
-                {privacyActive(s) ? <IconShield size={17} /> : <IconShieldOff size={17} />}
-                {s.privacyState === "failed" ? (
-                  <span className="tb-dot warn" />
-                ) : (
-                  s.privacyState === "on" && <span className="tb-dot" />
-                )}
-              </button>
-              {menu === "privacy" && (
-                <Dropdown onClose={closeMenu} className="audio-menu">
-                  <label className={`dd-item toggle ${privacyUsable(s) ? "" : "disabled"}`}>
-                    <span>
-                      {t("privacy.toggle")}
-                      <span className="muted small block">{privacyHint(s)}</span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      className="switch"
-                      checked={privacyActive(s)}
-                      disabled={!privacyUsable(s)}
-                      onChange={(e) => s.setPrivacy(e.target.checked)}
-                    />
-                  </label>
-                  {privacyUsable(s) && (
-                    <>
-                      <div className="dd-sep" />
-                      <div className="dd-foot muted small">{t("privacy.note")}</div>
-                    </>
-                  )}
-                </Dropdown>
+          {/* [安全] 菜单：防窥模式 / 隐私屏保 / 被控端静音 / 结束后锁屏。对方不支持防窥时入口照样在（静音、锁屏照样能设） */}
+          <div className="menu-anchor">
+            <button
+              className={`tb-btn icon ${menu === "security" || privacyActive(s) ? "on" : ""}`}
+              title={t("security.tip")}
+              onClick={() => toggleMenu("security")}
+            >
+              {privacyActive(s) ? <IconShield size={17} /> : <IconShieldOff size={17} />}
+              {s.privacyState === "failed" ? (
+                <span className="tb-dot warn" />
+              ) : (
+                (s.privacyState === "on" || s.hostMuted) && <span className="tb-dot" />
               )}
-            </div>
-          )}
-          {s.gamepadState !== null && pads.length > 0 && (
+            </button>
+            {menu === "security" && (
+              <Dropdown onClose={closeMenu} className="security-menu">
+                <SecurityPanel s={s} />
+              </Dropdown>
+            )}
+          </div>          {s.gamepadState !== null && pads.length > 0 && (
             // 手柄：对方说了它能不能接、这里也接着手柄（浏览器在手柄上按过键之后才说）时才显示
             <div className="menu-anchor">
               <button
@@ -1018,29 +998,6 @@ function privacyActive(s: RemoteSession): boolean {
   return s.privacyState === "on" || s.privacyState === "starting";
 }
 
-/** 对方能开防窥模式（Windows 装了虚拟显示器驱动、Mac 允许了辅助功能，设置也允许） */
-function privacyUsable(s: RemoteSession): boolean {
-  return s.privacyState !== "unavailable" && s.privacyState !== "notAllowed";
-}
-
-/** 防窥模式现在怎么样。对方是 Mac 时不换虚拟显示器，开不了的原因也不一样 */
-function privacyHint(s: RemoteSession): string {
-  const mac = s.hostPlatform === "mac";
-  switch (s.privacyState) {
-    case "unavailable":
-      return t(mac ? "privacy.unavailableMac" : "privacy.unavailable");
-    case "notAllowed":
-      return t("privacy.notAllowed");
-    case "starting":
-      return t(mac ? "privacy.startingMac" : "privacy.starting");
-    case "on":
-      return t("privacy.on");
-    case "failed":
-      return t("privacy.failed", { detail: s.privacyDetail ?? "—" });
-    default:
-      return t(mac ? "privacy.offMac" : "privacy.off");
-  }
-}
 
 function syncHint(s: RemoteSession): string {
   if (!s.audioEnabled) return t("sync.needSound");

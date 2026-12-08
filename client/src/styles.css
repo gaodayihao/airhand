@@ -3042,3 +3042,121 @@ label.row-title {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ───────── [安全] 菜单：开关、防窥模式、隐私屏保图库 ───────── */
+.security-menu {
+  width: 380px;
+  max-height: var(--pop-max-h, calc(100vh - 120px));
+  overflow-y: auto;
+}
+.sec-panel {
+  display: flex;
+  flex-direction: column;
+}
+.sec-panel .dd-title {
+  padding: 6px 10px 4px;
+}
+.sec-panel .dd-item.mode {
+  position: relative;
+}
+.sec-panel .dd-item.mode.disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.sec-check {
+  margin-left: auto;
+  color: var(--accent, currentColor);
+  font-weight: 700;
+}
+.sec-back {
+  justify-content: flex-start;
+  gap: 10px;
+  font-weight: 600;
+}
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  padding: 4px;
+}
+.preset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  font-size: 12px;
+}
+.preset-card:hover {
+  background: var(--hover);
+}
+.preset-card.using {
+  border-color: var(--accent, currentColor);
+  box-shadow: 0 0 0 1px var(--accent, currentColor);
+}
+.preset-name {
+  font-weight: 600;
+  color: var(--text);
+}
+.preset-thumb {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: 6px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+}
+.preset-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.preset-thumb.preset-black {
+  background: #08090c;
+  color: #9ca3af;
+}
+.preset-thumb.preset-bsod {
+  background: #0078d7;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  padding-left: 12%;
+}
+.preset-thumb .bsod-face {
+  font-size: 28px;
+  font-weight: 200;
+  line-height: 1;
+}
+.preset-thumb .bsod-line {
+  width: 55%;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.75);
+}
+.preset-thumb.preset-ai_terminal {
+  background: #0b0e0d;
+  justify-content: flex-start;
+  padding: 6px 8px;
+}
+.preset-thumb.preset-ai_terminal pre {
+  margin: 0;
+  font: 8px/1.4 Consolas, monospace;
+  color: #2ecc71;
+  white-space: pre;
+}
+.preset-badge {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: 10px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+}
+

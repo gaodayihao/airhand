@@ -338,16 +338,8 @@ function HostPage({ host }: { host: HostState }) {
         </Group>
       )}
 
-      {(host.lockOnEnd !== null || host.remoteTerminal !== null || host.preventSleep !== null || awdl) && (
+      {(host.remoteTerminal !== null || host.preventSleep !== null || awdl) && (
         <Group title={t("settings.remote")}>
-          {host.lockOnEnd !== null && (
-            <ToggleRow
-              title={t("lockOnEnd.title")}
-              desc={t("lockOnEnd.hint")}
-              checked={host.lockOnEnd}
-              onChange={(on) => hostAction({ cmd: "setLockOnEnd", on })}
-            />
-          )}
           {host.remoteTerminal !== null && (
             <ToggleRow
               title={t("remoteTerminal.title")}

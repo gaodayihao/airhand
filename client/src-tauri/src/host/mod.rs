@@ -22,6 +22,7 @@ pub(crate) mod mic;
 pub(crate) mod pace;
 mod pipeline;
 mod power;
+pub(crate) mod privacy;
 #[cfg(windows)]
 pub(crate) mod privacy_overlay;
 #[cfg(target_os = "macos")]
@@ -213,6 +214,15 @@ impl HostService {
         });
         let gate = DesktopGate::load(hub.clone());
         let (cmd, rx) = mpsc::unbounded_channel();
+        // 本机按了紧急退出热键（Ctrl+Alt+Shift+F12）：马上退出防窥、恢复声音，再断开所有控制端（LocalEmergency）
+        #[cfg(windows)]
+        {
+            let cmd = cmd.clone();
+            virtual_display::block::set_emergency_handler(move || {
+                ending::emergency_exit();
+                let _ = cmd.send(HostCmd::EmergencyExit);
+            });
+        }
         let task = tauri::async_runtime::spawn(run(hub, gate.clone(), code, rx));
         Self {
             task,

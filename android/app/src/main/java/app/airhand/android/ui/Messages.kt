@@ -65,6 +65,7 @@ object Messages {
         "hostUnresponsive" -> R.string.problem_host_unresponsive
         "kicked" -> R.string.problem_kicked
         "codeChanged" -> R.string.problem_code_changed
+        "localEmergency" -> R.string.problem_local_emergency
         "sessionEnded" -> R.string.problem_session_ended
         "noSession" -> R.string.problem_no_session
         "noClipboardText" -> R.string.problem_no_clipboard_text

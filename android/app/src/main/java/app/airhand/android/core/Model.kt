@@ -79,7 +79,7 @@ data class Problem(
 
     companion object {
         private val FINAL = setOf(
-            "kicked", "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
+            "kicked", "codeChanged", "localEmergency", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
         )
 
         fun parse(o: JSONObject?): Problem = if (o == null) Problem("failed", "?") else Problem(
@@ -244,6 +244,28 @@ enum class PrivacyState(val wire: String) {
         /** 不认识的（对方版本新增的；Rust 那边已经报成 unavailable，这里再保险一次）当作开不了 */
         fun fromWire(s: String?): PrivacyState = entries.firstOrNull { it.wire == s } ?: UNAVAILABLE
     }
+}
+
+/** 被控端防窥模式（`airhand_proto::session::PrivacyMode`）：不启用 / 隐私屏保 / 关闭显示屏 */
+enum class PrivacyMode(val wire: String) {
+    OFF("off"),
+    OVERLAY("overlay"),
+    DISPLAY_OFF("displayOff");
+
+    companion object {
+        fun fromWire(s: String?): PrivacyMode = entries.firstOrNull { it.wire == s } ?: OFF
+
+        /** 首选模式不能存成 off（关掉自动开启用 autoPrivacy）；不认识的回退隐私屏保 */
+        fun preferredFromWire(s: String?): PrivacyMode = if (s == DISPLAY_OFF.wire) DISPLAY_OFF else OVERLAY
+    }
+}
+
+/** 6 套内置隐私屏保预设（与桌面端 / 被控端 `privacy_overlay/render.rs` 一致） */
+object PrivacyPresets {
+    const val DEFAULT = "black"
+    val ALL = listOf("black", "bsod", "ai_terminal", "overtime_desk", "no_peeking", "coffee_coder")
+
+    fun sanitize(id: String?): String = id?.takeIf { it in ALL } ?: DEFAULT
 }
 
 /** 被控端能不能接本机的手柄（`airhand_proto::session::GamepadSupport`，见 [app.airhand.android.controller.Gamepads]） */

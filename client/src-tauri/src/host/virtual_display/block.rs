@@ -4,7 +4,7 @@
 //! * 不用 `BlockInput`：它只放过调用它的那个线程注入的输入，按 Ctrl+Alt+Del、切换桌面时系统还会自己解除；
 //! * 钩子只管装它的线程所在的桌面。UAC 确认框、锁屏在安全桌面上：输入桌面换了就卸下钩子、换过去、重新装上
 //!   （线程上有钩子时不能切换桌面，见 `host::desktop`）。被控端以 SYSTEM 身份运行，安全桌面上也装得上；
-//! * 松开按键、松开鼠标键的事件放过去：开启之前本机按着的键不会一直按着（别的程序看到的就是按着的）；
+//! * 松开键盘按键放过去，但本机鼠标按键抬起仅在开启屏蔽前已按住时放行一次（避免 `WM_RBUTTONUP` 触发 `WM_CONTEXTMENU` 弹出右键菜单）；
 //! * 拦不住 Ctrl+Alt+Del（系统的安全注意序列，不经过钩子）。按了也只是切到安全桌面，本机的显示器都撤下了，看不到；
 //! * 挡下了本机的人按键、点鼠标、滚滚轮（移动鼠标不算：桌子被碰一下也会动）时告诉 `host::ending`：本机有人要用电脑，
 //!   断线的控制端不再等它重连（见 `ending::local_input`）；
@@ -21,8 +21,9 @@ use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WAIT_TIMEOUT, WPARA
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_F12, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL,
-    VK_RMENU, VK_RSHIFT, VK_SHIFT,
+    GetAsyncKeyState, VK_CONTROL, VK_F12, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+    VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT, VK_XBUTTON1,
+    VK_XBUTTON2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
@@ -33,7 +34,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
-use crate::host::input::INJECTED;
+use crate::host::input::{INJECTED, touch_recently_injected};
+
+const MI_WP_SIGNATURE: usize = 0xFF51_5700;
+const MI_WP_SIGNATURE_MASK: usize = 0xFFFF_FF00;
+
+fn is_our_mouse_event(flags: u32, extra_info: usize, touch_recent: bool) -> bool {
+    if flags & LLMHF_INJECTED == 0 {
+        return false;
+    }
+    if extra_info == INJECTED {
+        return true;
+    }
+    touch_recent && (extra_info & MI_WP_SIGNATURE_MASK) == MI_WP_SIGNATURE
+}
 
 /// 挡下了本机的人按键、点鼠标、滚滚轮：钩子里只记一下，消息循环里再告诉 `ending`（见模块说明）
 static PRESSED: AtomicBool = AtomicBool::new(false);
@@ -41,6 +55,57 @@ static PRESSED: AtomicBool = AtomicBool::new(false);
 static EMERGENCY: AtomicBool = AtomicBool::new(false);
 /// 钩子自维护的修饰键按下位掩码（低 6 位分别对应左右 Ctrl/Alt/Shift），与 `GetAsyncKeyState` 互备
 static MODS: AtomicU8 = AtomicU8::new(0);
+/// 安装钩子瞬间本机鼠标已按住的按键位掩码：只允许这些按键各释放一次，防粘键又防 `WM_RBUTTONUP` 弹菜单
+static HELD_MOUSE_BUTTONS: AtomicU8 = AtomicU8::new(0);
+
+const BTN_LEFT: u8 = 1 << 0;
+const BTN_RIGHT: u8 = 1 << 1;
+const BTN_MIDDLE: u8 = 1 << 2;
+const BTN_X1: u8 = 1 << 3;
+const BTN_X2: u8 = 1 << 4;
+
+fn snapshot_held_mouse_buttons() -> u8 {
+    let mut mask = 0u8;
+    unsafe {
+        if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 {
+            mask |= BTN_LEFT;
+        }
+        if GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 {
+            mask |= BTN_RIGHT;
+        }
+        if GetAsyncKeyState(VK_MBUTTON.0 as i32) < 0 {
+            mask |= BTN_MIDDLE;
+        }
+        if GetAsyncKeyState(VK_XBUTTON1.0 as i32) < 0 {
+            mask |= BTN_X1;
+        }
+        if GetAsyncKeyState(VK_XBUTTON2.0 as i32) < 0 {
+            mask |= BTN_X2;
+        }
+    }
+    mask
+}
+
+fn mouse_up_bit(msg: u32, mouse_data: u32) -> u8 {
+    match msg {
+        WM_LBUTTONUP => BTN_LEFT,
+        WM_RBUTTONUP => BTN_RIGHT,
+        WM_MBUTTONUP => BTN_MIDDLE,
+        WM_XBUTTONUP => match (mouse_data >> 16) as u16 {
+            1 => BTN_X1,
+            2 => BTN_X2,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+fn consume_held_mouse_button(held: &AtomicU8, bit: u8) -> bool {
+    if bit == 0 {
+        return false;
+    }
+    (held.fetch_and(!bit, Ordering::AcqRel) & bit) != 0
+}
 
 type EmergencyHandler = Arc<dyn Fn() + Send + Sync>;
 static EMERGENCY_HANDLER: LazyLock<Mutex<Option<EmergencyHandler>>> =
@@ -192,6 +257,14 @@ impl Hooks {
     }
 }
 
+impl Hooks {
+    fn install_and_snapshot() -> Self {
+        let installed = Self::install();
+        HELD_MOUSE_BUTTONS.store(snapshot_held_mouse_buttons(), Ordering::Release);
+        installed
+    }
+}
+
 impl Drop for Hooks {
     fn drop(&mut self) {
         for h in self.0.drain(..) {
@@ -206,16 +279,18 @@ fn run(stop: &AtomicBool, thread_id: &AtomicU32) {
     PRESSED.store(false, Ordering::Relaxed);
     EMERGENCY.store(false, Ordering::Relaxed);
     MODS.store(0, Ordering::Relaxed);
+    HELD_MOUSE_BUTTONS.store(0, Ordering::Relaxed);
     let mut hooks: Option<Hooks> = None;
     while !stop.load(Ordering::Acquire) {
         if !crate::host::desktop::on_input_desktop() {
             // 换到安全桌面（或者从它回来）：先卸下钩子才能切换
             hooks = None;
             MODS.store(0, Ordering::Relaxed);
+            HELD_MOUSE_BUTTONS.store(0, Ordering::Relaxed);
             crate::host::desktop::follow();
         }
         if hooks.is_none() {
-            hooks = Some(Hooks::install());
+            hooks = Some(Hooks::install_and_snapshot());
         }
         let r = unsafe {
             MsgWaitForMultipleObjects(
@@ -281,14 +356,15 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        let ours = m.flags & LLMHF_INJECTED != 0 && m.dwExtraInfo == INJECTED;
-        let release = matches!(
-            wparam.0 as u32,
-            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP
-        );
-        if !ours && !release {
+        let ours = is_our_mouse_event(m.flags, m.dwExtraInfo, touch_recently_injected());
+        if !ours {
+            let msg = wparam.0 as u32;
+            let up_bit = mouse_up_bit(msg, m.mouseData);
+            if up_bit != 0 && consume_held_mouse_button(&HELD_MOUSE_BUTTONS, up_bit) {
+                return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+            }
             if matches!(
-                wparam.0 as u32,
+                msg,
                 WM_LBUTTONDOWN
                     | WM_RBUTTONDOWN
                     | WM_MBUTTONDOWN
@@ -365,6 +441,52 @@ mod tests {
             false,
             true,
             false
+        ));
+    }
+
+    #[test]
+    fn mouse_hook_recognizes_sendinput_and_recent_touch_promotion() {
+        assert!(is_our_mouse_event(LLMHF_INJECTED, INJECTED, false));
+        assert!(is_our_mouse_event(
+            LLMHF_INJECTED,
+            MI_WP_SIGNATURE | 0x01,
+            true
+        ));
+        assert!(!is_our_mouse_event(
+            LLMHF_INJECTED,
+            MI_WP_SIGNATURE | 0x01,
+            false
+        ));
+        assert!(!is_our_mouse_event(0, MI_WP_SIGNATURE | 0x01, true));
+        assert!(!is_our_mouse_event(LLMHF_INJECTED, 0x1234, true));
+    }
+
+    #[test]
+    fn mouse_up_only_passes_for_buttons_held_before_block() {
+        let held = AtomicU8::new(0);
+        assert!(!consume_held_mouse_button(
+            &held,
+            mouse_up_bit(WM_RBUTTONUP, 0)
+        ));
+
+        let held = AtomicU8::new(BTN_RIGHT);
+        assert!(consume_held_mouse_button(
+            &held,
+            mouse_up_bit(WM_RBUTTONUP, 0)
+        ));
+        assert!(!consume_held_mouse_button(
+            &held,
+            mouse_up_bit(WM_RBUTTONUP, 0)
+        ));
+
+        let held = AtomicU8::new(BTN_X2);
+        assert!(!consume_held_mouse_button(
+            &held,
+            mouse_up_bit(WM_XBUTTONUP, 1u32 << 16)
+        ));
+        assert!(consume_held_mouse_button(
+            &held,
+            mouse_up_bit(WM_XBUTTONUP, 2u32 << 16)
         ));
     }
 }

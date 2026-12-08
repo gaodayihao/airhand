@@ -1,5 +1,7 @@
 package app.airhand.android.data
 
+import app.airhand.android.core.PrivacyMode
+import app.airhand.android.core.PrivacyPresets
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -55,5 +57,64 @@ class SettingsTest {
         assertFalse(parsedEmpty.doubleTapKeyboard)
         val custom = Settings(showStats = true, autoRotate = false, doubleTapKeyboard = true)
         assertEquals(custom, Settings.parse(custom.toJson()))
+    }
+
+    /** 二期安全与防窥偏好：默认值、JSON 往返与非法值回退 */
+    @Test
+    fun securityPreferencesDefaultsAndSanitization() {
+        val def = Settings()
+        assertEquals(PrivacyMode.OVERLAY, def.privacyMode)
+        assertEquals("black", def.privacyPreset)
+        assertTrue(def.autoPrivacy)
+        assertTrue(def.hostMute)
+        assertTrue(def.restoreAudioOnEnd)
+        assertTrue(def.lockOnEnd)
+
+        val parsedEmpty = Settings.parse(JSONObject())
+        assertEquals(def, parsedEmpty)
+
+        val custom = Settings(
+            privacyMode = PrivacyMode.DISPLAY_OFF,
+            privacyPreset = "coffee_coder",
+            autoPrivacy = false,
+            hostMute = false,
+            restoreAudioOnEnd = false,
+            lockOnEnd = false,
+        )
+        assertEquals(custom, Settings.parse(custom.toJson()))
+
+        // 非法或 off 偏好模式回退默认
+        val bad = Settings.parse(
+            JSONObject()
+                .put("privacyMode", "off")
+                .put("privacyPreset", "unknown_theme"),
+        )
+        assertEquals(PrivacyMode.OVERLAY, bad.privacyMode)
+        assertEquals(PrivacyPresets.DEFAULT, bad.privacyPreset)
+    }
+
+    /** 会话悬浮圆钮位置：默认右上角 (1f, 0f)、自定义位置保存与越界回退 */
+    @Test
+    fun menuHandlePositionDefaultsAndPersistence() {
+        val def = Settings()
+        assertEquals(1f, def.menuHandleX, 0.0001f)
+        assertEquals(0f, def.menuHandleY, 0.0001f)
+
+        val parsedEmpty = Settings.parse(JSONObject())
+        assertEquals(1f, parsedEmpty.menuHandleX, 0.0001f)
+        assertEquals(0f, parsedEmpty.menuHandleY, 0.0001f)
+
+        val custom = Settings(menuHandleX = 0.25f, menuHandleY = 0.75f)
+        val roundTrip = Settings.parse(custom.toJson())
+        assertEquals(0.25f, roundTrip.menuHandleX, 0.0001f)
+        assertEquals(0.75f, roundTrip.menuHandleY, 0.0001f)
+
+        val bad = Settings.parse(
+            JSONObject()
+                .put("menuHandleX", -0.5)
+                .put("menuHandleY", 1.5),
+        )
+        assertEquals(1f, bad.menuHandleX, 0.0001f)
+        assertEquals(0f, bad.menuHandleY, 0.0001f)
     }
 }

@@ -107,6 +107,8 @@ export type Problem =
   | { kind: "hostUnresponsive" }
   | { kind: "kicked" }
   | { kind: "codeChanged" }
+  /** 被控端本机按了紧急退出热键（Ctrl+Alt+Shift+F12）：已退出隐私屏、断开了连接，不自动重连 */
+  | { kind: "localEmergency" }
   | { kind: "sessionEnded" }
   // 其它
   | { kind: "noSession" }
@@ -355,8 +357,16 @@ export interface ConnectOptions {
   audio: boolean;
   /** 开始时看哪几个显示器（第 i 项是第 i 路画面）；不带、空的是只看主显示器（第一次连时还不知道对方有哪些显示器） */
   view?: StreamView[];
-  /** 开始时要不要防窥模式：重连时带上现在的开关，对方的屏幕不会在重连的间隙里露出来；不带是不要 */
-  privacy?: boolean;
+  /** 开始时的防窥模式：重连时带上现在的模式，对方的屏幕不会在重连的间隙里露出来；不带是不启用 */
+  privacyMode?: PrivacyMode;
+  /** 开始时的隐私屏保预设 ID（不带 / 不认识的对方当 black） */
+  privacyPreset?: string;
+  /** 开始时就让被控端静音（控制端照样听得到） */
+  hostMute?: boolean;
+  /** 远程结束后恢复被控端的声音设置（要先开着静音才有意义） */
+  restoreAudioOnEnd?: boolean;
+  /** 远程结束后让被控端锁屏 */
+  lockOnEnd?: boolean;
   /** 终端会话（见 terminal.ts）：对方不传画面和声音，只开终端；不带是桌面会话 */
   terminal?: boolean;
 }
@@ -424,6 +434,9 @@ export type MicState =
  * Mac 没有允许辅助功能，notAllowed = 对方的设置不允许，starting = 正在打开（Windows 换成虚拟显示器），
  * failed = 刚才没能打开（已恢复原样）。
  */
+/** 被控端防窥模式（airhand_proto::session::PrivacyMode）：隐私屏保（每块屏盖遮罩）、关闭显示屏（虚拟显示器独占） */
+export type PrivacyMode = "off" | "overlay" | "displayOff";
+
 export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed";
 
 /**
@@ -490,7 +503,19 @@ export type SessionEvent =
   /** 被控端能不能接本机的麦克风：会话开始时一次，之后有变化再来；对方的版本旧时没有。detail：出错时的技术信息 */
   | { type: "mic"; state: MicState; detail: string | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
-  | { type: "privacy"; state: PrivacyState; detail: string | null }
+  | {
+      type: "privacy";
+      state: PrivacyState;
+      detail: string | null;
+      /** 现在生效的模式（对方版本旧时没有） */
+      mode?: PrivacyMode;
+      /** 现在的隐私屏保预设 */
+      preset?: string;
+      overlaySupported?: boolean;
+      displayOffSupported?: boolean;
+    }
+  /** 被控端有没有静音着（会话开始时、控制端改了静音设置之后）；detail：做不到的原因（英文技术信息） */
+  | { type: "securityState"; hostMuted: boolean; detail: string | null }
   /** 被控端能不能接本机的手柄：会话开始时一次，之后有变化再来；对方不能接（手机、版本旧）时没有。detail：出错时的技术信息 */
   | { type: "gamepad"; state: GamepadSupport; detail: string | null }
   /** 游戏让第 pad 个手柄震动：大马达、小马达 0-255，照着震到下一次；都是 0 是停下 */
@@ -565,7 +590,9 @@ export type Command =
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }
   /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏、键盘鼠标不起作用） */
-  | { cmd: "privacy"; sid: number; on: boolean }
+  | { cmd: "privacy"; sid: number; mode: PrivacyMode; preset: string }
+  /** 被控端静音运行 / 结束后恢复声音 / 结束后锁屏 */
+  | { cmd: "securityConfig"; sid: number; hostMute: boolean; restoreAudioOnEnd: boolean; lockOnEnd: boolean }
   /** 把这里复制的文本发给被控端（网页版：浏览器自己读剪贴板） */
   | { cmd: "clipboard"; sid: number; text: string }
   /** 打开 / 关闭剪贴板同步 */

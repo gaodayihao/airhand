@@ -150,6 +150,7 @@
     <string name="cat_mouse_touch">鼠标与触控</string>
     <string name="cat_keyboard">键盘与输入</string>
     <string name="cat_on_screen_keys">屏幕按键</string>
+    <string name="cat_security">安全</string>
     <string name="cat_network_device">网络与本机</string>
     <string name="cat_about_data">关于与数据</string>
     <string name="on_screen_keys_game_note">控制电脑时的游戏按键在远程画面的菜单 → 屏幕按键里打开，每台电脑分别记住</string>
@@ -365,6 +366,7 @@
     <string name="menu_help">手势说明</string>
     <string name="hide_keyboard">收起键盘</string>
     <string name="display_n">显示器 %1$d</string>
+    <string name="display_short_n">显示器%1$d</string>
     <string name="display_primary">主显示器</string>
     <string name="clipboard_send">同步到对方的剪贴板</string>
     <string name="clipboard_send_desc">把本机复制的文字发过去，对方可以粘贴</string>
@@ -383,7 +385,45 @@
     <string name="privacy_unavailable">对方电脑用不了：需要为所有用户安装 Airhand，并在安装时装上虚拟显示器驱动</string>
     <string name="privacy_unavailable_mac">对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand（挡住它的键盘鼠标要用到）</string>
     <string name="privacy_not_allowed">对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）</string>
-    <string name="privacy_note">对方电脑前的人可以断开它的网络或者重启它来结束防窥模式</string>
+    <string name="privacy_note">对方电脑前的人同时按下 Ctrl+Alt+Shift+F12 可以紧急退出隐私屏并断开远程控制</string>
+
+    <!-- 安全 -->
+    <string name="security_lock_on_end">远程结束后，被控端锁屏</string>
+    <string name="security_lock_on_end_desc">断开连接后锁定对方电脑（断线的话等 10 秒重连），隐私屏也随之退出</string>
+    <string name="security_host_mute">被控端静音运行</string>
+    <string name="security_host_mute_desc">连接后让对方电脑静音，你仍然能听到它的声音</string>
+    <string name="security_host_mute_on">被控端已静音。关闭后恢复被控端声音设置</string>
+    <string name="security_host_mute_failed">没能让被控端静音（%1$s）</string>
+    <string name="security_restore_audio">远程结束后，恢复被控端声音设置</string>
+    <string name="security_restore_audio_desc">仅当对方电脑仍是静音、扬声器没换过时才恢复，连接前就静音的保持静音</string>
+    <string name="security_restore_audio_need_mute">需要先开启“被控端静音运行”</string>
+    <string name="security_auto_privacy">连接后自动开启隐私屏</string>
+    <string name="security_auto_privacy_desc">按下面选的防窥模式，握手后立即生效</string>
+    <string name="security_privacy_mode">被控端防窥模式</string>
+    <string name="security_mode_off">不启用</string>
+    <string name="security_mode_off_desc">对方电脑的屏幕正常显示</string>
+    <string name="security_mode_overlay">隐私屏保</string>
+    <string name="security_mode_overlay_desc">每块屏幕盖上屏保画面，窗口布局不变，你仍然能看到、操作桌面</string>
+    <string name="security_mode_display_off">关闭显示屏</string>
+    <string name="security_mode_display_off_desc">对方电脑的显示器全部黑屏（画面换成虚拟显示器）</string>
+    <string name="security_mode_unsupported">对方电脑不支持</string>
+    <string name="security_mode_overlay_unsupported">对方电脑用不了隐私屏保：需要 Windows 10 2004 及以上，且没有全屏独占的程序</string>
+    <string name="security_mode_display_off_unsupported">对方电脑用不了：需要为所有用户安装 Airhand，并装上虚拟显示器驱动</string>
+    <string name="security_privacy_presets">设置隐私屏保</string>
+    <string name="security_preset_using">正在使用</string>
+    <string name="security_note">对方电脑前的人同时按下 Ctrl+Alt+Shift+F12 可以紧急退出隐私屏并断开远程控制</string>
+    <string name="privacy_preset_black">经典纯黑防窥</string>
+    <string name="privacy_preset_black_desc">纯黑底色 + 盾牌标志</string>
+    <string name="privacy_preset_bsod">仿蓝屏努力工作中</string>
+    <string name="privacy_preset_bsod_desc">蓝屏风格：为了生活努力工作</string>
+    <string name="privacy_preset_ai_terminal">远程监督 AI 干活中</string>
+    <string name="privacy_preset_ai_terminal_desc">绿色终端日志刷屏</string>
+    <string name="privacy_preset_overtime_desk">深夜搬砖工位</string>
+    <string name="privacy_preset_overtime_desk_desc">深夜办公桌插画</string>
+    <string name="privacy_preset_no_peeking">禁止偷看萌系</string>
+    <string name="privacy_preset_no_peeking_desc">萌猫举爪：禁止偷看</string>
+    <string name="privacy_preset_coffee_coder">咖啡续命打工人</string>
+    <string name="privacy_preset_coffee_coder_desc">三杯咖啡续命的程序员</string>
 
     <!-- 手柄：这台设备接着的手柄作为 Xbox 360 手柄插到对方电脑上 -->
     <string name="gamepads">手柄</string>
@@ -632,6 +672,7 @@
     <string name="problem_host_unresponsive">对方无响应</string>
     <string name="problem_kicked">对方断开了你的连接</string>
     <string name="problem_code_changed">对方更换了控制码</string>
+    <string name="problem_local_emergency">对方电脑本机按下了紧急退出热键，已退出隐私屏并断开了连接</string>
     <string name="problem_session_ended">会话已结束</string>
     <string name="problem_no_session">会话不存在</string>
     <string name="problem_no_clipboard_text">本机剪贴板没有文本</string>

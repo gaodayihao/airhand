@@ -50,11 +50,24 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   let resolve: (value: any) => void = () => {};
   const calls: any[] = [];
   const timers: (() => void)[] = [];
-  const storeState: any = { enhance: "off", decoders: ["h264"] };
+  const storeState: any = {
+    enhance: "off",
+    decoders: ["h264"],
+    privacyMode: "overlay",
+    privacyPreset: "black",
+    autoPrivacy: true,
+    hostMute: true,
+    restoreAudioOnEnd: true,
+    lockOnEnd: true,
+  };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, mapOverflowAcrossDisplays, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
-    store: { get: () => storeState },
+    store: {
+      get: () => storeState,
+      setPrivacyMode: (m: string) => { if (m === "overlay" || m === "displayOff") storeState.privacyMode = m; },
+      setPrivacyPreset: (p: string) => { storeState.privacyPreset = p; },
+    },
     // 手柄：记下交给了哪个会话、震动、要重发
     MAX_PADS: 4,
     gamepads: {
@@ -73,7 +86,8 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
         calls.push(
           c.cmd === "settings" ? [c.cmd, c.sid, c.settings]
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
-          : c.cmd === "privacy" ? [c.cmd, c.sid, c.on]
+          : c.cmd === "privacy" ? [c.cmd, c.sid, c.mode, c.preset]
+          : c.cmd === "securityConfig" ? [c.cmd, c.sid, c.hostMute, c.restoreAudioOnEnd, c.lockOnEnd]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : [c.cmd, c.sid],
         );
@@ -756,42 +770,99 @@ test("麦克风：对方说了能接、开关打开、正在查看时才告诉�
   assert.equal(mics().length, sent);
 });
 
-test("防窥模式：对方说了状态才能开；打开时先显示正在打开；开着时重连在连接选项里带上；对方说没能打开就关掉", async () => {
+test("防窥模式：按 autoPrivacy 握手；切换模式与预设；重连保留当前模式；失败后清除；紧急退出不重连", async () => {
   let opts: any;
   const h = sessionHarness(async (_code, _resume, o) => {
     opts = o;
     return granted;
   });
   const s = h.session;
-  Object.assign(s, { privacyWanted: false, privacyState: null, privacyDetail: null });
+  h.store.autoPrivacy = false;
+  Object.assign(s, {
+    privacyWanted: null,
+    privacyState: null,
+    privacyDetail: null,
+    privacyActiveMode: "off",
+    privacyActivePreset: "",
+    privacySeenActive: false,
+    overlaySupported: false,
+    displayOffSupported: false,
+    hostMuted: false,
+    securityDetail: null,
+  });
   await s.start();
-  assert.equal(opts.privacy, false);
+  assert.equal(opts.privacyMode, "off");
+  assert.equal(opts.privacyPreset, "black");
+  assert.equal(opts.hostMute, true);
+  assert.equal(opts.restoreAudioOnEnd, true);
+  assert.equal(opts.lockOnEnd, true);
   const sent = () => h.calls.filter((c) => Array.isArray(c) && c[0] === "privacy");
 
   // 对方还没说（不是 Windows、版本旧）：不发
-  s.setPrivacy(true);
+  s.setPrivacy("overlay", "bsod");
   assert.deepEqual(sent(), []);
-  h.event({ type: "privacy", state: "off", detail: null });
-  assert.equal(s.privacyWanted, false);
+  h.event({
+    type: "privacy",
+    state: "off",
+    detail: null,
+    mode: "off",
+    preset: "black",
+    overlaySupported: true,
+    displayOffSupported: true,
+  });
+  assert.equal(s.privacyWanted, "overlay");
 
-  s.setPrivacy(true);
-  assert.deepEqual(sent(), [["privacy", 7, true]]);
+  s.setPrivacy("overlay", "bsod");
+  assert.deepEqual(sent(), [["privacy", 7, "overlay", "bsod"]]);
   assert.equal(s.privacyState, "starting");
-  h.event({ type: "privacy", state: "on", detail: null });
-  assert.equal(s.privacyWanted, true);
+  h.event({
+    type: "privacy",
+    state: "on",
+    detail: null,
+    mode: "overlay",
+    preset: "bsod",
+    overlaySupported: true,
+    displayOffSupported: true,
+  });
+  assert.equal(s.privacyWanted, "overlay");
+  assert.equal(s.privacyActiveMode, "overlay");
 
   // 断线重连：在握手里就告诉对方接着开着，状态等对方重新说
   await s.start();
-  assert.equal(opts.privacy, true);
+  assert.equal(opts.privacyMode, "overlay");
   assert.equal(s.privacyState, null);
   assert.equal(sent().length, 1, "重连不另外发命令");
 
   // 对方没能打开（已经恢复原样）：关掉，下次重连不再要
-  h.event({ type: "privacy", state: "failed", detail: "the virtual display didn't show up" });
-  assert.equal(s.privacyWanted, false);
+  h.event({
+    type: "privacy",
+    state: "failed",
+    detail: "the virtual display didn't show up",
+    mode: "off",
+    preset: "bsod",
+    overlaySupported: true,
+    displayOffSupported: true,
+  });
+  assert.equal(s.privacyWanted, "off");
   assert.equal(s.privacyDetail, "the virtual display didn't show up");
   await s.start();
-  assert.equal(opts.privacy, false);
+  assert.equal(opts.privacyMode, "off");
+
+  // securityState 更新静音状态；sendSecurityConfig 下发配置；localEmergency 结束且不重连
+  h.event({ type: "securityState", hostMuted: true, detail: null });
+  assert.equal(s.hostMuted, true);
+  assert.equal(s.securityDetail, null);
+  h.store.hostMute = false;
+  h.store.lockOnEnd = false;
+  s.sendSecurityConfig();
+  assert.deepEqual(
+    h.calls.filter((c) => Array.isArray(c) && c[0] === "securityConfig"),
+    [["securityConfig", 7, false, true, false]],
+  );
+  h.event({ type: "closed", reason: { kind: "localEmergency" }, retry: false });
+  assert.equal(s.state, "closed");
+  assert.equal(s.privacyWanted, "off");
+  assert.equal(h.timers.length, 0);
 });
 
 test("stale completion cannot finish a newer attempt", () => {

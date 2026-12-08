@@ -4,7 +4,8 @@
 //! 1. `EnumDisplayMonitors` 为每块物理屏创建独立无边框置顶窗；
 //! 2. 调用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 并立即回读校验；
 //! 3. `SetWinEventHook` + 定时对账 + `WM_DISPLAYCHANGE` 动态跟随热插拔与分辨率变化；
-//! 4. 仅将遮罩窗自身的类光标设为全透明，不触碰全局系统光标，避免污染 DXGI 采集。
+//! 4. 遮罩窗设置 `WS_EX_LAYERED | WS_EX_TRANSPARENT` 与 `WM_NCHITTEST -> HTTRANSPARENT` 穿透点击，
+//!    不拦截远程键鼠/触控命中，也不触碰全局系统光标，避免污染 DXGI 采集。
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use airhand_proto::session::sanitize_privacy_preset;
 use tracing::{info, warn};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, DeleteDC, DeleteObject, EndPaint, EnumDisplayMonitors,
     HBITMAP, HBRUSH, HDC, HGDIOBJ, HMONITOR, InvalidateRect, PAINTSTRUCT, SRCCOPY, SelectObject,
@@ -23,15 +24,16 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateCursor, CreateWindowExW, DefWindowProcW, DestroyCursor, DestroyWindow, DispatchMessageW,
-    EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA,
-    GetWindowDisplayAffinity, HCURSOR, HWND_TOPMOST, MSG, MsgWaitForMultipleObjects, PM_REMOVE,
-    PeekMessageW, PostQuitMessage, PostThreadMessageW, QS_ALLINPUT, RegisterClassExW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowPos, TranslateMessage, UnregisterClassW, WDA_EXCLUDEFROMCAPTURE,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DISPLAYCHANGE, WM_ERASEBKGND,
-    WM_NCCREATE, WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_REORDER,
+    EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, GetWindowDisplayAffinity, HCURSOR,
+    HTTRANSPARENT, HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, MSG, MsgWaitForMultipleObjects,
+    PM_REMOVE, PeekMessageW, PostQuitMessage, PostThreadMessageW, QS_ALLINPUT, RegisterClassExW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, TranslateMessage, UnregisterClassW,
+    WDA_EXCLUDEFROMCAPTURE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
+    WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCHITTEST, WM_PAINT,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, w};
 
@@ -256,24 +258,6 @@ thread_local! {
     static THREAD_STATE: RefCell<Option<OverlayState>> = const { RefCell::new(None) };
 }
 
-fn create_transparent_cursor(hinstance: HINSTANCE) -> Option<HCURSOR> {
-    // 32x32 全透明单色光栅光标：AND=0xFF, XOR=0x00（仅用于遮罩窗自身类光标）
-    let and_mask = [0xFFu8; 32 * 32 / 8];
-    let xor_mask = [0x00u8; 32 * 32 / 8];
-    unsafe {
-        CreateCursor(
-            Some(hinstance),
-            0,
-            0,
-            32,
-            32,
-            and_mask.as_ptr().cast(),
-            xor_mask.as_ptr().cast(),
-        )
-        .ok()
-    }
-}
-
 fn enumerate_monitors() -> Vec<(isize, RECT)> {
     unsafe extern "system" fn enum_proc(
         hmon: HMONITOR,
@@ -306,10 +290,10 @@ fn create_monitor_window(hinstance: HINSTANCE, rect: RECT) -> Result<MonitorWind
 
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             CLASS_NAME,
             w!("Airhand Privacy Cover"),
-            WS_POPUP | WS_VISIBLE,
+            WS_POPUP,
             rect.left,
             rect.top,
             w,
@@ -321,6 +305,13 @@ fn create_monitor_window(hinstance: HINSTANCE, rect: RECT) -> Result<MonitorWind
         )
     }
     .map_err(|e| format!("CreateWindowExW failed for privacy cover: {e}"))?;
+
+    if let Err(e) = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) } {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return Err(format!("SetLayeredWindowAttributes failed for privacy cover: {e}"));
+    }
 
     // 采集隐形强制校验：设置 WDA_EXCLUDEFROMCAPTURE (0x11) 并立即回读确认
     let affinity_res = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
@@ -334,6 +325,23 @@ fn create_monitor_window(hinstance: HINSTANCE, rect: RECT) -> Result<MonitorWind
         return Err(format!(
             "WDA_EXCLUDEFROMCAPTURE verification failed (set={affinity_res:?}, get={get_res:?}, actual={actual:#x})"
         ));
+    }
+
+    if let Err(e) = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            rect.left,
+            rect.top,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    } {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return Err(format!("SetWindowPos failed for privacy cover: {e}"));
     }
 
     Ok(MonitorWindow {
@@ -374,6 +382,8 @@ unsafe extern "system" fn wnd_proc(
             unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
             LRESULT(1)
         }
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -438,21 +448,17 @@ fn run_thread(
         }
     };
 
-    let transparent_cursor = create_transparent_cursor(hmodule);
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         lpfnWndProc: Some(wnd_proc),
         hInstance: hmodule,
-        hCursor: transparent_cursor.unwrap_or_default(),
+        hCursor: HCURSOR::default(),
         hbrBackground: HBRUSH::default(),
         lpszClassName: CLASS_NAME,
         ..Default::default()
     };
 
     if unsafe { RegisterClassExW(&wc) } == 0 {
-        if let Some(c) = transparent_cursor {
-            let _ = unsafe { DestroyCursor(c) };
-        }
         let _ = ready_tx.send(Err("RegisterClassExW failed for AirhandPrivacyCover".to_string()));
         return;
     }
@@ -470,9 +476,6 @@ fn run_thread(
     if let Err(e) = initial_state.reconcile() {
         initial_state.destroy_all();
         let _ = unsafe { UnregisterClassW(CLASS_NAME, Some(hmodule)) };
-        if let Some(c) = transparent_cursor {
-            let _ = unsafe { DestroyCursor(c) };
-        }
         let _ = ready_tx.send(Err(e));
         return;
     }
@@ -566,8 +569,5 @@ fn run_thread(
         }
     });
     let _ = unsafe { UnregisterClassW(CLASS_NAME, Some(hmodule)) };
-    if let Some(c) = transparent_cursor {
-        let _ = unsafe { DestroyCursor(c) };
-    }
     info!("privacy overlay windows destroyed");
 }

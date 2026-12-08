@@ -36,6 +36,7 @@ import {
   type SessionEvent,
   type MicState,
   type Platform,
+  type PrivacyMode,
   type PrivacyState,
   type GamepadSupport,
   type StreamView,
@@ -177,8 +178,22 @@ export class RemoteSession implements GamepadTarget {
   privacyState: PrivacyState | null = null;
   /** 没能打开防窥的原因（英文技术信息） */
   privacyDetail: string | null = null;
-  /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
-  privacyWanted = false;
+  /**
+   * 这个会话要的防窥模式：重连时在连接选项里带上，对方就一直保持防窥；跟着对方说的状态变。
+   * null：还没定过（新连接），按设置里的自动开启 + 首选模式来
+   */
+  privacyWanted: PrivacyMode | null = null;
+  /** 对方现在生效的防窥模式 / 隐私屏保预设（对方说的） */
+  privacyActiveMode: PrivacyMode = "off";
+  privacyActivePreset = "";
+  /** 对方支持隐私屏保 / 关闭显示屏吗（hello 之后对方会说） */
+  overlaySupported = false;
+  displayOffSupported = false;
+  /** 这个会话里防窥开着过：之后对方说“关着”才是真的被关掉了（握手里的第一条状态是开启之前的） */
+  private privacySeenActive = false;
+  /** 被控端现在静音着吗（对方说的）；做不到静音的原因（英文技术信息） */
+  hostMuted = false;
+  securityDetail: string | null = null;
   /** 对方能不能接本机的手柄（hello 之后对方会说）；对方不能接（手机、版本旧）、还没说时为 null：不发手柄 */
   gamepadState: GamepadSupport | null = null;
   /** 对方插不上虚拟手柄的原因（英文技术信息） */
@@ -469,6 +484,13 @@ export class RemoteSession implements GamepadTarget {
     // 防窥模式也一样：对方重新说。要不要在握手里就告诉它（下面的连接选项）
     this.privacyState = null;
     this.privacyDetail = null;
+    this.privacyActiveMode = "off";
+    this.privacyActivePreset = "";
+    this.overlaySupported = false;
+    this.displayOffSupported = false;
+    this.privacySeenActive = false;
+    this.hostMuted = false;
+    this.securityDetail = null;
     // 手柄也是：对方说了能接才发
     this.gamepadState = null;
     this.gamepadDetail = null;
@@ -481,6 +503,7 @@ export class RemoteSession implements GamepadTarget {
     const sent = this.effectiveSettings();
     const audio = this.audioEnabled && this.foreground;
     const view = this.wantedView();
+    const sec = store.get();
     this.placeCanvases(view.map((v) => v.display));
     this.sentView = null;
     try {
@@ -493,7 +516,12 @@ export class RemoteSession implements GamepadTarget {
           settings: sent,
           audio,
           view,
-          privacy: this.privacyWanted,
+          // 重连时沿用这个会话现在的模式（对方的屏幕不会在重连的间隙里露出来）；新连接按设置
+          privacyMode: this.privacyWanted ?? (sec.autoPrivacy ? sec.privacyMode : "off"),
+          privacyPreset: sec.privacyPreset,
+          hostMute: sec.hostMute,
+          restoreAudioOnEnd: sec.restoreAudioOnEnd,
+          lockOnEnd: sec.lockOnEnd,
         },
         this.view,
         onEvent,
@@ -737,8 +765,29 @@ export class RemoteSession implements GamepadTarget {
       case "privacy":
         this.privacyState = ev.state;
         this.privacyDetail = ev.detail;
-        // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
-        this.privacyWanted = ev.state === "on" || ev.state === "starting";
+        this.overlaySupported = ev.overlaySupported ?? false;
+        this.displayOffSupported = ev.displayOffSupported ?? ev.state !== "unavailable";
+        if (ev.state === "on" || ev.state === "starting") {
+          // 对方旧版本不说模式：只有关闭显示屏
+          const mode = ev.mode && ev.mode !== "off" ? ev.mode : "displayOff";
+          this.privacyActiveMode = mode;
+          this.privacyActivePreset = ev.preset ?? "";
+          // 模式跟着对方说的变：别的控制端切换了，都以对方的为准
+          this.privacyWanted = mode;
+          this.privacySeenActive = true;
+        } else {
+          this.privacyActiveMode = "off";
+          if (ev.preset) this.privacyActivePreset = ev.preset;
+          // 没能打开、被关掉了：不再要。握手里对方的第一条状态是开启之前的，不算
+          if (ev.state === "failed" || (ev.state === "off" && this.privacySeenActive)) {
+            this.privacyWanted = "off";
+            this.privacySeenActive = false;
+          }
+        }
+        break;
+      case "securityState":
+        this.hostMuted = ev.hostMuted;
+        this.securityDetail = ev.detail;
         break;
       case "gamepad": {
         const could = this.gamepadSendable;
@@ -808,6 +857,8 @@ export class RemoteSession implements GamepadTarget {
           this.syncMic();
           this.syncGamepads();
           this.closedReason = ev.reason;
+          // 对方本机按了紧急退出：手动重连时也不再自动打开防窥
+          if (ev.reason.kind === "localEmergency") this.privacyWanted = "off";
           // 对方换了控制码 / 断开了所有控制端：凭证作废了（断开所有控制端时对方换了密钥），
           // 之后手动重连就是普通的连接请求
           if (ev.reason.kind === "codeChanged" || ev.reason.kind === "kicked") this.resume = null;
@@ -1447,13 +1498,49 @@ export class RemoteSession implements GamepadTarget {
    * 打开 / 关闭对方的防窥模式。先显示成正在打开 / 已关闭，对方换好了再说（换成虚拟显示器要几秒）。
    * 还没连上时只记下来，连上时在连接选项里告诉对方
    */
-  setPrivacy(on: boolean) {
-    this.privacyWanted = on;
+  setPrivacy(mode: PrivacyMode, preset: string = store.get().privacyPreset) {
+    // 选了隐私屏保 / 关闭显示屏：记成首选模式（下次连接自动开启它）；不启用只关掉这个会话
+    if (mode !== "off") store.setPrivacyMode(mode);
+    this.privacyWanted = mode;
     if (this.sid !== null && this.privacyState !== null) {
-      this.command({ cmd: "privacy", sid: this.sid, on });
-      this.privacyState = on ? "starting" : "off";
+      const live = this.privacyState === "on" || this.privacyState === "starting";
+      // 已经是这样了：不重复下发
+      if (mode === "off" ? !live : live && this.privacyActiveMode === mode && this.privacyActivePreset === preset) {
+        this.emit();
+        return;
+      }
+      this.command({ cmd: "privacy", sid: this.sid, mode, preset });
+      this.privacyState = mode === "off" ? "off" : "starting";
+      this.privacyActiveMode = mode;
+      this.privacyActivePreset = preset;
       this.privacyDetail = null;
     }
+    this.emit();
+  }
+
+  /** 换隐私屏保预设：记下来；隐私屏保开着的话马上换 */
+  setPrivacyPreset(preset: string) {
+    store.setPrivacyPreset(preset);
+    const id = store.get().privacyPreset;
+    if (this.privacyActiveMode === "overlay" && (this.privacyState === "on" || this.privacyState === "starting")) {
+      this.setPrivacy("overlay", id);
+    } else {
+      this.emit();
+    }
+  }
+
+  /** 把设置里的静音 / 恢复声音 / 锁屏告诉对方（改了其中一项之后调用；还没连上时连接选项里已经带着） */
+  sendSecurityConfig() {
+    if (this.sid === null) return;
+    const s = store.get();
+    this.command({
+      cmd: "securityConfig",
+      sid: this.sid,
+      hostMute: s.hostMute,
+      // 关了静音时这一项的值照样记着、照样发（对方不看它，再开静音时不用重设）
+      restoreAudioOnEnd: s.restoreAudioOnEnd,
+      lockOnEnd: s.lockOnEnd,
+    });
     this.emit();
   }
 

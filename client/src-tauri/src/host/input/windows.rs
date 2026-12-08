@@ -39,6 +39,24 @@ use super::keymap::{self, Key};
 /// （见 `host::virtual_display` 的 `block`）。别的程序也能注入输入（屏幕键盘、按键精灵），只看"是不是注入的"不够
 pub(crate) const INJECTED: usize = 0x4169_7248; // "AirH"
 
+static TOUCH_EPOCH: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
+static LAST_TOUCH_INJECT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const TOUCH_MOUSE_PROMOTION_WINDOW_MS: u64 = 500;
+
+fn mark_touch_injected() {
+    let ms = TOUCH_EPOCH.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    LAST_TOUCH_INJECT_MS.store(ms.max(1), std::sync::atomic::Ordering::Release);
+}
+
+pub(crate) fn touch_recently_injected() -> bool {
+    let last = LAST_TOUCH_INJECT_MS.load(std::sync::atomic::Ordering::Acquire);
+    if last == 0 {
+        return false;
+    }
+    let now = TOUCH_EPOCH.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    now.saturating_sub(last) <= TOUCH_MOUSE_PROMOTION_WINDOW_MS
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ActiveTouch {
     px: i32,
@@ -476,6 +494,7 @@ unsafe fn inject_touch_frame(
     let Some(dev) = *touch_dev else {
         return;
     };
+    mark_touch_injected();
     let ok = unsafe { (api.inject)(dev, infos.as_ptr(), infos.len() as u32) };
     if !ok.as_bool() {
         // 常见于桌面切换（Default <-> Winlogon/UAC）后旧句柄失效：销毁并重建重试一次
@@ -490,6 +509,7 @@ unsafe fn inject_touch_frame(
         };
         if !fresh.is_invalid() {
             *touch_dev = Some(fresh);
+            mark_touch_injected();
             unsafe {
                 let _ = (api.inject)(fresh, infos.as_ptr(), infos.len() as u32);
             }
