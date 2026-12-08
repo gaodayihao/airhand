@@ -22,7 +22,7 @@ use airhand_proto::framing;
 use airhand_proto::handshake::{Confirm, PublicKey};
 use airhand_proto::session::{
     ControllerDatagram, ControllerMsg, DirectOffer, HostDatagram, InputEvent, MAX_CLIPBOARD_TEXT,
-    QualitySettings, StreamView,
+    PrivacyMode, QualitySettings, StreamView, sanitize_privacy_preset,
 };
 use airhand_proto::{MAX_STREAMS, SessionLane};
 use anyhow::{Context, Result, anyhow};
@@ -279,9 +279,21 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Clipboard { text } => Request::Clipboard(text),
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
-        ControllerMsg::Privacy { on } => Request::Privacy(on),
+        ControllerMsg::Privacy { mode, preset } => Request::Privacy {
+            mode: mode.or_off(),
+            preset: sanitize_privacy_preset(&preset).to_string(),
+        },
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
         ControllerMsg::Unlock { password } => Request::Unlock(password),
+        ControllerMsg::SecurityConfig {
+            host_mute,
+            restore_audio_on_end,
+            lock_on_end,
+        } => Request::SecurityConfig {
+            host_mute,
+            restore_audio_on_end,
+            lock_on_end,
+        },
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) | ControllerMsg::Terminal(None) => {
             return None;
@@ -336,8 +348,16 @@ pub struct Admitted {
     pub audio: bool,
     /// 开始时看哪几个显示器（没检查过，见 [`super::resolve_view`]；空的是只看主显示器）
     pub view: Vec<StreamView>,
-    /// 开始时要不要防窥模式（见 `airhand_proto::session` 的"防窥模式"）
-    pub privacy: bool,
+    /// 开始时目标防窥模式（见 `airhand_proto::session` 的"防窥模式"）
+    pub privacy_mode: PrivacyMode,
+    /// 开始时隐私屏保预设 ID
+    pub privacy_preset: String,
+    /// 开始时是否自动静音被控端
+    pub host_mute: bool,
+    /// 远程结束后是否恢复被控端音量
+    pub restore_audio_on_end: bool,
+    /// 远程结束后是否锁屏
+    pub lock_on_end: bool,
     /// 终端会话（见 `airhand_proto::terminal`）：不要画面和声音，只开终端。被控端不提供终端时握手里就拒绝了
     pub terminal: bool,
 }
@@ -381,7 +401,11 @@ impl HostStreams {
                 .into_iter()
                 .take(MAX_STREAMS as usize)
                 .collect(),
-            privacy: r.intro.privacy,
+            privacy_mode: r.intro.privacy_mode.or_off(),
+            privacy_preset: sanitize_privacy_preset(&r.intro.privacy_preset).to_string(),
+            host_mute: r.intro.host_mute,
+            restore_audio_on_end: r.intro.restore_audio_on_end,
+            lock_on_end: r.intro.lock_on_end,
             terminal: r.intro.terminal,
         };
         info!(
@@ -801,8 +825,46 @@ mod tests {
             Some(Request::Mic(true))
         );
         assert_eq!(
-            request(ControllerMsg::Privacy { on: false }),
-            Some(Request::Privacy(false))
+            request(ControllerMsg::Privacy {
+                mode: PrivacyMode::Overlay,
+                preset: "bsod".into(),
+            }),
+            Some(Request::Privacy {
+                mode: PrivacyMode::Overlay,
+                preset: "bsod".into(),
+            })
+        );
+        assert_eq!(
+            request(ControllerMsg::Privacy {
+                mode: PrivacyMode::Unknown(99),
+                preset: "../bad".into(),
+            }),
+            Some(Request::Privacy {
+                mode: PrivacyMode::Off,
+                preset: "black".into(),
+            })
+        );
+        assert_eq!(
+            request(ControllerMsg::Privacy {
+                mode: PrivacyMode::DisplayOff,
+                preset: "x".repeat(64),
+            }),
+            Some(Request::Privacy {
+                mode: PrivacyMode::DisplayOff,
+                preset: "black".into(),
+            })
+        );
+        assert_eq!(
+            request(ControllerMsg::SecurityConfig {
+                host_mute: true,
+                restore_audio_on_end: false,
+                lock_on_end: true,
+            }),
+            Some(Request::SecurityConfig {
+                host_mute: true,
+                restore_audio_on_end: false,
+                lock_on_end: true,
+            })
         );
         let wild = QualitySettings {
             fps: 0,

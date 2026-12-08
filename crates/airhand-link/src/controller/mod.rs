@@ -64,7 +64,7 @@
 //! # 防窥模式
 //!
 //! 被控端用 [`SessionEvent::Privacy`] 说明它能不能开、开着没有（见 `airhand_proto::session` 的"防窥模式"），
-//! 界面用 [`Command::Privacy`] 打开、关闭。断线重连时界面在连接选项里带上它（[`ConnectOptions::privacy`]）：
+//! 界面用 [`Command::Privacy`] 切换模式与预设。断线重连时界面在连接选项里带上它（[`ConnectOptions::privacy_mode`]）：
 //! 被控端一开始就保持着，本机屏幕不会在重连的间隙露出来。
 //!
 //! # 远程终端
@@ -96,7 +96,8 @@ use airhand_proto::framing;
 use airhand_proto::handshake::SEAL_OVERHEAD;
 use airhand_proto::media;
 use airhand_proto::session::{
-    ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
+    ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, PrivacyMode, QualitySettings, StreamView,
+    sanitize_privacy_preset,
 };
 use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
 use airhand_proto::terminal::{MAX_INPUT, Resume, TermRequest, TermSize};
@@ -232,10 +233,12 @@ pub enum Command {
         sid: u32,
         enabled: bool,
     },
-    /// 打开 / 关闭被控端的防窥模式（见模块说明的"防窥模式"）。被控端不支持时什么也不做
+    /// 设置被控端的防窥模式与隐私屏保预设（见模块说明的"防窥模式"）。被控端不支持时什么也不做
     Privacy {
         sid: u32,
-        on: bool,
+        mode: PrivacyMode,
+        #[serde(default)]
+        preset: String,
     },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
@@ -301,6 +304,13 @@ pub enum Command {
         sid: u32,
         password: String,
     },
+    /// 下发安全配置（自动静音 / 断开恢复音量 / 结束锁屏）
+    SecurityConfig {
+        sid: u32,
+        host_mute: bool,
+        restore_audio_on_end: bool,
+        lock_on_end: bool,
+    },
 }
 
 impl std::fmt::Debug for Command {
@@ -341,10 +351,11 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("enabled", enabled)
                 .finish(),
-            Self::Privacy { sid, on } => f
+            Self::Privacy { sid, mode, preset } => f
                 .debug_struct("Privacy")
                 .field("sid", sid)
-                .field("on", on)
+                .field("mode", mode)
+                .field("preset", preset)
                 .finish(),
             Self::Clipboard { sid, text } => f
                 .debug_struct("Clipboard")
@@ -406,6 +417,18 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("password", &"<redacted>")
                 .finish(),
+            Self::SecurityConfig {
+                sid,
+                host_mute,
+                restore_audio_on_end,
+                lock_on_end,
+            } => f
+                .debug_struct("SecurityConfig")
+                .field("sid", sid)
+                .field("host_mute", host_mute)
+                .field("restore_audio_on_end", restore_audio_on_end)
+                .field("lock_on_end", lock_on_end)
+                .finish(),
         }
     }
 }
@@ -444,7 +467,8 @@ impl Command {
             | Command::TerminalResize { sid, .. }
             | Command::TerminalAck { sid, .. }
             | Command::TerminalClose { sid, .. }
-            | Command::Unlock { sid, .. } => *sid,
+            | Command::Unlock { sid, .. }
+            | Command::SecurityConfig { sid, .. } => *sid,
         }
     }
 }
@@ -475,9 +499,21 @@ pub struct ConnectOptions {
     /// 开始时看哪几个显示器（同上，见 [`Command::View`]）；空的是只看主显示器
     #[serde(default)]
     pub view: Vec<StreamView>,
-    /// 开始时要不要防窥模式（见模块说明的"防窥模式"）：重连时带上界面现在的开关
+    /// 开始时目标防窥模式（见模块说明的"防窥模式"）：重连或自动开启时带上界面现在的模式
     #[serde(default)]
-    pub privacy: bool,
+    pub privacy_mode: PrivacyMode,
+    /// 开始时隐私屏保预设 ID（空字符串回退 `"black"`）
+    #[serde(default)]
+    pub privacy_preset: String,
+    /// 开始时是否自动静音被控端
+    #[serde(default)]
+    pub host_mute: bool,
+    /// 远程结束后是否恢复被控端音量
+    #[serde(default)]
+    pub restore_audio_on_end: bool,
+    /// 远程结束后是否锁屏
+    #[serde(default)]
+    pub lock_on_end: bool,
     /// 终端会话（见模块说明的"远程终端"）：不要画面和声音，只开终端
     #[serde(default)]
     pub terminal: bool,
@@ -607,8 +643,16 @@ impl ControllerService {
             opts.settings,
             opts.audio,
             opts.view,
-            opts.privacy,
+            opts.privacy_mode.or_off(),
         );
+        intro.privacy_preset = if opts.privacy_preset.is_empty() {
+            String::new()
+        } else {
+            sanitize_privacy_preset(&opts.privacy_preset).to_string()
+        };
+        intro.host_mute = opts.host_mute;
+        intro.restore_audio_on_end = opts.restore_audio_on_end;
+        intro.lock_on_end = opts.lock_on_end;
         intro.terminal = opts.terminal;
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
@@ -798,7 +842,13 @@ impl ControllerService {
                 (sid, ControllerMsg::View { streams })
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
-            Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
+            Command::Privacy { sid, mode, preset } => (
+                sid,
+                ControllerMsg::Privacy {
+                    mode: mode.or_off(),
+                    preset: sanitize_privacy_preset(&preset).to_string(),
+                },
+            ),
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
@@ -881,6 +931,19 @@ impl ControllerService {
             } => (sid, terminal(TermRequest::Ack { id, offset })),
             Command::TerminalClose { sid, term: id } => (sid, terminal(TermRequest::Close { id })),
             Command::Unlock { sid, password } => (sid, ControllerMsg::Unlock { password }),
+            Command::SecurityConfig {
+                sid,
+                host_mute,
+                restore_audio_on_end,
+                lock_on_end,
+            } => (
+                sid,
+                ControllerMsg::SecurityConfig {
+                    host_mute,
+                    restore_audio_on_end,
+                    lock_on_end,
+                },
+            ),
         };
         self.send(msg.0, msg.1)
     }

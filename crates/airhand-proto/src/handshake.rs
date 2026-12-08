@@ -222,14 +222,26 @@ pub struct ControllerIntro {
     /// 开始时看哪几个显示器；空的是只看主显示器。
     #[n(5)]
     pub view: Vec<crate::session::StreamView>,
-    /// 开始时要不要防窥模式（之后的变化是 `ControllerMsg::Privacy`，见 `crate::session` 的"防窥模式"）：
-    /// 重连时带上，被控端就不会在重连的间隙里把本机屏幕露出来。false 时不写进线上的数组
-    #[cbor(n(6), skip_if = "crate::session::is_false")]
-    pub privacy: bool,
-    /// 终端会话（见 [`crate::terminal`]）：不要画面和声音，只开终端（`settings`、`audio`、`view`、`privacy` 都不用）。
+    // 6: retired boolean privacy
+    /// 终端会话（见 [`crate::terminal`]）：不要画面和声音，只开终端（`settings`、`audio`、`view`、`privacy_mode` 都不用）。
     /// 被控端不提供终端时拒绝（[`Refusal::TerminalUnavailable`]）。false 时不写进线上的数组
     #[cbor(n(7), skip_if = "crate::session::is_false")]
     pub terminal: bool,
+    /// 开始时目标防窥模式（之后的变化是 `ControllerMsg::Privacy`，见 `crate::session` 的"防窥模式"）
+    #[cbor(n(8), default)]
+    pub privacy_mode: crate::session::PrivacyMode,
+    /// 开始时隐私屏保预设 ID（空字符串回退 `"black"`）
+    #[cbor(n(9), default)]
+    pub privacy_preset: String,
+    /// 开始时是否自动静音被控端
+    #[cbor(n(10), skip_if = "crate::session::is_false")]
+    pub host_mute: bool,
+    /// 远程结束后是否恢复被控端音量
+    #[cbor(n(11), skip_if = "crate::session::is_false")]
+    pub restore_audio_on_end: bool,
+    /// 远程结束后是否锁屏
+    #[cbor(n(12), skip_if = "crate::session::is_false")]
+    pub lock_on_end: bool,
 }
 
 /// 被控端的决定（加密，见 [`HandshakeReply::verdict`]）。
@@ -344,5 +356,26 @@ mod tests {
 
         let v: HostVerdict = minicbor::decode(&[0x82, 3, 0x18, 50]).unwrap();
         assert_eq!((v.version, v.refused), (3, Some(Refusal::Unknown(50))));
+    }
+
+    #[test]
+    fn controller_intro_security_fields_roundtrip() {
+        let intro = ControllerIntro {
+            version: crate::SESSION_VERSION,
+            name: "Tab".into(),
+            os: "Android".into(),
+            settings: QualitySettings::default(),
+            audio: true,
+            view: vec![],
+            terminal: false,
+            privacy_mode: crate::session::PrivacyMode::Overlay,
+            privacy_preset: "ai_terminal".into(),
+            host_mute: true,
+            restore_audio_on_end: true,
+            lock_on_end: false,
+        };
+        let bytes = minicbor::to_vec(&intro).unwrap();
+        let back: ControllerIntro = minicbor::decode(&bytes).unwrap();
+        assert_eq!(back, intro);
     }
 }

@@ -41,11 +41,13 @@ const LIMITS: [Limit; 2] = [
         bytes: BULK_BYTES,
     },
 ];
-/// 控制通道上只留最新值的槽位（写任务按这个先后发）：显示器列表、光标状态、第 `i` 个手柄的震动是 `RUMBLE + i`
+/// 控制通道上只留最新值的槽位（写任务按这个先后发）：显示器列表、光标状态、第 `i` 个手柄的震动是 `RUMBLE + i`、防窥状态、安全状态
 const DISPLAYS: usize = 0;
 const CURSOR: usize = 1;
 const RUMBLE: usize = 2;
-const SLOTS: usize = RUMBLE + MAX_GAMEPADS as usize;
+const PRIVACY: usize = RUMBLE + MAX_GAMEPADS as usize;
+const SECURITY_STATE: usize = PRIVACY + 1;
+const SLOTS: usize = SECURITY_STATE + 1;
 
 /// 一条消息在队列里怎么放
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,14 +79,15 @@ impl Place {
             | HostMsg::Clipboard { .. }
             | HostMsg::Bye(_)
             | HostMsg::Direct(_)
-            // 麦克风、防窥模式、手柄的状态很少变，跟在 Hello 后面按顺序发
+            // 麦克风、手柄的状态很少变，跟在 Hello 后面按顺序发
             | HostMsg::Mic { .. }
-            | HostMsg::Privacy { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Files(_)
             | HostMsg::LockState { .. }
             // 终端的输出按顺序排队（排满了稍后再试，见 super::terminal）
             | HostMsg::Terminal(_) => queued(None),
+            HostMsg::Privacy { .. } => Place::Latest(PRIVACY),
+            HostMsg::SecurityState { .. } => Place::Latest(SECURITY_STATE),
         }
     }
 
@@ -590,5 +593,65 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(10)).await;
         tx.send(&notice()).unwrap();
         assert!(matches!(writer.await.unwrap(), Some(HostMsg::Notice(_))));
+    }
+
+    /// Privacy 与 SecurityState 在控制通道上各自只保留最新的一条
+    #[test]
+    fn privacy_and_security_state_keep_only_latest() {
+        use airhand_proto::session::{PrivacyMode, PrivacyState};
+
+        let (tx, mut control, _bulk) = channel();
+        for _ in 0..CONTROL_MESSAGES {
+            tx.send(&notice()).unwrap();
+        }
+        assert_eq!(tx.send(&notice()), Err(SendError::Full));
+
+        tx.send(&HostMsg::Privacy {
+            state: PrivacyState::Starting,
+            detail: None,
+            mode: PrivacyMode::Overlay,
+            preset: "black".into(),
+            overlay_supported: true,
+            display_off_supported: true,
+        })
+        .unwrap();
+        tx.send(&HostMsg::Privacy {
+            state: PrivacyState::On,
+            detail: None,
+            mode: PrivacyMode::Overlay,
+            preset: "bsod".into(),
+            overlay_supported: true,
+            display_off_supported: true,
+        })
+        .unwrap();
+
+        tx.send(&HostMsg::SecurityState {
+            host_muted: false,
+            detail: None,
+        })
+        .unwrap();
+        tx.send(&HostMsg::SecurityState {
+            host_muted: true,
+            detail: Some("muted".into()),
+        })
+        .unwrap();
+
+        let out = drain(&mut control);
+        assert_eq!(out.len(), CONTROL_MESSAGES + 2);
+        assert!(matches!(
+            out[0],
+            HostMsg::Privacy {
+                state: PrivacyState::On,
+                ref preset,
+                ..
+            } if preset == "bsod"
+        ));
+        assert!(matches!(
+            out[1],
+            HostMsg::SecurityState {
+                host_muted: true,
+                detail: Some(ref d),
+            } if d == "muted"
+        ));
     }
 }

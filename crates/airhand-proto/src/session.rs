@@ -160,7 +160,7 @@
 //!   之后有变化再发。不支持的被控端不发，控制端也就不显示这个开关；
 //! * 控制端用 [`ControllerMsg::Privacy`] 打开、关闭。开着是整台被控端的事：几个控制端看到的是同一个状态，
 //!   哪一个都能关；打开它的控制端都断开了，过一会儿（给它重连的时间）自动关闭；
-//! * 重连时控制端在握手的介绍里说要不要开着（[`crate::handshake::ControllerIntro::privacy`]）：被控端一开始就
+//! * 重连时控制端在握手的介绍里说目标防窥模式与预设（[`crate::handshake::ControllerIntro::privacy_mode`]）：被控端一开始就
 //!   保持防窥，本机屏幕不会在重连的间隙露出来。
 //!
 //! # 远程终端
@@ -256,6 +256,14 @@ pub enum HostMsg {
         state: PrivacyState,
         #[n(1)]
         detail: Option<String>,
+        #[cbor(n(2), default)]
+        mode: PrivacyMode,
+        #[cbor(n(3), default)]
+        preset: String,
+        #[cbor(n(4), default)]
+        overlay_supported: bool,
+        #[cbor(n(5), default)]
+        display_off_supported: bool,
     },
     /// 被控端现在能不能接手柄（见模块说明的"手柄"）。Hello 之后发一次，之后有变化再发；不发的被控端不能接。
     /// `detail`：出错时给排查问题用的技术信息（英文，同 [`Notice::CaptureFailed`]）
@@ -285,6 +293,14 @@ pub enum HostMsg {
     LockState {
         #[n(0)]
         locked: bool,
+    },
+    /// 被控端安全/静音状态（Hello 之后或变更时发）。
+    #[n(19)]
+    SecurityState {
+        #[n(0)]
+        host_muted: bool,
+        #[n(1)]
+        detail: Option<String>,
     },
 }
 
@@ -325,6 +341,54 @@ pub mod gamepad_buttons {
     pub const B: u16 = 0x2000;
     pub const X: u16 = 0x4000;
     pub const Y: u16 = 0x8000;
+}
+
+open_enum! {
+    /// 被控端防窥模式（3 选 1）
+    #[derive(Default)]
+    pub enum PrivacyMode {
+        /// 不启用
+        #[default]
+        Off = 0 => "off",
+        /// 隐私屏保（Win10 2004+ 多屏 WDA_EXCLUDEFROMCAPTURE 遮罩；macOS 调黑遮罩）
+        Overlay = 1 => "overlay",
+        /// 关闭显示屏（Windows MttVDD 虚拟显示器独占，撤下所有物理屏）
+        DisplayOff = 2 => "displayOff",
+    }
+}
+
+impl PrivacyMode {
+    /// 不认识的模式回退为不启用
+    pub fn or_off(self) -> Self {
+        if self.is_known() {
+            self
+        } else {
+            PrivacyMode::Off
+        }
+    }
+}
+
+/// 默认隐私屏保预设 ID
+pub const DEFAULT_PRIVACY_PRESET: &str = "black";
+
+/// 6 套内置隐私屏保预设 ID
+pub const PRIVACY_PRESETS: [&str; 6] = [
+    "black",
+    "bsod",
+    "ai_terminal",
+    "overtime_desk",
+    "no_peeking",
+    "coffee_coder",
+];
+
+/// 校验隐私屏保预设 ID（最大 32 字节且必须在白名单内，否则回退 `"black"`）
+pub fn sanitize_privacy_preset(preset: &str) -> &'static str {
+    if preset.len() <= 32
+        && let Some(&known) = PRIVACY_PRESETS.iter().find(|&&p| p == preset)
+    {
+        return known;
+    }
+    DEFAULT_PRIVACY_PRESET
 }
 
 open_enum! {
@@ -409,7 +473,8 @@ impl HostMsg {
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
             | HostMsg::Terminal(_)
-            | HostMsg::LockState { .. } => SessionLane::Control,
+            | HostMsg::LockState { .. }
+            | HostMsg::SecurityState { .. } => SessionLane::Control,
         }
     }
 }
@@ -498,6 +563,8 @@ open_enum! {
         /// 被控端的用户更换了控制码（所有控制端随之断开）
         CodeChanged = 1 => "codeChanged",
         // 2–4：以前请本机用户同意时的拒绝 / 没人回答 / 请求太多，已经去掉了，编号不再用
+        /// 被控端本机按下应急退出热键（Ctrl+Alt+Shift+F12）强制断开
+        LocalEmergency = 5 => "localEmergency",
     }
 }
 
@@ -781,11 +848,13 @@ pub enum ControllerMsg {
     /// 不认识的（对方版本新增的）是 `None`：跳过
     #[n(12)]
     Files(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<FileMsg>),
-    /// 打开 / 关闭防窥模式（见模块说明的"防窥模式"）。被控端不支持时什么也不做
+    /// 设置防窥模式与隐私屏保预设（见模块说明的"防窥模式"）。被控端不支持时什么也不做
     #[n(13)]
     Privacy {
         #[n(0)]
-        on: bool,
+        mode: PrivacyMode,
+        #[n(1)]
+        preset: String,
     },
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(14)]
@@ -795,6 +864,16 @@ pub enum ControllerMsg {
     Unlock {
         #[n(0)]
         password: String,
+    },
+    /// 下发安全配置（自动静音 / 断开恢复音量 / 结束锁屏）
+    #[n(16)]
+    SecurityConfig {
+        #[n(0)]
+        host_mute: bool,
+        #[n(1)]
+        restore_audio_on_end: bool,
+        #[n(2)]
+        lock_on_end: bool,
     },
 }
 
@@ -822,11 +901,25 @@ impl std::fmt::Debug for ControllerMsg {
             Self::Mic { enabled } => f.debug_struct("Mic").field("enabled", enabled).finish(),
             Self::View { streams } => f.debug_struct("View").field("streams", streams).finish(),
             Self::Files(msg) => f.debug_tuple("Files").field(msg).finish(),
-            Self::Privacy { on } => f.debug_struct("Privacy").field("on", on).finish(),
+            Self::Privacy { mode, preset } => f
+                .debug_struct("Privacy")
+                .field("mode", mode)
+                .field("preset", preset)
+                .finish(),
             Self::Terminal(req) => f.debug_tuple("Terminal").field(req).finish(),
             Self::Unlock { .. } => f
                 .debug_struct("Unlock")
                 .field("password", &"<redacted>")
+                .finish(),
+            Self::SecurityConfig {
+                host_mute,
+                restore_audio_on_end,
+                lock_on_end,
+            } => f
+                .debug_struct("SecurityConfig")
+                .field("host_mute", host_mute)
+                .field("restore_audio_on_end", restore_audio_on_end)
+                .field("lock_on_end", lock_on_end)
                 .finish(),
         }
     }
@@ -848,7 +941,8 @@ impl ControllerMsg {
             | Self::Mic { .. }
             | Self::Privacy { .. }
             | Self::Terminal(_)
-            | Self::Unlock { .. } => SessionLane::Control,
+            | Self::Unlock { .. }
+            | Self::SecurityConfig { .. } => SessionLane::Control,
         }
     }
 }
@@ -1532,17 +1626,80 @@ mod tests {
         let privacy = HostMsg::Privacy {
             state: PrivacyState::Unknown(42),
             detail: Some("x".into()),
+            mode: PrivacyMode::Overlay,
+            preset: "bsod".into(),
+            overlay_supported: true,
+            display_off_supported: false,
         };
         let back: HostMsg = minicbor::decode(&minicbor::to_vec(&privacy).unwrap()).unwrap();
         assert!(matches!(
             back,
-            HostMsg::Privacy { state: PrivacyState::Unknown(42), detail: Some(ref d) } if d == "x"
+            HostMsg::Privacy {
+                state: PrivacyState::Unknown(42),
+                detail: Some(ref d),
+                mode: PrivacyMode::Overlay,
+                ref preset,
+                overlay_supported: true,
+                display_off_supported: false,
+            } if d == "x" && preset == "bsod"
         ));
         assert_eq!(back.lane(), SessionLane::Control);
-        let on = ControllerMsg::Privacy { on: true };
+        let on = ControllerMsg::Privacy {
+            mode: PrivacyMode::Overlay,
+            preset: "black".into(),
+        };
         assert_eq!(on.lane(), SessionLane::Control);
         let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&on).unwrap()).unwrap();
-        assert!(matches!(back, ControllerMsg::Privacy { on: true }));
+        assert!(matches!(
+            back,
+            ControllerMsg::Privacy {
+                mode: PrivacyMode::Overlay,
+                ref preset,
+            } if preset == "black"
+        ));
+
+        // 未知隐私模式回退 Off，预设白名单校验
+        assert_eq!(PrivacyMode::Unknown(99).or_off(), PrivacyMode::Off);
+        assert_eq!(PrivacyMode::DisplayOff.or_off(), PrivacyMode::DisplayOff);
+        assert_eq!(sanitize_privacy_preset("bsod"), "bsod");
+        assert_eq!(sanitize_privacy_preset("../etc/passwd"), "black");
+        assert_eq!(sanitize_privacy_preset(&"a".repeat(33)), "black");
+
+        // 安全配置与安全状态：走控制通道
+        let sec_cfg = ControllerMsg::SecurityConfig {
+            host_mute: true,
+            restore_audio_on_end: true,
+            lock_on_end: false,
+        };
+        assert_eq!(sec_cfg.lane(), SessionLane::Control);
+        let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&sec_cfg).unwrap()).unwrap();
+        assert!(matches!(
+            back,
+            ControllerMsg::SecurityConfig {
+                host_mute: true,
+                restore_audio_on_end: true,
+                lock_on_end: false,
+            }
+        ));
+
+        let sec_state = HostMsg::SecurityState {
+            host_muted: true,
+            detail: Some("no device".into()),
+        };
+        assert_eq!(sec_state.lane(), SessionLane::Control);
+        let back: HostMsg = minicbor::decode(&minicbor::to_vec(&sec_state).unwrap()).unwrap();
+        assert!(matches!(
+            back,
+            HostMsg::SecurityState {
+                host_muted: true,
+                detail: Some(ref d),
+            } if d == "no device"
+        ));
+
+        let bye = HostMsg::Bye(ByeReason::LocalEmergency);
+        assert_eq!(bye.lane(), SessionLane::Control);
+        let back: HostMsg = minicbor::decode(&minicbor::to_vec(&bye).unwrap()).unwrap();
+        assert!(matches!(back, HostMsg::Bye(ByeReason::LocalEmergency)));
 
         // 锁屏状态与一键登录：走控制通道，Debug 不得泄露密码明文
         let locked = HostMsg::LockState { locked: true };
@@ -1657,6 +1814,19 @@ mod tests {
         assert_eq!(
             serde_json::to_value([PrivacyState::NotAllowed, PrivacyState::On]).unwrap(),
             json!(["notAllowed", "on"])
+        );
+        assert_eq!(
+            serde_json::to_value([
+                PrivacyMode::Off,
+                PrivacyMode::Overlay,
+                PrivacyMode::DisplayOff,
+            ])
+            .unwrap(),
+            json!(["off", "overlay", "displayOff"])
+        );
+        assert_eq!(
+            serde_json::to_value(ByeReason::LocalEmergency).unwrap(),
+            json!("localEmergency")
         );
         assert_eq!(
             serde_json::to_value(StreamView {

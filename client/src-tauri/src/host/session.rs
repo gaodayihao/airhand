@@ -25,8 +25,8 @@ use airhand_link::host::{
 };
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
-    DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, QualitySettings, StreamView,
-    stricter_short,
+    DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, PrivacyMode, PrivacyState,
+    QualitySettings, StreamView, stricter_short,
 };
 use anyhow::Result;
 use bytes::Bytes;
@@ -277,6 +277,8 @@ struct Desktop {
     privacy_sent: Option<Privacy>,
     /// 控制端在握手里要了防窥模式：确认了握手才打开（重放的握手消息不能让本机黑屏）
     privacy_at_start: bool,
+    /// 控制端在握手里传来的“远程结束后锁屏”策略
+    lock_on_end_at_start: bool,
     /// 会话期间不熄屏、不睡眠
     _awake: Option<Awake>,
     /// macOS：远程控制期间暂停 AWDL（见 `crate::awdl`），控制端确认了握手才拿
@@ -410,6 +412,7 @@ impl Desktop {
             screens,
             privacy_sent: None,
             privacy_at_start: false,
+            lock_on_end_at_start: true,
             _awake: None,
             #[cfg(target_os = "macos")]
             _wifi: None,
@@ -448,9 +451,18 @@ impl Desktop {
         if self.privacy_sent.as_ref() == Some(&p) {
             return Ok(());
         }
+        let mode = if p.state == PrivacyState::On || p.state == PrivacyState::Starting {
+            PrivacyMode::DisplayOff
+        } else {
+            PrivacyMode::Off
+        };
         self.out.send(&HostMsg::Privacy {
             state: p.state,
             detail: p.detail.clone(),
+            mode,
+            preset: String::new(),
+            overlay_supported: false,
+            display_off_supported: p.state != PrivacyState::Unavailable,
         })?;
         self.privacy_sent = Some(p);
         Ok(())
@@ -625,8 +637,9 @@ impl Platform for Desktop {
         // 不熄屏。屏幕已经熄了的话叫醒它（不然没有新画面）。Windows 要防窥的不叫：本机的显示器马上要撤下来；
         // macOS 的防窥采集的还是本机的显示器（调黑了，见 virtual_display），睡着的采集不了，照样叫
         self._awake = Some(power::keep_awake());
-        self.privacy_at_start = start.privacy;
-        let dark = start.privacy && cfg!(windows);
+        self.privacy_at_start = start.privacy_mode != PrivacyMode::Off;
+        self.lock_on_end_at_start = start.lock_on_end;
+        let dark = start.privacy_mode == PrivacyMode::DisplayOff && cfg!(windows);
         if !dark {
             power::wake_display();
         }
@@ -727,6 +740,7 @@ impl Platform for Desktop {
             gate.admitted(self.session_id, ip, &admitted);
         }
         self.presence.confirmed(self.session_id);
+        ending::set_session_lock_on_end(self.session_id, self.lock_on_end_at_start);
         // 这个控制端的手柄（断线重连的：还插着的那几个）从现在起归这个会话
         self.gamepads.confirmed();
         if self.privacy_at_start {
@@ -793,11 +807,14 @@ impl Platform for Desktop {
                     self.subscribe_audio()?;
                 }
             }
-            Request::Privacy(on) => {
+            Request::Privacy { mode, .. } => {
                 // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
                 // 它结束了才会退出防窥（见 ending）
                 self.presence.confirmed(self.session_id);
-                self.screens.set_privacy(on);
+                self.screens.set_privacy(mode != PrivacyMode::Off);
+            }
+            Request::SecurityConfig { lock_on_end, .. } => {
+                ending::set_session_lock_on_end(self.session_id, lock_on_end);
             }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
             Request::Terminal(_) => {}

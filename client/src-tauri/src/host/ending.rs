@@ -26,7 +26,7 @@
 //! 没人登录、已经锁着时什么也不做）；macOS 是"锁定屏幕"（`SACLockScreenImmediate`，等会话信息里说锁上了；
 //! 已经锁着时什么也不做）；Linux 是 `loginctl lock-session`，不行再试 `xdg-screensaver lock`。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -36,10 +36,10 @@ use tracing::info;
 use super::virtual_display;
 
 /// 断线的控制端：等它重连这么久
-pub const RECONNECT: Duration = Duration::from_secs(30);
+pub const RECONNECT: Duration = Duration::from_secs(10);
 /// 本机的人按了键、点了鼠标（[`local_input`]）之后这么久里断线的控制端不等它重连：控制端的应用被杀掉时，
 /// 中转大约 10 秒后（QUIC 的空闲超时）才发现它不在了，这之前按的也算
-const PRESENT: Duration = Duration::from_secs(30);
+const PRESENT: Duration = Duration::from_secs(20);
 
 /// 远程控制在不在、断线的在不在等（见模块说明）。纯逻辑，执行在 [`run`]
 #[derive(Debug, Default)]
@@ -54,6 +54,10 @@ struct State {
     stopping: bool,
     /// 本机的人上一次按键、点鼠标（防窥挡着的时候，见 [`local_input`]）；用过一次就清掉
     local: Option<Instant>,
+    /// 每个活跃会话上报的“远程结束后锁屏”配置
+    session_locks: HashMap<u64, bool>,
+    /// 本轮远程控制期间已经离开的会话中是否有人要求锁屏（多会话取并集，直到本轮结束清空）
+    departed_lock: Option<bool>,
 }
 
 /// 要做什么
@@ -64,13 +68,37 @@ enum Action {
     Wait(u64),
     /// 还有别的会话：只退出防窥（打开它的都走了的话）
     Release,
-    /// 远程控制结束了：锁屏，再退出防窥
-    End,
+    /// 远程控制结束了：按需锁屏，再退出防窥并恢复音量
+    End {
+        lock: bool,
+    },
 }
 
 impl State {
     fn join(&mut self, session_id: u64) {
         self.live.insert(session_id);
+    }
+
+    fn set_lock_on_end(&mut self, session_id: u64, on: bool) {
+        self.session_locks.insert(session_id, on);
+    }
+
+    fn take_end_lock(&mut self) -> bool {
+        let mut any_configured = false;
+        let mut should_lock = false;
+        if let Some(d) = self.departed_lock.take() {
+            any_configured = true;
+            should_lock |= d;
+        }
+        for (_, on) in self.session_locks.drain() {
+            any_configured = true;
+            should_lock |= on;
+        }
+        if any_configured {
+            should_lock
+        } else {
+            lock_on_end()
+        }
     }
 
     /// 会话结束了：`clean` 是正常结束（见模块说明）
@@ -80,7 +108,11 @@ impl State {
 
     fn leave_at(&mut self, session_id: u64, clean: bool, now: Instant) -> Action {
         if !self.live.remove(&session_id) || self.stopping {
+            self.session_locks.remove(&session_id);
             return Action::Nothing;
+        }
+        if let Some(on) = self.session_locks.remove(&session_id) {
+            self.departed_lock = Some(self.departed_lock.unwrap_or(false) || on);
         }
         if !clean {
             if self.someone_here(now) {
@@ -106,7 +138,9 @@ impl State {
         self.epoch += 1;
         self.waiting = false;
         self.local = None;
-        Action::End
+        Action::End {
+            lock: self.take_end_lock(),
+        }
     }
 
     /// 第 `epoch` 轮等待到期了
@@ -117,7 +151,9 @@ impl State {
         self.waiting = false;
         if self.live.is_empty() {
             self.local = None;
-            Action::End
+            Action::End {
+                lock: self.take_end_lock(),
+            }
         } else {
             Action::Release
         }
@@ -147,20 +183,28 @@ impl State {
         self.waiting = false;
         self.local = None;
         if self.live.is_empty() {
-            Action::End
+            Action::End {
+                lock: self.take_end_lock(),
+            }
         } else {
             Action::Release
         }
     }
 
-    /// 被控端要停下来了：还有远程控制的话要锁屏
-    fn stop(&mut self) -> bool {
+    /// 被控端要停下来了：还有远程控制的话返回是否需要锁屏
+    fn stop(&mut self) -> Option<bool> {
         if self.stopping {
-            return false;
+            return None;
         }
         self.stopping = true;
         self.epoch += 1;
-        !self.live.is_empty() || self.waiting
+        if !self.live.is_empty() || self.waiting {
+            Some(self.take_end_lock())
+        } else {
+            self.session_locks.clear();
+            self.departed_lock = None;
+            None
+        }
     }
 }
 
@@ -223,6 +267,11 @@ fn leave(session_id: u64, clean: bool) {
     run(action);
 }
 
+/// 更新某个会话要求的“远程结束后锁屏”策略
+pub fn set_session_lock_on_end(session_id: u64, on: bool) {
+    state().set_lock_on_end(session_id, on);
+}
+
 /// 防窥模式挡住了本机的人按键、点鼠标、滚滚轮（Windows 的低级钩子、macOS 的事件监听在自己的线程上调用，
 /// 见 `virtual_display`）：本机有人要用电脑。断线了在等重连的控制端不再等：一个会话都不剩了就锁屏、
 /// 退出防窥；还连着的控制端不管（见模块说明）
@@ -247,10 +296,13 @@ fn run(action: Action) {
             let action = state().expire(epoch);
             run(action);
         }),
-        Action::End => spawn(|| {
+        Action::End { lock: should_lock } => spawn(move || {
             info!("the remote control ended");
-            lock();
+            if should_lock {
+                lock();
+            }
             virtual_display::release_privacy();
+            crate::host::audio_mute::on_remote_control_ended();
         }),
     }
 }
@@ -278,11 +330,8 @@ pub fn set_lock_on_end(on: bool) {
     LOCK_ON_END.store(on, Ordering::Relaxed);
 }
 
-/// 设置允许的话锁屏（见模块说明）
+/// 锁屏（见模块说明）
 fn lock() {
-    if !lock_on_end() {
-        return;
-    }
     // 跑测试的电脑不锁
     if cfg!(test) {
         return;
@@ -291,12 +340,15 @@ fn lock() {
     imp::lock();
 }
 
-/// 被控端要停下来了（在 `virtual_display::shutdown` 之前调用）：还有远程控制的话锁屏（见模块说明）
+/// 被控端要停下来了（在 `virtual_display::shutdown` 之前调用）：还有远程控制的话按需锁屏并执行音频收尾
 pub fn shutdown() {
-    if state().stop() {
+    if let Some(should_lock) = state().stop() {
         info!("stopping with a remote control going on");
-        lock();
+        if should_lock {
+            lock();
+        }
     }
+    crate::host::audio_mute::shutdown();
 }
 
 #[cfg(windows)]
@@ -422,7 +474,7 @@ mod tests {
         let mut s = State::default();
         assert_eq!(s.leave(1, true), Action::Nothing);
         s.join(1);
-        assert_eq!(s.leave(1, true), Action::End);
+        assert!(matches!(s.leave(1, true), Action::End { .. }));
         assert_eq!(s.leave(1, true), Action::Nothing);
     }
 
@@ -440,7 +492,7 @@ mod tests {
             panic!()
         };
         assert_eq!(s.expire(first), Action::Nothing);
-        assert_eq!(s.expire(second), Action::End);
+        assert!(matches!(s.expire(second), Action::End { .. }));
         assert_eq!(s.expire(second), Action::Nothing);
     }
 
@@ -454,7 +506,7 @@ mod tests {
         };
         s.join(2);
         assert_eq!(s.expire(e), Action::Release);
-        assert_eq!(s.leave(2, true), Action::End);
+        assert!(matches!(s.leave(2, true), Action::End { .. }));
     }
 
     /// 几个控制端：走了一个只退出防窥，最后一个走了才结束
@@ -464,7 +516,7 @@ mod tests {
         s.join(1);
         s.join(2);
         assert_eq!(s.leave(1, true), Action::Release);
-        assert_eq!(s.leave(2, true), Action::End);
+        assert!(matches!(s.leave(2, true), Action::End { .. }));
     }
 
     /// 有断线的在等：别人正常断开时不退出防窥（等断线的），最后一个正常断开了就不等了
@@ -478,7 +530,7 @@ mod tests {
             panic!()
         };
         assert_eq!(s.leave(2, true), Action::Nothing);
-        assert_eq!(s.leave(3, true), Action::End);
+        assert!(matches!(s.leave(3, true), Action::End { .. }));
         assert_eq!(s.expire(e), Action::Nothing);
     }
 
@@ -486,12 +538,12 @@ mod tests {
     #[test]
     fn stopping_locks_if_someone_was_in_control() {
         let mut s = State::default();
-        assert!(!s.stop());
+        assert!(s.stop().is_none());
 
         let mut s = State::default();
         s.join(1);
-        assert!(s.stop());
-        assert!(!s.stop());
+        assert!(s.stop().is_some());
+        assert!(s.stop().is_none());
         assert_eq!(s.leave(1, false), Action::Nothing);
 
         let mut s = State::default();
@@ -499,7 +551,7 @@ mod tests {
         let Action::Wait(e) = s.leave(1, false) else {
             panic!()
         };
-        assert!(s.stop());
+        assert!(s.stop().is_some());
         assert_eq!(s.expire(e), Action::Nothing);
     }
 
@@ -512,7 +564,7 @@ mod tests {
         let Action::Wait(e) = s.leave_at(1, false, t0) else {
             panic!()
         };
-        assert_eq!(s.local_input(t0), Action::End);
+        assert!(matches!(s.local_input(t0), Action::End { .. }));
         assert_eq!(s.expire(e), Action::Nothing);
         // 用过了：下一次断线照样等
         s.join(2);
@@ -526,10 +578,10 @@ mod tests {
         let mut s = State::default();
         s.join(1);
         assert_eq!(s.local_input(t0), Action::Nothing);
-        assert_eq!(
+        assert!(matches!(
             s.leave_at(1, false, t0 + Duration::from_secs(10)),
-            Action::End
-        );
+            Action::End { .. }
+        ));
 
         // 很久以前按的不算
         let mut s = State::default();
@@ -554,6 +606,41 @@ mod tests {
         assert_eq!(s.local_input(t0), Action::Release);
         assert_eq!(s.expire(e), Action::Nothing);
         assert_eq!(s.local_input(t0), Action::Nothing);
-        assert_eq!(s.leave_at(2, true, t0), Action::End);
+        assert!(matches!(s.leave_at(2, true, t0), Action::End { .. }));
+    }
+
+    #[test]
+    fn tightened_timeouts_and_lock_on_end_aggregation() {
+        assert_eq!(RECONNECT, Duration::from_secs(10));
+        assert_eq!(PRESENT, Duration::from_secs(20));
+
+        // 未配置时回退到全局 lock_on_end()
+        let mut s = State::default();
+        s.join(1);
+        assert_eq!(s.leave(1, true), Action::End { lock: lock_on_end() });
+
+        // 单会话从 true 切换为 false 后，结束时不锁屏
+        let mut s = State::default();
+        s.join(1);
+        s.set_lock_on_end(1, true);
+        s.set_lock_on_end(1, false);
+        assert_eq!(s.leave(1, true), Action::End { lock: false });
+
+        // 多会话保守并集：任一会话为 true 即锁屏；全为 false 不锁屏
+        let mut s = State::default();
+        s.join(1);
+        s.join(2);
+        s.set_lock_on_end(1, true);
+        s.set_lock_on_end(2, false);
+        assert_eq!(s.leave(1, true), Action::Release);
+        assert_eq!(s.leave(2, true), Action::End { lock: true });
+
+        let mut s = State::default();
+        s.join(1);
+        s.join(2);
+        s.set_lock_on_end(1, false);
+        s.set_lock_on_end(2, false);
+        assert_eq!(s.leave(1, true), Action::Release);
+        assert_eq!(s.leave(2, true), Action::End { lock: false });
     }
 }

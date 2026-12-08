@@ -208,7 +208,7 @@ impl Platform for Phone {
             // 手机不接控制端的麦克风：没有 Platform::mic，也不发 HostMsg::Mic，控制端不会显示麦克风
             Request::Mic(_) => {}
             // 手机没有防窥模式：不发 HostMsg::Privacy，控制端不会显示这个开关
-            Request::Privacy(_) => {}
+            Request::Privacy { .. } | Request::SecurityConfig { .. } => {}
             // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
             Request::Terminal(_) => {}
             // 手机端不做 Windows 锁屏一键登录
@@ -291,7 +291,11 @@ mod tests {
                     settings: Default::default(),
                     audio: true,
                     view: Vec::new(),
-                    privacy: false,
+                    privacy_mode: airhand_proto::session::PrivacyMode::Off,
+                    privacy_preset: String::new(),
+                    host_mute: false,
+                    restore_audio_on_end: false,
+                    lock_on_end: false,
                 })
                 .await
                 .unwrap();
@@ -364,7 +368,11 @@ mod tests {
                 settings: Default::default(),
                 audio: false,
                 view: Vec::new(),
-                privacy: false,
+                privacy_mode: airhand_proto::session::PrivacyMode::Off,
+                privacy_preset: String::new(),
+                host_mute: false,
+                restore_audio_on_end: false,
+                lock_on_end: false,
                 terminal: false,
             },
         ));

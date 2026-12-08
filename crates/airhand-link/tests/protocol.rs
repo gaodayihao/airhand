@@ -11,8 +11,8 @@
 use airhand_link::controller::{Command, ConnectOptions, TerminalResume};
 use airhand_proto::media::{self, AudioHeader, CursorSlot, CursorState, VideoHeader};
 use airhand_proto::session::{
-    Codec, CursorShape, CursorVisibility, InputEvent, MouseButton, QualitySettings, StreamView,
-    SystemAction, TouchPhase,
+    Codec, CursorShape, CursorVisibility, InputEvent, MouseButton, PrivacyMode, QualitySettings,
+    StreamView, SystemAction, TouchPhase,
 };
 use airhand_proto::terminal::TermSize;
 use serde_json::{Value, json};
@@ -138,10 +138,14 @@ fn commands() -> Vec<(Value, Command)> {
                 enabled: true,
             },
         ),
-        // 防窥模式（装了虚拟显示器驱动的 Windows 被控端、允许了辅助功能的 macOS 被控端支持）
+        // 防窥模式（多屏隐私屏保 / 关闭显示屏）
         (
-            json!({ "cmd": "privacy", "sid": 3, "on": true }),
-            Command::Privacy { sid: 3, on: true },
+            json!({ "cmd": "privacy", "sid": 3, "mode": "overlay", "preset": "black" }),
+            Command::Privacy {
+                sid: 3,
+                mode: PrivacyMode::Overlay,
+                preset: "black".into(),
+            },
         ),
         (
             json!({ "cmd": "clipboard", "sid": 3, "text": "hi" }),
@@ -225,6 +229,15 @@ fn commands() -> Vec<(Value, Command)> {
                 password: "demo".into(),
             },
         ),
+        (
+            json!({ "cmd": "securityConfig", "sid": 3, "hostMute": true, "restoreAudioOnEnd": true, "lockOnEnd": true }),
+            Command::SecurityConfig {
+                sid: 3,
+                host_mute: true,
+                restore_audio_on_end: true,
+                lock_on_end: true,
+            },
+        ),
     ]
 }
 
@@ -237,8 +250,12 @@ fn connect_options() -> (Value, ConnectOptions) {
             "pairing": "482913",
             "settings": { "fps": 60, "bitrateKbps": 8000, "maxShort": 1080, "adaptive": true, "codec": "h265" },
             "audio": true,
-            // 重连时接着保持防窥模式（四种界面都带）
-            "privacy": true
+            // 重连或自动开启时带上的防窥模式与安全配置
+            "privacyMode": "overlay",
+            "privacyPreset": "black",
+            "hostMute": true,
+            "restoreAudioOnEnd": true,
+            "lockOnEnd": true
         }),
         ConnectOptions {
             resume: Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
@@ -247,7 +264,11 @@ fn connect_options() -> (Value, ConnectOptions) {
             settings: settings(),
             audio: true,
             view: Vec::new(),
-            privacy: true,
+            privacy_mode: PrivacyMode::Overlay,
+            privacy_preset: "black".into(),
+            host_mute: true,
+            restore_audio_on_end: true,
+            lock_on_end: true,
             terminal: false,
         },
     )

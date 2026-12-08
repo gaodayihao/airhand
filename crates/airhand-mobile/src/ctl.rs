@@ -289,6 +289,32 @@ mod tests {
         // Unlock 命令的 Debug 输出不得包含明文密码
         let u: Cmd = serde_json::from_str(r#"{"cmd":"unlock","sid":3,"password":"my-secret-pw"}"#).unwrap();
         assert!(!format!("{u:?}").contains("my-secret-pw"));
+        // Privacy / SecurityConfig 与新版 ConnectOptions 解析
+        let p: Cmd = serde_json::from_str(r#"{"cmd":"privacy","sid":3,"mode":"overlay","preset":"bsod"}"#).unwrap();
+        assert!(matches!(
+            p,
+            Cmd::Session(Command::Privacy {
+                sid: 3,
+                mode: airhand_proto::session::PrivacyMode::Overlay,
+                ref preset,
+            }) if preset == "bsod"
+        ));
+        let sc: Cmd = serde_json::from_str(
+            r#"{"cmd":"securityConfig","sid":3,"hostMute":true,"restoreAudioOnEnd":false,"lockOnEnd":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            sc,
+            Cmd::Session(Command::SecurityConfig {
+                sid: 3,
+                host_mute: true,
+                restore_audio_on_end: false,
+                lock_on_end: true,
+            })
+        ));
+        assert_eq!(opts.privacy_mode, airhand_proto::session::PrivacyMode::Overlay);
+        assert_eq!(opts.privacy_preset, "black");
+        assert!(opts.host_mute && opts.restore_audio_on_end && opts.lock_on_end);
     }
 
     #[test]

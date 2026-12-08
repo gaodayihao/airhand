@@ -149,7 +149,7 @@ mod tests {
             Default::default(),
             false,
             Vec::new(),
-            false,
+            airhand_proto::session::PrivacyMode::Off,
         );
         let (a, b) = tokio::io::duplex(65536);
         let (mut ar, mut aw) = tokio::io::split(a);

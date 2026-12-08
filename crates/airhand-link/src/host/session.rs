@@ -126,11 +126,11 @@ pub trait MicSink: Send + Sync + 'static {
 use super::{Admission, Gate, Incoming};
 
 /// 控制端每秒都会发 Ping，这么久没有任何消息说明对方已失联
-pub const PEER_TIMEOUT: Duration = Duration::from_secs(30);
+pub const PEER_TIMEOUT: Duration = Duration::from_secs(10);
 /// 这么久等不到控制端的确认（见 `airhand_proto::handshake` 的"确认"）就结束会话
 pub const CONFIRM_TIMEOUT: Duration = crate::secure::STEP_TIMEOUT;
 /// 多久检查一次是不是失联了
-const WATCHDOG: Duration = Duration::from_secs(5);
+const WATCHDOG: Duration = Duration::from_secs(2);
 
 /// 控制端要被控端做的事（会话开始之后才有，见模块说明）
 #[derive(Clone, PartialEq)]
@@ -155,12 +155,21 @@ pub enum Request {
     Audio(bool),
     /// 打开 / 关闭控制端的麦克风（见 [`MicSink`]）
     Mic(bool),
-    /// 打开 / 关闭防窥模式（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
-    Privacy(bool),
+    /// 设置防窥模式与隐私屏保预设（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
+    Privacy {
+        mode: airhand_proto::session::PrivacyMode,
+        preset: String,
+    },
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
     /// 锁屏一键登录（明文仅在安全桌面上注入并立即擦除，禁止落日志）
     Unlock(String),
+    /// 更新安全配置（自动静音 / 断开恢复音量 / 结束锁屏）
+    SecurityConfig {
+        host_mute: bool,
+        restore_audio_on_end: bool,
+        lock_on_end: bool,
+    },
 }
 
 impl std::fmt::Debug for Request {
@@ -174,9 +183,23 @@ impl std::fmt::Debug for Request {
             Self::ClipboardFiles(o) => f.debug_tuple("ClipboardFiles").field(o).finish(),
             Self::Audio(b) => f.debug_tuple("Audio").field(b).finish(),
             Self::Mic(b) => f.debug_tuple("Mic").field(b).finish(),
-            Self::Privacy(b) => f.debug_tuple("Privacy").field(b).finish(),
+            Self::Privacy { mode, preset } => f
+                .debug_struct("Privacy")
+                .field("mode", mode)
+                .field("preset", preset)
+                .finish(),
             Self::Terminal(t) => f.debug_tuple("Terminal").field(t).finish(),
             Self::Unlock(_) => f.debug_tuple("Unlock").field(&"<redacted>").finish(),
+            Self::SecurityConfig {
+                host_mute,
+                restore_audio_on_end,
+                lock_on_end,
+            } => f
+                .debug_struct("SecurityConfig")
+                .field("host_mute", host_mute)
+                .field("restore_audio_on_end", restore_audio_on_end)
+                .field("lock_on_end", lock_on_end)
+                .finish(),
         }
     }
 }
@@ -200,7 +223,7 @@ pub fn resolve_view(view: &[StreamView], displays: usize, max: u8) -> Vec<Stream
     out
 }
 
-/// 会话怎么开始：控制端在握手里给的画质、要不要声音、看哪几个显示器、要不要防窥模式
+/// 会话怎么开始：控制端在握手里给的画质、要不要声音、看哪几个显示器、防窥模式与安全配置
 #[derive(Debug, Clone, PartialEq)]
 pub struct Start {
     /// 做过范围校验
@@ -208,8 +231,16 @@ pub struct Start {
     pub audio: bool,
     /// 看哪几个显示器（和 [`Request::View`] 一样没检查过；空的是只看主显示器）
     pub view: Vec<StreamView>,
-    /// 一开始就要防窥模式（重连时控制端带上的，见 `airhand_proto::session` 的"防窥模式"）
-    pub privacy: bool,
+    /// 一开始目标防窥模式（重连或自动开启时控制端带上的）
+    pub privacy_mode: airhand_proto::session::PrivacyMode,
+    /// 一开始隐私屏保预设 ID
+    pub privacy_preset: String,
+    /// 开始时是否自动静音被控端
+    pub host_mute: bool,
+    /// 远程结束后是否恢复被控端音量
+    pub restore_audio_on_end: bool,
+    /// 远程结束后是否锁屏
+    pub lock_on_end: bool,
 }
 
 /// 交给平台的发送端（[`serve`] 的 `platform` 拿到它们）
@@ -458,7 +489,11 @@ async fn drive<P: Platform>(
             settings: admitted.settings,
             audio: admitted.audio,
             view: admitted.view.clone(),
-            privacy: admitted.privacy,
+            privacy_mode: admitted.privacy_mode,
+            privacy_preset: admitted.privacy_preset.clone(),
+            host_mute: admitted.host_mute,
+            restore_audio_on_end: admitted.restore_audio_on_end,
+            lock_on_end: admitted.lock_on_end,
         })
         .await?;
     info!(session_id, "session started");
@@ -627,7 +662,11 @@ mod tests {
             settings: QualitySettings::default(),
             audio: true,
             view: Vec::new(),
-            privacy: false,
+            privacy_mode: airhand_proto::session::PrivacyMode::Off,
+            privacy_preset: String::new(),
+            host_mute: false,
+            restore_audio_on_end: false,
+            lock_on_end: false,
             terminal: false,
         }
     }
@@ -802,7 +841,11 @@ mod tests {
                     settings: QualitySettings::default(),
                     audio: true,
                     view: Vec::new(),
-                    privacy: false,
+                    privacy_mode: airhand_proto::session::PrivacyMode::Off,
+                    privacy_preset: String::new(),
+                    host_mute: false,
+                    restore_audio_on_end: false,
+                    lock_on_end: false,
                 }),
                 Call::Request(Request::Input(click())),
                 Call::Request(Request::Settings(fast().sanitized())),

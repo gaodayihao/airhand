@@ -70,6 +70,8 @@ pub enum HostCmd {
     KickAll,
     /// 断开所有控制端并更换控制码（旧控制码立即失效）
     NewCode,
+    /// 本机按下应急退出热键强制断开所有控制端
+    EmergencyExit,
 }
 
 impl HostCmd {
@@ -78,6 +80,7 @@ impl HostCmd {
         match self {
             HostCmd::KickAll => ByeReason::Kicked,
             HostCmd::NewCode => ByeReason::CodeChanged,
+            HostCmd::EmergencyExit => ByeReason::LocalEmergency,
         }
     }
 }

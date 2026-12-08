@@ -18,8 +18,8 @@ use crate::transport::write_lane;
 use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
     ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer, DisplayInfo, GamepadSupport,
-    HostMsg, MAX_GAMEPADS, MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction,
-    VideoReport,
+    HostMsg, MAX_GAMEPADS, MicState, Notice, Platform, PrivacyMode, PrivacyState, REPORT_EVERY,
+    SystemAction, VideoReport, sanitize_privacy_preset,
 };
 use airhand_proto::terminal::{TermError, TermEvent};
 use airhand_proto::{MAX_STREAMS, datagram};
@@ -304,6 +304,15 @@ pub enum SessionEvent {
     /// 被控端不支持时不会有。`detail`：没能打开时给排查问题用的技术信息（英文）
     Privacy {
         state: PrivacyState,
+        detail: Option<String>,
+        mode: PrivacyMode,
+        preset: String,
+        overlay_supported: bool,
+        display_off_supported: bool,
+    },
+    /// 被控端安全/静音状态
+    SecurityState {
+        host_muted: bool,
         detail: Option<String>,
     },
     /// 被控端能不能接手柄（见 `airhand_proto::session` 的"手柄"）：会话开始时一次，之后有变化再来。
@@ -837,14 +846,35 @@ pub(super) async fn run(
                     };
                     let _ = out.event(SessionEvent::Mic { state, detail });
                 }
-                HostMsg::Privacy { state, detail } => {
+                HostMsg::Privacy {
+                    state,
+                    detail,
+                    mode,
+                    preset,
+                    overlay_supported,
+                    display_off_supported,
+                } => {
                     // 对方版本新增的状态：不知道是什么意思，当作开不了（界面显示开关，但不能打开）
                     let state = if state.is_known() {
                         state
                     } else {
                         PrivacyState::Unavailable
                     };
-                    let _ = out.event(SessionEvent::Privacy { state, detail });
+                    let _ = out.event(SessionEvent::Privacy {
+                        state,
+                        detail,
+                        mode: mode.or_off(),
+                        preset: if preset.is_empty() {
+                            String::new()
+                        } else {
+                            sanitize_privacy_preset(&preset).to_string()
+                        },
+                        overlay_supported,
+                        display_off_supported,
+                    });
+                }
+                HostMsg::SecurityState { host_muted, detail } => {
+                    let _ = out.event(SessionEvent::SecurityState { host_muted, detail });
                 }
                 HostMsg::Gamepad { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不发手柄的输入）
@@ -1317,6 +1347,42 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&l).unwrap(),
             json!({ "type": "lockState", "locked": true })
+        );
+        let p = SessionEvent::Privacy {
+            state: PrivacyState::On,
+            detail: None,
+            mode: PrivacyMode::Overlay,
+            preset: "bsod".into(),
+            overlay_supported: true,
+            display_off_supported: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            json!({
+                "type": "privacy",
+                "state": "on",
+                "detail": null,
+                "mode": "overlay",
+                "preset": "bsod",
+                "overlaySupported": true,
+                "displayOffSupported": true
+            })
+        );
+        let sec = SessionEvent::SecurityState {
+            host_muted: true,
+            detail: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&sec).unwrap(),
+            json!({ "type": "securityState", "hostMuted": true, "detail": null })
+        );
+        let c = SessionEvent::Closed {
+            reason: Problem::from(airhand_proto::session::ByeReason::LocalEmergency),
+            retry: false,
+        };
+        assert_eq!(
+            serde_json::to_value(&c).unwrap(),
+            json!({ "type": "closed", "reason": { "kind": "localEmergency" }, "retry": false })
         );
         let c = SessionEvent::Closed {
             reason: Problem::from(airhand_proto::session::ByeReason::Kicked),

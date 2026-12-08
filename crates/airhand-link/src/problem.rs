@@ -75,6 +75,8 @@ pub enum Problem {
     Kicked,
     /// 被控端的用户更换了控制码
     CodeChanged,
+    /// 被控端本机触发了应急退出热键
+    LocalEmergency,
     /// 会话已结束
     SessionEnded,
 
@@ -115,6 +117,7 @@ impl Problem {
             self,
             Problem::Kicked
                 | Problem::CodeChanged
+                | Problem::LocalEmergency
                 | Problem::RateLimited
                 | Problem::HostKeyChanged
                 | Problem::PairingRequired
@@ -168,6 +171,7 @@ impl fmt::Display for Problem {
             Problem::HostUnresponsive => f.write_str("the host stopped responding"),
             Problem::Kicked => f.write_str("the user at the host disconnected all controllers"),
             Problem::CodeChanged => f.write_str("the user at the host changed the control code"),
+            Problem::LocalEmergency => f.write_str("the user at the host triggered the local emergency exit"),
             Problem::SessionEnded => f.write_str("session ended"),
             Problem::NoSession => f.write_str("no such session"),
             Problem::NoClipboardText => f.write_str("no text on the local clipboard"),
@@ -199,6 +203,7 @@ impl From<ByeReason> for Problem {
         match r {
             ByeReason::Kicked => Problem::Kicked,
             ByeReason::CodeChanged => Problem::CodeChanged,
+            ByeReason::LocalEmergency => Problem::LocalEmergency,
             // 对方版本新增的原因：会话照样结束
             ByeReason::Unknown(_) => Problem::HostEnded,
         }
@@ -218,6 +223,11 @@ mod tests {
     fn json_shape() {
         let v = |p: &Problem| serde_json::to_value(p).unwrap();
         assert_eq!(v(&Problem::CertMismatch), json!({ "kind": "certMismatch" }));
+        assert_eq!(
+            v(&Problem::from(ByeReason::LocalEmergency)),
+            json!({ "kind": "localEmergency" })
+        );
+        assert!(Problem::LocalEmergency.is_final());
         assert_eq!(
             v(&Problem::Incompatible {
                 server: 3,

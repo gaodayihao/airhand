@@ -963,14 +963,14 @@ async fn fail<W: AsyncWrite + Unpin>(send: &mut W, e: HandshakeError) {
     .await;
 }
 
-/// 本端的介绍（控制端）：名称、系统，开始时的画质、要不要声音、看哪几个显示器、要不要防窥模式
+/// 本端的介绍（控制端）：名称、系统，开始时的画质、要不要声音、看哪几个显示器、目标防窥模式
 pub fn controller_intro(
     name: &str,
     os: &str,
     settings: QualitySettings,
     audio: bool,
     view: Vec<StreamView>,
-    privacy: bool,
+    privacy_mode: airhand_proto::session::PrivacyMode,
 ) -> ControllerIntro {
     ControllerIntro {
         version: SESSION_VERSION,
@@ -979,8 +979,12 @@ pub fn controller_intro(
         settings: settings.sanitized(),
         audio,
         view,
-        privacy,
         terminal: false,
+        privacy_mode,
+        privacy_preset: String::new(),
+        host_mute: false,
+        restore_audio_on_end: false,
+        lock_on_end: false,
     }
 }
 
@@ -1135,7 +1139,7 @@ mod tests {
             settings,
             true,
             vec![StreamView::display(1)],
-            false,
+            airhand_proto::session::PrivacyMode::Off,
         )
     }
 

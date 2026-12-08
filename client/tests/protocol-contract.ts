@@ -62,7 +62,8 @@ export const contract = {
     },
     {
       "cmd": "privacy",
-      "on": true,
+      "mode": "overlay",
+      "preset": "black",
       "sid": 3
     },
     {
@@ -131,13 +132,24 @@ export const contract = {
       "cmd": "unlock",
       "password": "demo",
       "sid": 3
+    },
+    {
+      "cmd": "securityConfig",
+      "hostMute": true,
+      "lockOnEnd": true,
+      "restoreAudioOnEnd": true,
+      "sid": 3
     }
   ],
   "connectOptions": {
     "audio": true,
     "hostKey": "abababababababababababababababababababababababababababababababab",
+    "hostMute": true,
+    "lockOnEnd": true,
     "pairing": "482913",
-    "privacy": true,
+    "privacyMode": "overlay",
+    "privacyPreset": "black",
+    "restoreAudioOnEnd": true,
     "resume": [
       1,
       2,

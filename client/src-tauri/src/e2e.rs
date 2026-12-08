@@ -106,7 +106,14 @@ async fn open_session(
     req_id: u32,
 ) -> Established {
     let me = Identity::generate();
-    let intro = secure::controller_intro("e2e", "test", settings, audio, Vec::new(), false);
+    let intro = secure::controller_intro(
+        "e2e",
+        "test",
+        settings,
+        audio,
+        Vec::new(),
+        airhand_proto::session::PrivacyMode::Off,
+    );
     let (initiator, init) = secure::initiate(InitiatorParams {
         code,
         me: &me,
@@ -436,7 +443,7 @@ async fn e2e_roundtrip() {
                 rep.mic = Some(state);
             }
             // 防窥模式（装了虚拟显示器驱动的 Windows、有辅助功能权限的 macOS 被控端能开）：这个测试不开
-            HostMsg::Privacy { state, detail } => println!("防窥模式: {state:?} {detail:?}"),
+            HostMsg::Privacy { state, detail, .. } => println!("防窥模式: {state:?} {detail:?}"),
             HostMsg::Gamepad { state, detail } => {
                 println!("手柄: {state:?} {detail:?}");
                 rep.gamepad = Some(state);
@@ -446,6 +453,7 @@ async fn e2e_roundtrip() {
             // 桌面会话里不开终端
             HostMsg::Terminal(_) => panic!("a terminal message in a desktop session"),
             HostMsg::LockState { .. } => {}
+            HostMsg::SecurityState { .. } => {}
             HostMsg::Notice(notice) => {
                 println!("提示: {notice:?}");
                 match notice.expect("同一个版本的提示都认识") {

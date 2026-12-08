@@ -65,12 +65,16 @@ fn signal_and_handshake_layout() {
             settings: QualitySettings::default(),
             audio: true,
             view: vec![],
-            privacy: false,
             terminal: false,
+            privacy_mode: PrivacyMode::Off,
+            privacy_preset: String::new(),
+            host_mute: false,
+            restore_audio_on_end: false,
+            lock_on_end: false,
         },
-        "8601625043615785181e190fa0190438f500f580",
+        "8a01625043615785181e190fa0190438f500f580f6f40060",
     );
-    // 终端会话：后面还有一项，没开的防窥模式照样写成 false
+    // 终端会话：index 7 为 true，8..=9 为默认防窥字段
     golden(
         ControllerIntro {
             version: SESSION_VERSION,
@@ -79,12 +83,16 @@ fn signal_and_handshake_layout() {
             settings: QualitySettings::default(),
             audio: false,
             view: vec![],
-            privacy: false,
             terminal: true,
+            privacy_mode: PrivacyMode::Off,
+            privacy_preset: String::new(),
+            host_mute: false,
+            restore_audio_on_end: false,
+            lock_on_end: false,
         },
-        "8801625043615785181e190fa0190438f500f480f4f5",
+        "8a01625043615785181e190fa0190438f500f480f6f50060",
     );
-    // 防窥模式：开着才写，数组多一项
+    // 防窥模式 + 安全配置：写满到 index 12
     golden(
         ControllerIntro {
             version: SESSION_VERSION,
@@ -93,10 +101,14 @@ fn signal_and_handshake_layout() {
             settings: QualitySettings::default(),
             audio: true,
             view: vec![],
-            privacy: true,
             terminal: false,
+            privacy_mode: PrivacyMode::Overlay,
+            privacy_preset: "black".into(),
+            host_mute: true,
+            restore_audio_on_end: true,
+            lock_on_end: true,
         },
-        "8701625043615785181e190fa0190438f500f580f5",
+        "8d01625043615785181e190fa0190438f500f580f6f40165626c61636bf5f5f5",
     );
     golden(
         HostVerdict {
@@ -137,6 +149,7 @@ fn session_messages_layout() {
         "82018218631903e8",
     );
     golden(HostMsg::Bye(ByeReason::Kicked), "82098100");
+    golden(HostMsg::Bye(ByeReason::LocalEmergency), "82098105");
     golden(
         HostMsg::Terminal(Some(TermEvent::Output {
             id: 1,
@@ -234,17 +247,46 @@ fn session_messages_layout() {
         HostMsg::Privacy {
             state: PrivacyState::On,
             detail: None,
+            mode: PrivacyMode::Overlay,
+            preset: "black".into(),
+            overlay_supported: true,
+            display_off_supported: false,
         },
-        "820e8104",
+        "820e8604f60165626c61636bf5f4",
     );
     golden(
         HostMsg::Privacy {
             state: PrivacyState::Failed,
             detail: Some("x".into()),
+            mode: PrivacyMode::Off,
+            preset: String::new(),
+            overlay_supported: false,
+            display_off_supported: true,
         },
-        "820e82056178",
+        "820e860561780060f4f5",
     );
-    golden(ControllerMsg::Privacy { on: true }, "820d81f5");
+    golden(
+        ControllerMsg::Privacy {
+            mode: PrivacyMode::Overlay,
+            preset: "black".into(),
+        },
+        "820d820165626c61636b",
+    );
+    golden(
+        HostMsg::SecurityState {
+            host_muted: true,
+            detail: None,
+        },
+        "821381f5",
+    );
+    golden(
+        ControllerMsg::SecurityConfig {
+            host_mute: true,
+            restore_audio_on_end: true,
+            lock_on_end: false,
+        },
+        "821083f5f5f4",
+    );
     golden(
         HostMsg::Gamepad {
             state: GamepadSupport::Ready,
