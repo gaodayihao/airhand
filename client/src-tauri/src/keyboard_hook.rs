@@ -11,8 +11,9 @@
 
 #[cfg(windows)]
 mod imp {
+    use std::collections::HashSet;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
-    use std::sync::{Mutex, OnceLock, mpsc};
+    use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
     use std::thread::JoinHandle;
 
     use serde::Serialize;
@@ -85,6 +86,7 @@ mod imp {
     static MAIN_HOOK: AtomicIsize = AtomicIsize::new(0);
     static OUR_PID: AtomicU32 = AtomicU32::new(0);
     static ACTIVE_LABEL: Mutex<Option<String>> = Mutex::new(None);
+    static FOCUSED_CANVASES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
     #[derive(Clone, Copy)]
     struct SavedRawKb {
         usage_page: u16,
@@ -237,6 +239,27 @@ mod imp {
         }
     }
 
+    fn uninstall_on_main_thread() {
+        let old = MAIN_HOOK.swap(0, Ordering::AcqRel);
+        if old != 0 {
+            let _ = unsafe { UnhookWindowsHookEx(HHOOK(old as *mut core::ffi::c_void)) };
+            info!("controller WH_KEYBOARD_LL hook uninstalled");
+        }
+        restore_raw_keyboard();
+    }
+
+    fn sync_hook_state(app: &AppHandle) {
+        let should_install = !STOP.load(Ordering::Acquire)
+            && HOOK_ENABLED.load(Ordering::Acquire)
+            && CANVAS_FOCUSED.load(Ordering::Acquire)
+            && WINDOW_FOCUSED.load(Ordering::Acquire);
+        if should_install {
+            let _ = app.run_on_main_thread(install_or_renew_on_main_thread);
+        } else {
+            let _ = app.run_on_main_thread(uninstall_on_main_thread);
+        }
+    }
+
     pub fn init(app: AppHandle) {
         let mut guard = FWD_THREAD.lock().unwrap();
         if guard.is_some() {
@@ -254,19 +277,18 @@ mod imp {
             .expect("spawn keyboard hook forwarder");
 
         *guard = Some(fwd);
-        let _ = app.run_on_main_thread(install_or_renew_on_main_thread);
     }
 
     pub fn shutdown() {
         STOP.store(true, Ordering::Release);
         CANVAS_FOCUSED.store(false, Ordering::Release);
         WINDOW_FOCUSED.store(false, Ordering::Release);
+        ESCAPE_SUSPENDED.store(false, Ordering::Release);
+        TARGET_HWND.store(0, Ordering::Release);
+        *ACTIVE_LABEL.lock().unwrap() = None;
+        FOCUSED_CANVASES.lock().unwrap().clear();
         clear_vk_tracking();
-        let old = MAIN_HOOK.swap(0, Ordering::AcqRel);
-        if old != 0 {
-            let _ = unsafe { UnhookWindowsHookEx(HHOOK(old as *mut core::ffi::c_void)) };
-        }
-        restore_raw_keyboard();
+        uninstall_on_main_thread();
         if let Some(tx) = MSG_TX.get() {
             let _ = tx.try_send(HookMsg::Shutdown);
         }
@@ -277,15 +299,13 @@ mod imp {
 
     pub fn set_enabled(app: &AppHandle, enabled: bool) {
         HOOK_ENABLED.store(enabled, Ordering::Release);
-        if enabled {
-            let _ = app.run_on_main_thread(install_or_renew_on_main_thread);
-        } else {
+        if !enabled {
             ESCAPE_SUSPENDED.store(false, Ordering::Release);
             clear_vk_tracking();
             let label = active_label_or_main();
             let _ = app.emit_to(crate::CONSOLE, "hook-release", HookLabelPayload { label });
-            let _ = app.run_on_main_thread(restore_raw_keyboard);
         }
+        sync_hook_state(app);
     }
 
     pub fn set_canvas_focus(app: &AppHandle, label: &str, focused: bool) {
@@ -293,6 +313,7 @@ mod imp {
             return;
         }
         if focused {
+            FOCUSED_CANVASES.lock().unwrap().insert(label.to_owned());
             if let Some(win) = app.get_webview_window(label) {
                 if let Ok(hwnd) = win.hwnd() {
                     TARGET_HWND.store(hwnd.0 as isize, Ordering::Release);
@@ -304,16 +325,23 @@ mod imp {
             *ACTIVE_LABEL.lock().unwrap() = Some(label.to_owned());
             ESCAPE_SUSPENDED.store(false, Ordering::Release);
             CANVAS_FOCUSED.store(true, Ordering::Release);
-            let _ = app.run_on_main_thread(install_or_renew_on_main_thread);
+            sync_hook_state(app);
         } else {
-            let matches = ACTIVE_LABEL
-                .lock()
-                .unwrap()
-                .as_deref()
-                .is_none_or(|cur| cur == label);
-            if matches {
+            let mut canvases = FOCUSED_CANVASES.lock().unwrap();
+            canvases.remove(label);
+            let remaining = canvases.iter().next().cloned();
+            drop(canvases);
+
+            if let Some(next_label) = remaining {
+                let mut active = ACTIVE_LABEL.lock().unwrap();
+                if active.as_deref() == Some(label) {
+                    *active = Some(next_label);
+                }
+            } else {
                 CANVAS_FOCUSED.store(false, Ordering::Release);
+                *ACTIVE_LABEL.lock().unwrap() = None;
                 clear_vk_tracking();
+                sync_hook_state(app);
             }
         }
     }
@@ -328,11 +356,7 @@ mod imp {
         }
         *ACTIVE_LABEL.lock().unwrap() = Some(label.to_owned());
         WINDOW_FOCUSED.store(true, Ordering::Release);
-        if HOOK_ENABLED.load(Ordering::Acquire) {
-            let _ = window
-                .app_handle()
-                .run_on_main_thread(install_or_renew_on_main_thread);
-        }
+        sync_hook_state(window.app_handle());
     }
 
     pub fn on_window_blur(window: &Window) {
@@ -351,16 +375,10 @@ mod imp {
         if own_hwnd || (our_pid != 0 && fg_pid == our_pid) {
             return;
         }
-        let matches = ACTIVE_LABEL
-            .lock()
-            .unwrap()
-            .as_deref()
-            .is_none_or(|cur| cur == label);
-        if matches {
-            WINDOW_FOCUSED.store(false, Ordering::Release);
-            ESCAPE_SUSPENDED.store(false, Ordering::Release);
-            clear_vk_tracking();
-        }
+        WINDOW_FOCUSED.store(false, Ordering::Release);
+        ESCAPE_SUSPENDED.store(false, Ordering::Release);
+        clear_vk_tracking();
+        sync_hook_state(window.app_handle());
         let _ = window.app_handle().emit_to(
             crate::CONSOLE,
             "hook-release",
@@ -368,6 +386,31 @@ mod imp {
                 label: label.to_owned(),
             },
         );
+    }
+
+    pub fn on_window_destroyed(window: &Window) {
+        let label = window.label();
+        if label != crate::CONSOLE && !label.starts_with("popout-") {
+            return;
+        }
+        let empty = {
+            let mut canvases = FOCUSED_CANVASES.lock().unwrap();
+            if label == crate::CONSOLE {
+                canvases.clear();
+            } else {
+                canvases.remove(label);
+            }
+            canvases.is_empty()
+        };
+        if empty {
+            CANVAS_FOCUSED.store(false, Ordering::Release);
+            WINDOW_FOCUSED.store(false, Ordering::Release);
+            ESCAPE_SUSPENDED.store(false, Ordering::Release);
+            TARGET_HWND.store(0, Ordering::Release);
+            *ACTIVE_LABEL.lock().unwrap() = None;
+            clear_vk_tracking();
+        }
+        sync_hook_state(window.app_handle());
     }
 
     fn forward_loop(app: &AppHandle, rx: mpsc::Receiver<HookMsg>) {
@@ -455,11 +498,11 @@ mod imp {
         }
         let target = TARGET_HWND.load(Ordering::Acquire);
         let our_pid = OUR_PID.load(Ordering::Relaxed);
-        let fg_matches = WINDOW_FOCUSED.load(Ordering::Acquire)
-            || (target != 0 && fg.0 as isize == target)
-            || (our_pid != 0 && fg_pid == our_pid);
+        let fg_matches = !fg.0.is_null()
+            && ((target != 0 && fg.0 as isize == target)
+                || (our_pid != 0 && fg_pid == our_pid));
         if !fg_matches {
-            WIN_DOWN.store(false, Ordering::Release);
+            clear_vk_tracking();
             return unsafe { CallNextHookEx(None, code, wparam, lparam) };
         }
 
@@ -485,10 +528,20 @@ mod imp {
         }
 
         let is_win_key = vk == u32::from(VK_LWIN.0) || vk == u32::from(VK_RWIN.0);
+        let win_still_down = if !is_win_key && WIN_DOWN.load(Ordering::Acquire) {
+            let real_win = unsafe { GetAsyncKeyState(i32::from(VK_LWIN.0)) } < 0
+                || unsafe { GetAsyncKeyState(i32::from(VK_RWIN.0)) } < 0;
+            if !real_win {
+                WIN_DOWN.store(false, Ordering::Release);
+            }
+            real_win
+        } else {
+            false
+        };
         let intercept = if is_win_key {
             WIN_DOWN.store(is_down, Ordering::Release);
             true
-        } else if WIN_DOWN.load(Ordering::Acquire) {
+        } else if win_still_down {
             true
         } else if alt_down
             && (vk == u32::from(VK_TAB.0)
@@ -700,8 +753,10 @@ mod imp {
     pub fn set_canvas_focus(_app: &AppHandle, _label: &str, _focused: bool) {}
     pub fn on_window_focus(_window: &Window) {}
     pub fn on_window_blur(_window: &Window) {}
+    pub fn on_window_destroyed(_window: &Window) {}
 }
 
 pub use imp::{
-    init, on_window_blur, on_window_focus, set_canvas_focus, set_enabled, shutdown,
+    init, on_window_blur, on_window_destroyed, on_window_focus, set_canvas_focus, set_enabled,
+    shutdown,
 };

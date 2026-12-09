@@ -225,7 +225,22 @@ export function SessionView({ s }: { s: RemoteSession }) {
   useEffect(() => {
     const active = s.state === "live" && menu === null;
     s.reportCanvasFocus("main", active);
-    return () => s.reportCanvasFocus("main", false);
+    if (!active) {
+      return () => s.reportCanvasFocus("main", false);
+    }
+    const refocus = () => {
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      s.focus();
+    };
+    s.focus();
+    const raf = window.requestAnimationFrame(refocus);
+    window.addEventListener("focus", refocus);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("focus", refocus);
+      s.reportCanvasFocus("main", false);
+    };
   }, [menu, s, s.state]);
 
   useEffect(() => {

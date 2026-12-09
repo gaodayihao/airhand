@@ -1185,8 +1185,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            WindowEvent::Destroyed if window.label() == CONSOLE => {
-                on_console_destroyed(window.app_handle());
+            WindowEvent::Destroyed => {
+                keyboard_hook::on_window_destroyed(window);
+                if window.label() == CONSOLE {
+                    on_console_destroyed(window.app_handle());
+                }
             }
             WindowEvent::Focused(true) => {
                 keyboard_hook::on_window_focus(window);

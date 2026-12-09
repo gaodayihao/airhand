@@ -318,7 +318,7 @@ fn run(action: Action) {
                 lock();
             }
             virtual_display::release_privacy();
-            crate::host::privacy::release();
+            crate::host::privacy::release_all();
             crate::host::audio_mute::on_remote_control_ended();
         }),
     }

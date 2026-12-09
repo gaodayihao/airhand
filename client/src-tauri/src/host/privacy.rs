@@ -211,6 +211,24 @@ pub fn release() {
     spawn_worker();
 }
 
+/// 全部远程会话结束时调用（见 `host::ending` `Action::End`）：无论是否残余未释放的 holder/linger，一律退出遮罩并卸掉键鼠屏蔽
+pub fn release_all() {
+    let needs_stop = {
+        let mut g = inner();
+        let active = !g.holders.is_empty()
+            || g.linger
+            || g.handover_to_display_off
+            || matches!(g.state, Some(PrivacyState::On | PrivacyState::Starting));
+        g.holders.clear();
+        g.linger = false;
+        g.handover_to_display_off = false;
+        active
+    };
+    if needs_stop {
+        spawn_worker();
+    }
+}
+
 /// 本机紧急退出（`Ctrl+Alt+Shift+F12`）、被控端停下来：不管谁开着，全部退出
 pub fn force_off() {
     {
@@ -377,5 +395,25 @@ mod tests {
         }
         assert!(g.overlay_wanted());
         assert!(g.linger);
+    }
+
+    #[test]
+    fn release_all_clears_stale_holders_and_linger() {
+        let mut g = inner();
+        g.holders.insert(99);
+        g.linger = true;
+        g.handover_to_display_off = true;
+        g.state = Some(PrivacyState::On);
+        drop(g);
+
+        release_all();
+
+        let mut g = inner();
+        assert!(g.holders.is_empty());
+        assert!(!g.linger);
+        assert!(!g.handover_to_display_off);
+        g.state = None;
+        g.worker = false;
+        g.dirty = false;
     }
 }

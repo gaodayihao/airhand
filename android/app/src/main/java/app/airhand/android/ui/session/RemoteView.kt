@@ -414,19 +414,15 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     private var cursor = CursorState()
     private var lastKeyboardInputMs = 0L
-    private var cursorHiddenSinceMs = 0L
-    private var captureCheckToken: Any? = null
 
     /** 外接触控板调试日志开关（打开后输出 MotionEvent 原始字段到 logcat `AirhandTouchpad`） */
     var debugTouchpadLog = false
 
     fun setCursor(c: CursorState) {
-        val wasVisible = cursor.visible
         cursor = c
-        if (wasVisible && !c.visible) {
-            cursorHiddenSinceMs = SystemClock.uptimeMillis()
-        } else if (c.visible) {
-            cursorHiddenSinceMs = 0L
+        if (c.visible) {
+            hiddenMoveStartMs = 0L
+            autoCaptureArmed = false
         }
         updateRelative()
         overlay.invalidate()
@@ -435,6 +431,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     /** 记录最近一次键盘输入，避免 Windows “打字时隐藏指针” 误触发抓指针导致触控板轻触失灵 */
     fun noteKeyboardInput() {
         lastKeyboardInputMs = SystemClock.uptimeMillis()
+        hiddenMoveStartMs = 0L
+        autoCaptureArmed = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasPointerCapture() && !mouseLock) {
             updateCapture()
         }
@@ -454,6 +452,10 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         set(v) {
             if (field != v) {
                 field = v
+                if (v) {
+                    hiddenMoveStartMs = 0L
+                    autoCaptureArmed = false
+                }
                 updateCapture()
             }
         }
@@ -464,6 +466,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     private var lastHoverX = 0f
     private var lastHoverY = 0f
     private var lastHoverValid = false
+    private var hiddenMoveStartMs = 0L
+    private var autoCaptureArmed = false
 
     /** 被控端当前显示器的大小（像素），触摸的相对移动按它换算 */
     private var remoteSize: Pair<Int, Int>? = null
@@ -491,6 +495,12 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (held != hiddenWhilePressed) {
             hiddenWhilePressed = held
             overlay.invalidate()
+        }
+        if (cursor.visible && !hiddenWhilePressed) {
+            hiddenMoveStartMs = 0L
+            autoCaptureArmed = false
+        } else if ((mouseButtons != 0 || hiddenWhilePressed) && !captureSuppressed) {
+            autoCaptureArmed = true
         }
         val r = interactive && (mouseLock || !cursor.visible || hiddenWhilePressed)
         if (gestures.relative != r) {
@@ -524,32 +534,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     /** 相对移动时抓住外接鼠标：系统指针隐藏，鼠标事件都交给 [onCapturedPointerEvent]（原始移动量） */
     private fun updateCapture() {
-        timers.cancel(captureCheckToken)
-        captureCheckToken = null
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        var want = gestures.relative && mouseSeen && hasWindowFocus() && editor == null && !captureSuppressed
-        if (want && !mouseLock) {
-            val now = SystemClock.uptimeMillis()
-            val typingAge = if (lastKeyboardInputMs > 0L) now - lastKeyboardInputMs else Long.MAX_VALUE
-            val hiddenAge = if (cursorHiddenSinceMs > 0L) now - cursorHiddenSinceMs else CURSOR_HIDE_CAPTURE_DELAY_MS
-            if (typingAge < TYPING_CAPTURE_SUPPRESS_MS) {
-                want = false
-                val remaining = max(
-                    TYPING_CAPTURE_SUPPRESS_MS - typingAge,
-                    (CURSOR_HIDE_CAPTURE_DELAY_MS - hiddenAge).coerceAtLeast(0L),
-                )
-                captureCheckToken = timers.after(remaining) {
-                    captureCheckToken = null
-                    updateCapture()
-                }
-            } else if (hiddenAge < CURSOR_HIDE_CAPTURE_DELAY_MS) {
-                want = false
-                captureCheckToken = timers.after(CURSOR_HIDE_CAPTURE_DELAY_MS - hiddenAge) {
-                    captureCheckToken = null
-                    updateCapture()
-                }
-            }
-        }
+        val want = interactive && mouseSeen && hasWindowFocus() && editor == null && !captureSuppressed &&
+            (mouseLock || ((!cursor.visible || hiddenWhilePressed) && autoCaptureArmed))
         if (want && !hasPointerCapture()) {
             requestPointerCapture()
         } else if (!want && hasPointerCapture()) {
@@ -592,7 +579,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
                     capturedPadLastX = e.x
                     capturedPadLastY = e.y
                 }
-                MotionEvent.ACTION_MOVE -> {
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
                     if (e.pointerCount == 1) {
                         val idx = e.findPointerIndex(capturedPadPointerId).let { if (it >= 0) it else 0 }
                         val pid = e.getPointerId(idx)
@@ -627,6 +614,10 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
                     capturedPadPointerId = MotionEvent.INVALID_POINTER_ID
                 }
             }
+        } else if (e.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            val dx = e.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
+            val dy = e.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
+            if (dx != 0f || dy != 0f) sendDelta(dx, dy)
         }
         when (e.actionMasked) {
             MotionEvent.ACTION_BUTTON_PRESS -> touchpad.onButtonPress(e.actionButton, e.buttonState)
@@ -968,8 +959,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             mouseSeen = true
             updateCapture()
         }
-        if (gestures.relative) {
-            // 还没抓住鼠标（Android 7、窗口刚拿到焦点）：优先读原始移动量，缺失时回退悬停坐标差值
+        val pointerCaptureActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasPointerCapture()
+        if (mouseLock || pointerCaptureActive || hiddenWhilePressed) {
+            // 锁定鼠标 / 抓指针 / 按住键期间光标隐藏：用相对移动量，缺失时回退悬停坐标差值
             val relX = e.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
             val relY = e.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
             val (dx, dy) = if (relX != 0f || relY != 0f) {
@@ -989,6 +981,21 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         lastHoverY = e.y
         lastHoverValid = true
         moveAbsolute(e.x, e.y)
+        if (!cursor.visible) {
+            val now = SystemClock.uptimeMillis()
+            if (!captureSuppressed && (lastKeyboardInputMs == 0L || now - lastKeyboardInputMs >= TYPING_CAPTURE_SUPPRESS_MS)) {
+                if (hiddenMoveStartMs == 0L) {
+                    hiddenMoveStartMs = now
+                } else if (!autoCaptureArmed && now - hiddenMoveStartMs >= AUTO_CAPTURE_MOVE_MS) {
+                    autoCaptureArmed = true
+                    updateCapture()
+                }
+            } else {
+                hiddenMoveStartMs = 0L
+            }
+        } else {
+            hiddenMoveStartMs = 0L
+        }
     }
 
     private fun moveAbsolute(x: Float, y: Float) {
@@ -1100,10 +1107,10 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         // 菜单、通知栏、切到后台：游戏按键按着的都松开（手指的抬起不一定会送到这里），切换着的也松开，
         // 不然角色会一直走下去；外接键盘按着的键也一样
         if (!hasWindowFocus) {
-            timers.cancel(captureCheckToken)
-            captureCheckToken = null
             capturedPadPointerId = MotionEvent.INVALID_POINTER_ID
             lastHoverValid = false
+            hiddenMoveStartMs = 0L
+            autoCaptureArmed = false
             smooth.cancel()
             touchpad.releaseButtons()
             touchpad.reset()
@@ -1114,10 +1121,10 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     }
 
     override fun onDetachedFromWindow() {
-        timers.cancel(captureCheckToken)
-        captureCheckToken = null
         capturedPadPointerId = MotionEvent.INVALID_POINTER_ID
         lastHoverValid = false
+        hiddenMoveStartMs = 0L
+        autoCaptureArmed = false
         smooth.cancel()
         touchpad.releaseButtons()
         touchpad.reset()
@@ -1184,7 +1191,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         const val MAX_ZOOM = 5f
         private const val TOUCHPAD_LOG_TAG = "AirhandTouchpad"
         private const val TYPING_CAPTURE_SUPPRESS_MS = 1500L
-        private const val CURSOR_HIDE_CAPTURE_DELAY_MS = 250L
+        private const val AUTO_CAPTURE_MOVE_MS = 300L
         private val LOCAL_KEYS = setOf(
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE,
             KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_APP_SWITCH,
