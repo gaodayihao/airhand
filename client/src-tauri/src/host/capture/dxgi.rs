@@ -41,9 +41,10 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
-    DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR,
-    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME, DXGI_OUTPUT_DESC, IDXGIAdapter, IDXGIAdapter1,
-    IDXGIDevice, IDXGIFactory1, IDXGIOutput1, IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource,
+    DXGI_OUTDUPL_MOVE_RECT, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
+    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
+    DXGI_OUTPUT_DESC, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput1,
+    IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource,
 };
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -422,6 +423,12 @@ pub struct DxgiCapturer {
     drawn_fresh: bool,
     /// 把光标那一块读回来用的 staging 纹理
     pointer_staging: PointerStaging,
+    /// 复用的 MoveRects / DirtyRects 缓冲区，避免每帧堆分配及未对齐指针转换
+    move_rects: Vec<DXGI_OUTDUPL_MOVE_RECT>,
+    dirty_rects: Vec<RECT>,
+    /// DWM 空刷新（LastPresentTime 非 0 但无任何脏区域/移动区域）累计跳过次数
+    skipped_empty_presents: u64,
+    last_skip_log: Instant,
 }
 
 /// 把光标那一块从显卡上读回来用的 staging 纹理（够大就接着用）
@@ -524,6 +531,10 @@ impl DxgiCapturer {
                 last: None,
                 drawn_fresh: false,
                 pointer_staging: PointerStaging::default(),
+                move_rects: Vec::new(),
+                dirty_rects: Vec::new(),
+                skipped_empty_presents: 0,
+                last_skip_log: Instant::now(),
             })
         }
     }
@@ -662,8 +673,21 @@ impl Capturer for DxgiCapturer {
             pointer_changed = true;
         }
 
-        // 仅鼠标移动（画面未变）时 LastPresentTime 为 0
-        let copied = if info.LastPresentTime == 0 && !self.first {
+        // 仅鼠标移动（LastPresentTime == 0）或 DWM 多屏合成触发的空刷新（无脏区域与移动区域）时跳过拷贝
+        let copied = if !self.frame_has_pixel_changes(&info) {
+            if info.LastPresentTime != 0 {
+                self.skipped_empty_presents += 1;
+                if self.last_skip_log.elapsed() >= Duration::from_secs(5) {
+                    tracing::debug!(
+                        display = self.index,
+                        skipped = self.skipped_empty_presents,
+                        meta_bytes = info.TotalMetadataBufferSize,
+                        "skipped empty DXGI presents"
+                    );
+                    self.skipped_empty_presents = 0;
+                    self.last_skip_log = Instant::now();
+                }
+            }
             Ok(None)
         } else {
             res.take()
@@ -920,6 +944,69 @@ fn copy_rotated(src: &[u8], sw: usize, sh: usize, pitch: usize, rot: Rotation, d
 }
 
 impl DxgiCapturer {
+    /// 检查当前采集到的桌面帧是否真的包含像素变化（必须在 `ReleaseFrame` 之前调用）。
+    fn frame_has_pixel_changes(&mut self, info: &DXGI_OUTDUPL_FRAME_INFO) -> bool {
+        if self.first {
+            return true;
+        }
+        if info.LastPresentTime == 0 {
+            return false;
+        }
+        if info.ProtectedContentMaskedOut.as_bool() {
+            return true;
+        }
+        if info.TotalMetadataBufferSize == 0 {
+            return false;
+        }
+
+        let move_cap = (info.TotalMetadataBufferSize as usize)
+            .div_ceil(size_of::<DXGI_OUTDUPL_MOVE_RECT>())
+            .max(1);
+        if self.move_rects.len() < move_cap {
+            self.move_rects
+                .resize(move_cap, DXGI_OUTDUPL_MOVE_RECT::default());
+        }
+        let mut move_bytes = 0u32;
+        if unsafe {
+            self.dup.GetFrameMoveRects(
+                (self.move_rects.len() * size_of::<DXGI_OUTDUPL_MOVE_RECT>()) as u32,
+                self.move_rects.as_mut_ptr(),
+                &mut move_bytes,
+            )
+        }
+        .is_err()
+        {
+            return true;
+        }
+        let move_count =
+            (move_bytes as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>()).min(self.move_rects.len());
+        if has_non_empty_move(&self.move_rects[..move_count]) {
+            return true;
+        }
+
+        let dirty_cap = (info.TotalMetadataBufferSize as usize)
+            .div_ceil(size_of::<RECT>())
+            .max(1);
+        if self.dirty_rects.len() < dirty_cap {
+            self.dirty_rects.resize(dirty_cap, RECT::default());
+        }
+        let mut dirty_bytes = 0u32;
+        if unsafe {
+            self.dup.GetFrameDirtyRects(
+                (self.dirty_rects.len() * size_of::<RECT>()) as u32,
+                self.dirty_rects.as_mut_ptr(),
+                &mut dirty_bytes,
+            )
+        }
+        .is_err()
+        {
+            return true;
+        }
+        let dirty_count =
+            (dirty_bytes as usize / size_of::<RECT>()).min(self.dirty_rects.len());
+        has_non_empty_dirty(&self.dirty_rects[..dirty_count])
+    }
+
     fn pointer_shape(&mut self, size: u32) -> Option<CursorShape> {
         self.shape_buf.resize(size as usize, 0);
         let mut required = 0u32;
@@ -938,6 +1025,18 @@ impl DxgiCapturer {
         self.pointer.bitmap = pointer_bitmap(&self.shape_buf, &si).map(Arc::new);
         convert_pointer(&self.shape_buf, &si)
     }
+}
+
+fn rect_non_empty(r: &RECT) -> bool {
+    r.right > r.left && r.bottom > r.top
+}
+
+fn has_non_empty_move(rects: &[DXGI_OUTDUPL_MOVE_RECT]) -> bool {
+    rects.iter().any(|m| rect_non_empty(&m.DestinationRect))
+}
+
+fn has_non_empty_dirty(rects: &[RECT]) -> bool {
+    rects.iter().any(rect_non_empty)
 }
 
 /// 桌面复制的光标形状 → 画进画面用的图像（见 [`overlay`]）
@@ -1397,5 +1496,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dxgi_rect_change_detection() {
+        let empty = RECT {
+            left: 10,
+            top: 20,
+            right: 10,
+            bottom: 40,
+        };
+        let inverted = RECT {
+            left: 30,
+            top: 20,
+            right: 20,
+            bottom: 40,
+        };
+        let valid = RECT {
+            left: 0,
+            top: 0,
+            right: 1,
+            bottom: 1,
+        };
+
+        assert!(!rect_non_empty(&RECT::default()));
+        assert!(!rect_non_empty(&empty));
+        assert!(!rect_non_empty(&inverted));
+        assert!(rect_non_empty(&valid));
+
+        assert!(!has_non_empty_dirty(&[]));
+        assert!(!has_non_empty_dirty(&[empty, inverted]));
+        assert!(has_non_empty_dirty(&[empty, valid]));
+
+        let move_empty = DXGI_OUTDUPL_MOVE_RECT {
+            DestinationRect: empty,
+            ..Default::default()
+        };
+        let move_valid = DXGI_OUTDUPL_MOVE_RECT {
+            DestinationRect: valid,
+            ..Default::default()
+        };
+        assert!(!has_non_empty_move(&[]));
+        assert!(!has_non_empty_move(&[move_empty]));
+        assert!(has_non_empty_move(&[move_empty, move_valid]));
     }
 }
