@@ -56,6 +56,8 @@ export class Popout {
   ready = false;
   closed = false;
   fullscreen = false;
+  minimized = false;
+  maximized = false;
 
   /** 准备好了：可以往里面放 canvas 了 */
   onReady: (() => void) | null = null;
@@ -63,12 +65,15 @@ export class Popout {
   onClosed: (() => void) | null = null;
   /** 画面的显示区域变了（窗口大小、全屏、所在显示器的缩放） */
   onResize: (() => void) | null = null;
-  /** 全屏变了（界面刷新） */
+  /** 全屏、最小化、最大化状态变了（界面刷新） */
   onChange: (() => void) | null = null;
+  /** 最小化 / 还原状态变了（按需停流 / 恢复请求） */
+  onVisibilityChange: (() => void) | null = null;
 
   private readonly abort = new AbortController();
   private closedTimer: ReturnType<typeof setInterval> | undefined;
   private fsTimer: ReturnType<typeof setTimeout> | undefined;
+  private unsubMinimized: (() => void) | null = null;
   /** 最近一次自己进 / 出全屏的时刻 */
   private fsAt = -Infinity;
   /** 最近一次量到的显示区域（窗口最小化时量不到） */
@@ -86,8 +91,9 @@ export class Popout {
    * 打开一个弹出窗口（要在用户操作里调用：浏览器只在点击这类操作里让开新窗口）。打不开（被拦住了）时为 null。
    * 返回时还没准备好，准备好了调用 onReady
    */
-  static open(title: string): Popout | null {
-    const label = `popout-${Date.now().toString(36)}-${(seq++).toString(36)}`;
+  static open(title: string, anchor?: { screenX: number; screenY: number }): Popout | null {
+    const prefix = anchor && api.kind === "desktop" ? "popout-at-" : "popout-";
+    const label = `${prefix}${Date.now().toString(36)}-${(seq++).toString(36)}`;
     // 桌面版：位置大小由 Rust 定（放到控制台不在的那个显示器上）；网页版：和主窗口差不多大
     const features =
       api.kind === "desktop"
@@ -166,7 +172,26 @@ export class Popout {
     observer.observe(this.host);
     signal.addEventListener("abort", () => observer.disconnect());
     this.watchDpr();
-    win.addEventListener("resize", () => this.scheduleFullscreenCheck(), { signal });
+    win.addEventListener(
+      "resize",
+      () => {
+        this.scheduleFullscreenCheck();
+        this.syncMaximized();
+      },
+      { signal },
+    );
+    this.syncMaximized();
+    if (api.popouts) {
+      this.unsubMinimized = api.popouts.onMinimized((ev) => {
+        if (ev.label === this.label) this.setMinimized(ev.minimized);
+      });
+    } else {
+      doc.addEventListener(
+        "visibilitychange",
+        () => this.setMinimized(doc.hidden),
+        { signal },
+      );
+    }
     // 网页全屏被浏览器退出了（例如长按 Esc）：窗口也退出
     doc.addEventListener(
       "fullscreenchange",
@@ -293,6 +318,42 @@ export class Popout {
     }, FULLSCREEN_CHECK_MS);
   }
 
+  private setMinimized(v: boolean) {
+    if (this.minimized === v || this.closed) return;
+    this.minimized = v;
+    this.onVisibilityChange?.();
+    this.onChange?.();
+  }
+
+  private syncMaximized() {
+    if (!api.popouts || this.closed) return;
+    void api.popouts.isMaximized(this.label).then((m) => {
+      if (this.closed || m === this.maximized) return;
+      this.maximized = m;
+      this.onChange?.();
+    }).catch(() => {});
+  }
+
+  minimize() {
+    if (this.closed || !api.popouts) return;
+    void api.popouts.minimize(this.label).catch(() => {});
+  }
+
+  toggleMaximize() {
+    if (this.closed || !api.popouts) return;
+    void api.popouts.toggleMaximize(this.label).then(() => this.syncMaximized()).catch(() => {});
+  }
+
+  startDragging() {
+    if (this.closed || !api.popouts) return;
+    void api.popouts.startDragging(this.label).catch(() => {});
+  }
+
+  finishDrag(): Promise<boolean> {
+    if (this.closed || !api.popouts) return Promise.resolve(false);
+    return api.popouts.finishDrag(this.label).catch(() => false);
+  }
+
   /** 关掉窗口（之后调用 onClosed）。可以重复调用 */
   close() {
     if (this.closed) return;
@@ -300,6 +361,8 @@ export class Popout {
     opened.delete(this);
     clearInterval(this.closedTimer);
     clearTimeout(this.fsTimer);
+    this.unsubMinimized?.();
+    this.unsubMinimized = null;
     this.abort.abort();
     if (!this.win.closed) {
       if (api.popouts) void api.popouts.close(this.label).catch(() => this.win.close());

@@ -1,53 +1,23 @@
 import {
-  type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
-import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
-import { type MsgKey, t, useT } from "../lib/i18n";
+import { api } from "../lib/api";
+import { t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
-import { gamepads } from "../lib/gamepad";
-import { errorText, gamepadHint, noticeText, problemText, sessionStateText } from "../lib/messages";
-import { OS } from "../lib/platform";
-import { CODEC_LABEL } from "../lib/presets";
-import { SCROLL_STYLES } from "../lib/scroll-style";
-import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
+import { noticeText, problemText, sessionStateText } from "../lib/messages";
+import type { RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
-import {
-  IconChevron,
-  IconClipboard,
-  IconController,
-  IconCpu,
-  IconExpand,
-  IconFit,
-  IconGamepad,
-  IconKeyboard,
-  IconMic,
-  IconMicOff,
-  IconMonitor,
-  IconMouse,
-  IconPointer,
-  IconPopIn,
-  IconPopOut,
-  IconPower,
-  IconRefresh,
-  IconShield,
-  IconShieldOff,
-  IconShrink,
-  IconSliders,
-  IconVolume,
-  IconVolumeOff,
-  IconWarn,
-} from "./Icons";
-import { Popover } from "./Popover";
-import { SecurityPanel } from "./SecurityPanel";
-import { QualityPanel, fmtKbps } from "./QualityPanel";
+import { type ControlSub, ControlCenter, StatusBadges } from "./ControlCenter";
+import { DisplayTabBar } from "./DisplayTabBar";
+import { IconChevron, IconExpand, IconRefresh, IconShrink, IconWarn } from "./Icons";
+import { Dropdown } from "./Popover";
+import { SignalButton } from "./SignalPopover";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
 export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
@@ -68,66 +38,11 @@ export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: 
   return <div ref={ref} className={`canvas-host ${native ? "native" : ""} ${native && s.zoom === 1 && scrollStyle !== "bar" ? "auto-scroll" : ""}`} />;
 }
 
-type Combo = { label: MsgKey; keys: string[] };
+/** 控制中心、信号详情、全屏时的会话切换器：同一时刻只开一个 */
+type Menu = null | "signal" | "control" | "sessions";
 
-const WINDOWS_COMBOS: Combo[] = [
-  { label: "combo.winStart", keys: ["MetaLeft"] },
-  { label: "combo.altTab", keys: ["AltLeft", "Tab"] },
-  { label: "combo.winD", keys: ["MetaLeft", "KeyD"] },
-  { label: "combo.winE", keys: ["MetaLeft", "KeyE"] },
-  { label: "combo.winR", keys: ["MetaLeft", "KeyR"] },
-  { label: "combo.taskManager", keys: ["ControlLeft", "ShiftLeft", "Escape"] },
-  { label: "combo.altF4", keys: ["AltLeft", "F4"] },
-  { label: "combo.printScreen", keys: ["PrintScreen"] },
-];
-
-// Linux 桌面（GNOME / KDE 等）的常用快捷键
-const LINUX_COMBOS: Combo[] = [
-  { label: "combo.super", keys: ["MetaLeft"] },
-  { label: "combo.altTab", keys: ["AltLeft", "Tab"] },
-  { label: "combo.superD", keys: ["MetaLeft", "KeyD"] },
-  { label: "combo.terminal", keys: ["ControlLeft", "AltLeft", "KeyT"] },
-  { label: "combo.altF2", keys: ["AltLeft", "F2"] },
-  { label: "combo.superL", keys: ["MetaLeft", "KeyL"] },
-  { label: "combo.altF4", keys: ["AltLeft", "F4"] },
-  { label: "combo.printScreen", keys: ["PrintScreen"] },
-];
-
-// macOS 的常用快捷键（Command 键在对方那边就是 MetaLeft）
-const MAC_COMBOS: Combo[] = [
-  { label: "combo.cmdTab", keys: ["MetaLeft", "Tab"] },
-  { label: "combo.spotlight", keys: ["MetaLeft", "Space"] },
-  { label: "combo.missionControl", keys: ["ControlLeft", "ArrowUp"] },
-  { label: "combo.forceQuit", keys: ["MetaLeft", "AltLeft", "Escape"] },
-  { label: "combo.cmdQ", keys: ["MetaLeft", "KeyQ"] },
-  { label: "combo.lockMac", keys: ["ControlLeft", "MetaLeft", "KeyQ"] },
-  { label: "combo.screenshotMac", keys: ["MetaLeft", "ShiftLeft", "Digit5"] },
-];
-
-/** 被控端平台对应的快捷键。hello 之前不知道平台，按系统名称猜（Windows 报告 "Windows 11 ..."，macOS 报告 "macOS 15.3"） */
-const combosFor = (platform: Platform | null, os: string) => {
-  if (platform === "mac") return MAC_COMBOS;
-  if (platform === "linux") return LINUX_COMBOS;
-  if (platform === "windows") return WINDOWS_COMBOS;
-  return os === "" || /windows/i.test(os) ? WINDOWS_COMBOS : /^macos/i.test(os) ? MAC_COMBOS : LINUX_COMBOS;
-};
-
-type Menu =
-  | null
-  | "quality"
-  | "mouse"
-  | "scale"
-  | "keys"
-  | "display"
-  | "clipboard"
-  | "audio"
-  | "mic"
-  | "security"
-  | "gamepad"
-  | "sessions";
-
-/** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
-const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
+/** 第二行的按钮不抓走键盘焦点（同 TitleBar 的 keepFocus），否则远程画面失焦后键盘输入就断了 */
+const keepFocus = (e: { preventDefault(): void }) => e.preventDefault();
 
 /** 顶端热区的高度（和 .hot-edge 一致） */
 const HOT_EDGE = 6;
@@ -189,14 +104,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
   useT();
   useSession(s);
   const immersive = useStore((st) => st.immersive);
-  const captureSystemKeys = useStore((st) => st.captureSystemKeys);
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
+  /** 控制中心里展开的二级面板 */
+  const [sub, setSub] = useState<ControlSub | null>(null);
+  /** 有弹出窗口的显示器标签正拖在主窗口的标签栏上（见 Task 4 的 popout-dock-hover） */
+  const [dockHover, setDockHover] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  // 这里接着的手柄（接上、拔掉时刷新）
-  useSyncExternalStore(gamepads.subscribe, gamepads.getVersion);
-  const pads = gamepads.pads;
   /** 正在往画面上拖文件 */
   const [dropping, setDropping] = useState(false);
   // 对方要求配对码、或者对方的身份变了（要重新配对）时输入的配对码
@@ -259,490 +174,122 @@ export function SessionView({ s }: { s: RemoteSession }) {
     setToast(t("session.mouseLocked"));
   }, [pointerLocked]);
 
+  // 上报第二行热区给 Rust，供弹出窗口拖回时判断是否命中；收起的全屏工具栏不算热区
+  useEffect(() => {
+    const popouts = api.popouts;
+    if (!popouts) return;
+    const report = () => {
+      const el = toolbarRef.current;
+      if (!el || (immersive && !revealed)) {
+        void popouts.setDockHotzone(null).catch(() => {});
+        return;
+      }
+      const r = el.getBoundingClientRect();
+      void popouts.setDockHotzone({ left: r.left, top: r.top, width: r.width, height: r.height }).catch(() => {});
+    };
+    report();
+    const el = toolbarRef.current;
+    const ro = el ? new ResizeObserver(report) : null;
+    if (el && ro) ro.observe(el);
+    window.addEventListener("resize", report);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", report);
+      void popouts.setDockHotzone(null).catch(() => {});
+    };
+  }, [immersive, revealed]);
+
+  // 弹出窗口拖到第二行悬停 / 松手合并
+  useEffect(() => {
+    const popouts = api.popouts;
+    if (!popouts) return;
+    const offHover = popouts.onDockHover((ev) => {
+      if (!s.popoutWindows.some((w) => w.popout.label === ev.label)) return;
+      setDockHover(ev.active);
+    });
+    const offDrop = popouts.onDockDrop((ev) => {
+      const match = s.popoutWindows.find((w) => w.popout.label === ev.label);
+      if (!match) return;
+      s.dockDisplay(match.display);
+      setDockHover(false);
+      window.focus();
+      s.focus();
+    });
+    return () => {
+      offHover();
+      offDrop();
+      setDockHover(false);
+    };
+  }, [s]);
+
   const fullscreen = async () => {
     setMenu(null);
     await toggleFullscreen();
     s.focus();
   };
 
-  const typeClipboard = async () => {
-    try {
-      const text = await api.localClipboardText();
-      if (!text) return setToast(t("session.noClipboard"));
-      s.sendText(text);
-      setToast(t("session.typed", { n: text.length }));
-    } catch (e) {
-      setToast(errorText(e));
-    }
-    s.focus();
-  };
-
-  const st = s.stats;
   const live = s.state === "live";
-  const MouseIcon = MOUSE_ICONS[s.mouseMode];
-  // 同时看着好几个显示器（多屏）
-  const showingAll = s.allDisplays && s.shown.length > 1;
-  const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
-  const rttClass = rtt == null ? "" : rtt < 60 ? "good" : rtt < 150 ? "ok" : "bad";
 
   return (
     <div className={`session-view ${immersive ? "immersive" : ""}`}>
       {immersive && <div className="hot-edge" />}
-      <header ref={toolbarRef} className={`toolbar ${revealed ? "revealed" : ""}`}>
-        {/* 像浏览器的地址栏：连的是哪台、现在怎么样 */}
-        <div className="addr">
-          {immersive && multi ? (
-            // 全屏时看不到标签栏：在这里切换到其它连接
-            <div className="menu-anchor addr-switch">
-              <button
-                className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`}
-                title={t("session.switchSession")}
-                onClick={() => toggleMenu("sessions")}
-              >
-                <span className={`dot ${s.state}`} />
-                <span className="host">{title}</span>
-                <IconChevron size={14} />
-              </button>
-              {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
-            </div>
-          ) : (
-            <div className="addr-title">
+      <header ref={toolbarRef} className={`toolbar session-bar ${revealed ? "revealed" : ""}`}>
+        {immersive && multi && (
+          // 全屏时看不到标签栏：在这里切换到其它连接
+          <div className="menu-anchor addr-switch">
+            <button
+              className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`}
+              title={t("session.switchSession")}
+              onMouseDown={keepFocus}
+              onClick={() => toggleMenu("sessions")}
+            >
               <span className={`dot ${s.state}`} />
               <span className="host">{title}</span>
-            </div>
-          )}
-          <span
-            className="addr-code"
-            title={s.safety ? `${t("session.safety", { code: s.safety })} · ${t("session.safetyHint")}` : undefined}
-          >
-            {fmtCode(s.code)}
-          </span>
-
-          <div className="addr-stats">
-            {live ? (
-              <>
-                <span>{Math.round(st.fps)} fps</span>
-                <span>{fmtKbps(st.kbps)}</span>
-                <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span>
-                {st.width > 0 && (
-                  <span className="muted" title={t("session.pathTitle")}>
-                    {st.direct ? t("session.direct") : t("session.relayed")}
-                  </span>
-                )}
-                {s.syncActive && s.syncStats.videoDelayMs >= 5 && (
-                  <span className="muted" title={t("session.syncTitle")}>
-                    {t("session.sync", { ms: Math.round(s.syncStats.videoDelayMs) })}
-                  </span>
-                )}
-                {st.width > 0 && (
-                  <span className="muted stat-res">
-                    {st.width}×{st.height}
-                  </span>
-                )}
-              </>
-            ) : (
-              <span className="muted">{sessionStateText(s)}</span>
-            )}
+              <IconChevron size={14} />
+            </button>
+            {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
           </div>
-          {s.encoder && live && (
-            <span className={`tag ${s.encoder.hardware ? "hw" : ""}`} title={s.encoder.name}>
-              <IconCpu size={13} />
-              <span className="tag-text">
-                {CODEC_LABEL[s.encoder.codec]} · {s.encoder.hardware ? t("session.hwEncoding") : t("session.swEncoding")}
-              </span>
-            </span>
-          )}
-        </div>
-
+        )}
+        <DisplayTabBar
+          s={s}
+          title={title}
+          canDrag={api.kind === "desktop"}
+          dockHover={dockHover}
+          onFocus={() => s.focus()}
+          onPopOutFailed={() => setToast(t("session.popOutFailed"))}
+        />
+        <SignalButton s={s} open={menu === "signal"} onToggle={() => toggleMenu("signal")} onClose={closeMenu} />
+        <div className="sb-spacer" />
         <div className="tb-right">
-          {s.displays.length > 1 && (
-            <div className="menu-anchor">
-              <button className="tb-btn" onClick={() => toggleMenu("display")} title={t("session.switchDisplay")}>
-                <IconMonitor size={17} />
-                <span>
-                  {showingAll ? t("session.allDisplays") : t("session.display", { n: s.currentDisplay + 1 })}
-                </span>
-                <IconChevron size={14} />
-              </button>
-              {menu === "display" && (
-                <Dropdown onClose={closeMenu} className="display-menu">
-                  {s.displays.map((d) => {
-                    const popped = s.isPopped(d.index);
-                    const canPop = s.canPopOut(d.index);
-                    return (
-                      <div key={d.index} className="dd-row">
-                        <button
-                          className={`dd-item ${(showingAll ? s.shown.includes(d.index) : d.index === s.currentDisplay) ? "active" : ""}`}
-                          onClick={() => {
-                            // 点一个显示器：只看它；它在单独的窗口里时切到那个窗口
-                            if (popped) {
-                              setMenu(null);
-                              s.focusPopout(d.index);
-                              return;
-                            }
-                            s.selectDisplay(d.index);
-                            closeMenu();
-                          }}
-                        >
-                          <span>
-                            {t("session.display", { n: d.index + 1 })}
-                            {d.primary ? t("session.primary") : ""}
-                            {popped && <span className="muted small block">{t("session.inWindow")}</span>}
-                          </span>
-                          <span className="muted small">
-                            {d.width}×{d.height}
-                          </span>
-                        </button>
-                        {(popped || canPop) && (
-                          // 放到单独的窗口里 / 放回来（要在点击里开窗口：浏览器只在用户操作里让开）
-                          <button
-                            className="dd-icon"
-                            title={popped ? t("session.popIn") : t("session.popOut")}
-                            onClick={() => {
-                              if (popped) {
-                                s.dockDisplay(d.index);
-                                closeMenu();
-                              } else {
-                                setMenu(null);
-                                if (!s.popOut(d.index)) setToast(t("session.popOutFailed"));
-                              }
-                            }}
-                          >
-                            {popped ? <IconPopIn size={16} /> : <IconPopOut size={16} />}
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {s.canShowAll && (
-                    <>
-                      <div className="dd-sep" />
-                      <label className="dd-item toggle">
-                        <span>
-                          {t("session.showAll")}
-                          <span className="muted small block">{t("session.showAllHint")}</span>
-                          {s.displays.length > s.maxStreams && (
-                            <span className="muted small block">{t("session.showAllLimit", { n: s.maxStreams })}</span>
-                          )}
-                        </span>
-                        <input
-                          type="checkbox"
-                          className="switch"
-                          checked={s.allDisplays}
-                          onChange={(e) => {
-                            s.setAllDisplays(e.target.checked);
-                            s.focus();
-                          }}
-                        />
-                      </label>
-                      <div className="dd-foot muted small">{t("session.popOutHint")}</div>
-                    </>
-                  )}
-                </Dropdown>
-              )}
-            </div>
-          )}
-
-          <div className="menu-anchor">
-            <button className={`tb-btn ${menu === "quality" ? "on" : ""}`} onClick={() => toggleMenu("quality")}>
-              <IconSliders size={17} />
-              <span>{t("session.quality")}</span>
-            </button>
-            {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
-          </div>
-
-          <div className="menu-anchor">
-            <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
-              <IconKeyboard size={17} />
-              {api.kind === "desktop" && OS === "win" && captureSystemKeys && <span className="tb-dot" />}
-            </button>
-            {menu === "keys" && (
-              <Dropdown onClose={closeMenu}>
-                {s.hostActions.length > 0
-                  ? // 手机：系统操作（返回、主页……），对方列出了哪些就显示哪些
-                    s.hostActions.map((a) => (
-                      <button
-                        key={a}
-                        className="dd-item"
-                        onClick={() => {
-                          s.sendSystem(a);
-                          closeMenu();
-                          s.focus();
-                        }}
-                      >
-                        {t(`action.${a}` as const)}
-                      </button>
-                    ))
-                  : combosFor(s.hostPlatform, s.hostOs).map((c) => (
-                      <button
-                        key={c.label}
-                        className="dd-item"
-                        onClick={() => {
-                          s.sendCombo(c.keys);
-                          closeMenu();
-                          s.focus();
-                        }}
-                      >
-                        {t(c.label)}
-                      </button>
-                    ))}
-                {s.hostPlatform === "mac" && (
-                  <>
-                    <div className="dd-sep" />
-                    <label className="dd-item toggle">
-                      <span>{t("session.swapCtrlCommand")}</span>
-                      <input
-                        type="checkbox"
-                        className="switch"
-                        checked={s.swapCtrlCommand}
-                        onChange={(e) => {
-                          s.setSwapCtrlCommand(e.target.checked);
-                          closeMenu();
-                          s.focus();
-                        }}
-                      />
-                    </label>
-                  </>
-                )}
-                {api.kind === "desktop" && OS === "win" && (
-                  <>
-                    <div className="dd-sep" />
-                    <label className="dd-item toggle">
-                      <span>
-                        {t("session.captureSystemKeys")}
-                        <span className="muted small block">{t("session.captureSystemKeysHint")}</span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        className="switch"
-                        checked={captureSystemKeys}
-                        onChange={(e) => {
-                          store.setCaptureSystemKeys(e.target.checked);
-                          closeMenu();
-                          s.focus();
-                        }}
-                      />
-                    </label>
-                  </>
-                )}
-              </Dropdown>
-            )}
-          </div>
-
-          <div className="menu-anchor">
-            <button
-              className={`tb-btn icon ${menu === "clipboard" ? "on" : ""}`}
-              title={t("session.clipboard")}
-              onClick={() => toggleMenu("clipboard")}
-            >
-              <IconClipboard size={17} />
-              {s.clipboardSync && <span className="tb-dot" />}
-            </button>
-            {menu === "clipboard" && (
-              <Dropdown onClose={closeMenu}>
-                <label className="dd-item toggle">
-                  <span>
-                    {t("session.clipSync")}
-                    <span className="muted small block">
-                      {t(api.kind === "web" ? "session.clipSyncHintWeb" : "session.clipSyncHint")}
-                    </span>
-                    <span className="muted small block">
-                      {t(api.kind === "web" ? "session.clipFilesHintWeb" : "session.clipFilesHint")}
-                    </span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    className="switch"
-                    checked={s.clipboardSync}
-                    onChange={(e) => s.setClipboardSync(e.target.checked)}
-                  />
-                </label>
-                <button
-                  className="dd-item"
-                  onClick={() => {
-                    closeMenu();
-                    void typeClipboard();
-                  }}
-                >
-                  <span>
-                    {t("session.clipType")}
-                    <span className="muted small block">{t("session.clipTypeHint")}</span>
-                  </span>
-                </button>
-              </Dropdown>
-            )}
-          </div>
-          <div className="menu-anchor">
-            <button
-              className={`tb-btn icon ${menu === "audio" ? "on" : ""}`}
-              title={s.audioEnabled ? t("session.sound") : t("session.soundMuted")}
-              onClick={() => toggleMenu("audio")}
-            >
-              {s.audioEnabled ? <IconVolume size={17} /> : <IconVolumeOff size={17} />}
-              {s.audioEnabled && s.audioError !== null ? (
-                <span className="tb-dot warn" />
-              ) : (
-                s.audioEnabled && s.avSync && <span className="tb-dot" />
-              )}
-            </button>
-            {menu === "audio" && (
-              <Dropdown onClose={closeMenu} className="audio-menu">
-                <label className="dd-item toggle">
-                  <span>
-                    {t("session.playSound")}
-                    <span className="muted small block">{audioHint(s)}</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    className="switch"
-                    checked={s.audioEnabled}
-                    onChange={(e) => s.setAudioEnabled(e.target.checked)}
-                  />
-                </label>
-                <label className={`dd-item toggle ${s.audioEnabled ? "" : "disabled"}`}>
-                  <span>
-                    {t("session.avSync")}
-                    <span className="muted small block">{t("session.avSyncHint")}</span>
-                    <span className="muted small block">{syncHint(s)}</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    className="switch"
-                    checked={s.avSync}
-                    disabled={!s.audioEnabled}
-                    onChange={(e) => s.setAvSync(e.target.checked)}
-                  />
-                </label>
-              </Dropdown>
-            )}
-          </div>
-          {s.micState !== null && s.micState !== "unsupported" && (
-            // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
-            <div className="menu-anchor">
-              <button
-                className={`tb-btn icon ${menu === "mic" ? "on" : ""}`}
-                title={s.micLive ? t("session.micOn") : t("session.mic")}
-                onClick={() => toggleMenu("mic")}
-              >
-                {s.micEnabled ? <IconMic size={17} /> : <IconMicOff size={17} />}
-                {micProblem(s) ? <span className="tb-dot warn" /> : s.micLive && <span className="tb-dot" />}
-              </button>
-              {menu === "mic" && (
-                <Dropdown onClose={closeMenu} className="audio-menu">
-                  <label className="dd-item toggle">
-                    <span>
-                      {t("mic.send")}
-                      <span className="muted small block">{micHint(s)}</span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      className="switch"
-                      checked={s.micEnabled}
-                      onChange={(e) => s.setMicEnabled(e.target.checked)}
-                    />
-                  </label>
-                </Dropdown>
-              )}
-            </div>
-          )}
-          {/* [安全] 菜单：防窥模式 / 隐私屏保 / 被控端静音 / 结束后锁屏。对方不支持防窥时入口照样在（静音、锁屏照样能设） */}
-          <div className="menu-anchor">
-            <button
-              className={`tb-btn icon ${menu === "security" || privacyActive(s) ? "on" : ""}`}
-              title={t("security.tip")}
-              onClick={() => toggleMenu("security")}
-            >
-              {privacyActive(s) ? <IconShield size={17} /> : <IconShieldOff size={17} />}
-              {s.privacyState === "failed" ? (
-                <span className="tb-dot warn" />
-              ) : (
-                (s.privacyState === "on" || s.hostMuted) && <span className="tb-dot" />
-              )}
-            </button>
-            {menu === "security" && (
-              <Dropdown onClose={closeMenu} className="security-menu">
-                <SecurityPanel s={s} />
-              </Dropdown>
-            )}
-          </div>          {s.gamepadState !== null && pads.length > 0 && (
-            // 手柄：对方说了它能不能接、这里也接着手柄（浏览器在手柄上按过键之后才说）时才显示
-            <div className="menu-anchor">
-              <button
-                className={`tb-btn icon ${menu === "gamepad" ? "on" : ""}`}
-                title={s.gamepadSendable ? t("session.gamepadOn") : t("session.gamepad")}
-                onClick={() => toggleMenu("gamepad")}
-              >
-                <IconController size={17} />
-                {s.gamepadEnabled && s.gamepadState !== "ready" ? (
-                  <span className="tb-dot warn" />
-                ) : (
-                  s.gamepadSendable && <span className="tb-dot" />
-                )}
-              </button>
-              {menu === "gamepad" && (
-                <Dropdown onClose={closeMenu} className="audio-menu">
-                  <label className="dd-item toggle">
-                    <span>
-                      {t("gamepad.send")}
-                      <span className="muted small block">
-                        {gamepadHint(s.gamepadState, s.hostPlatform, s.gamepadDetail)}
-                      </span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      className="switch"
-                      checked={s.gamepadEnabled}
-                      onChange={(e) => s.setGamepadEnabled(e.target.checked)}
-                    />
-                  </label>
-                  <div className="dd-sep" />
-                  <div className="dd-foot muted small">{t("gamepad.pads")}</div>
-                  {pads.map((p) => (
-                    <div key={p.pad} className="dd-foot small">
-                      {t("gamepad.pad", { n: p.pad + 1, name: p.name })}
-                      {!p.rumble && <span className="muted"> {t("gamepad.noRumble")}</span>}
-                    </div>
-                  ))}
-                  <div className="dd-sep" />
-                  <div className="dd-foot muted small">{t("gamepad.note")}</div>
-                </Dropdown>
-              )}
-            </div>
-          )}
-          {s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
-            // 鼠标：自动 / 桌面 / 游戏（见 input.ts），还有画面里有光标时显不显示本机光标。手机是点触屏的，没有这些
-            <div className="menu-anchor">
-              <button
-                className={`tb-btn icon ${menu === "mouse" || s.mouseMode === "game" ? "on" : ""}`}
-                title={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })}
-                onClick={() => toggleMenu("mouse")}
-              >
-                <MouseIcon size={17} />
-              </button>
-              {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
-            </div>
-          )}
-          <div className="menu-anchor">
-            <button
-              className={`tb-btn icon ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`}
-              title={t("scale.title")}
-              onClick={() => toggleMenu("scale")}
-            >
-              <IconFit size={17} />
-            </button>
-            {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
-          </div>
+          <StatusBadges
+            s={s}
+            onOpen={(sub) => {
+              setSub(sub);
+              setMenu("control");
+            }}
+          />
           <button
             className={`tb-btn icon ${immersive ? "on" : ""}`}
             title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
+            onMouseDown={keepFocus}
             onClick={fullscreen}
           >
             {immersive ? <IconShrink size={17} /> : <IconExpand size={17} />}
           </button>
-          <span className="tb-sep" />
-          <button className="tb-btn icon danger" title={t("session.disconnect")} onClick={() => closeTab(s.id)}>
-            <IconPower size={17} />
-          </button>
+          <ControlCenter
+            s={s}
+            open={menu === "control"}
+            sub={sub}
+            onSub={setSub}
+            onToggle={() => {
+              if (menu !== "control") setSub(null);
+              toggleMenu("control");
+            }}
+            onClose={closeMenu}
+            onToast={setToast}
+            onFullscreen={fullscreen}
+            immersive={immersive}
+          />
         </div>
       </header>
 
@@ -869,161 +416,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
   );
 }
 
-/** 鼠标菜单：三种模式（点了马上生效，游戏模式马上锁定指针），画面里有光标时显不显示本机光标，怎么放开鼠标 */
-function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
-  const localCursor = useStore((st) => st.localCursor);
-  const game = s.mouseMode === "game";
-  return (
-    <Dropdown onClose={onClose} className="mouse-menu">
-      <div className="dd-title pop-title">{t("mouse.title")}</div>
-      {MOUSE_MODES.map((m) => {
-        const Icon = MOUSE_ICONS[m];
-        return (
-          <button
-            key={m}
-            className={`dd-item mode ${s.mouseMode === m ? "active" : ""}`}
-            onClick={() => {
-              // 在点击里换：游戏模式要马上锁定指针，浏览器只在用户操作里让锁定
-              s.setMouseMode(m);
-              onClose();
-            }}
-          >
-            <Icon size={18} />
-            <span>
-              {t(`mouse.${m}`)}
-              <span className="muted small block">{t(`mouse.${m}.hint`)}</span>
-            </span>
-          </button>
-        );
-      })}
-      <div className="dd-sep" />
-      <label className={`dd-item toggle ${game ? "disabled" : ""}`}>
-        <span>
-          {t("mouse.localCursor")}
-          <span className="muted small block">{t(game ? "mouse.localCursor.game" : "mouse.localCursor.hint")}</span>
-        </span>
-        <input
-          type="checkbox"
-          className="switch"
-          checked={localCursor}
-          disabled={game}
-          onChange={(e) => store.setLocalCursor(e.target.checked)}
-        />
-      </label>
-      <div className="dd-sep" />
-      <div className="dd-foot muted small">{t("mouse.footer")}</div>
-    </Dropdown>
-  );
-}
-
-/** 显示方式：适应窗口 / 原始大小 / 本地放大，以及原始大小时的滚屏方式（见 scroll-style.ts） */
-function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
-  const scrollStyle = useStore((st) => st.scrollStyle);
-  // 放大时只用滚动条（自动滚动、边缘滚动只用在 1:1）：滚屏方式先不能选，原因写在 title 里
-  const zoomed = s.scaleMode === "native" && s.zoom !== 1;
-  return (
-    <Dropdown onClose={onClose} className="scale-menu">
-      {SCALE_MODES.map((m) => (
-        <button
-          key={m}
-          className={`dd-item ${s.scaleMode === m && (m === "fit" || s.zoom === 1) ? "active" : ""}`}
-          aria-pressed={s.scaleMode === m && (m === "fit" || s.zoom === 1)}
-          onClick={() => {
-            s.setScaleMode(m);
-            onClose();
-          }}
-        >
-          {t(`scale.${m}`)}
-        </button>
-      ))}
-      <div className="dd-sep" />
-      {ZOOM_LEVELS.map((zoom) => (
-        <button
-          key={zoom}
-          className={`dd-item ${s.scaleMode === "native" && s.zoom === zoom ? "active" : ""}`}
-          aria-pressed={s.scaleMode === "native" && s.zoom === zoom}
-          onClick={() => {
-            s.setScaleMode("native", zoom);
-            onClose();
-          }}
-        >
-          {t("scale.zoomPercent", { percent: zoom * 100 })}
-        </button>
-      ))}
-      <div className="dd-sep" />
-      <div className="dd-title pop-title">{t("scale.scrollStyle")}</div>
-      {SCROLL_STYLES.map((m) => (
-        <button
-          key={m}
-          className={`dd-item ${scrollStyle === m ? "active" : ""}`}
-          disabled={zoomed}
-          title={zoomed ? t("scale.zoomScrollbar") : undefined}
-          onClick={() => {
-            store.setScrollStyle(m);
-            onClose();
-          }}
-        >
-          {t(`scroll.${m}`)}
-        </button>
-      ))}
-    </Dropdown>
-  );
-}
-
-function audioHint(s: RemoteSession): string {
-  if (!s.audioEnabled) return t("audio.muted");
-  if (s.audioError !== null) return t("notice.audioFailed", { detail: s.audioError });
-  const st = s.audio.stats;
-  return st ? t("audio.jitter", { ms: Math.round(st.targetMs) }) : t("audio.remote");
-}
-
-/** 麦克风打开了、但声音没发过去（本机采集不了，或者对方现在接不了） */
-function micProblem(s: RemoteSession): boolean {
-  return s.micError !== null || (s.micEnabled && s.micState !== "ready");
-}
-
-function micHint(s: RemoteSession): string {
-  if (s.micError !== null) return t(`mic.local.${s.micError}` as const);
-  const device = "Airhand Microphone";
-  switch (s.micState) {
-    case "noDriver":
-      return t("mic.noDriver");
-    case "preparing":
-      return t("mic.preparing");
-    // 旧版本的 Windows 被控端（用 Steam Streaming Microphone）才会说的
-    case "noDevice":
-      return t("mic.noDevice");
-    case "steamMissing":
-      return t("mic.steamMissing");
-    case "setupFailed":
-      return t("mic.setupFailed", { detail: s.micDetail ?? "—" });
-    case "busy":
-      return t("mic.busy");
-    case "failed":
-      return t("mic.failed", { device, detail: s.micDetail ?? "—" });
-    default: {
-      const hint = t(s.micLive ? "mic.live" : "mic.ready", { device });
-      return s.hostPlatform === "mac" ? `${hint} ${t("mic.macPermission")}` : hint;
-    }
-  }
-}
-
-/** 防窥模式开着或者正在打开 */
-function privacyActive(s: RemoteSession): boolean {
-  return s.privacyState === "on" || s.privacyState === "starting";
-}
-
-
-function syncHint(s: RemoteSession): string {
-  if (!s.audioEnabled) return t("sync.needSound");
-  const { skewMs, videoDelayMs, extraMs } = s.syncStats;
-  if (skewMs === null) return t("sync.waiting");
-  const skew = Math.round(skewMs);
-  if (!s.avSync) return skew >= 0 ? t("sync.audioLate", { ms: skew }) : t("sync.videoLate", { ms: -skew });
-  const before = skew >= 0 ? t("sync.wasAudioLate", { ms: skew }) : t("sync.wasVideoLate", { ms: -skew });
-  if (extraMs > 0) return t("sync.audioDelayed", { ms: Math.round(extraMs), before });
-  return t("sync.videoDelayed", { ms: Math.round(videoDelayMs), before });
-}
 
 /** 全屏时切换到其它连接（标签栏藏起来了），仍然保持全屏 */
 function SessionSwitcher({ current, onClose }: { current: RemoteSession; onClose: () => void }) {
@@ -1056,13 +448,5 @@ function SwitcherItem({ s, active, onPick }: { s: Session; active: boolean; onPi
       </span>
       <span className="muted small">{s.state === "live" ? fmtCode(s.code) : sessionStateText(s)}</span>
     </button>
-  );
-}
-
-function Dropdown({ children, onClose, className = "" }: { children: ReactNode; onClose: () => void; className?: string }) {
-  return (
-    <Popover className={`dropdown ${className}`} onClose={onClose}>
-      {children}
-    </Popover>
   );
 }

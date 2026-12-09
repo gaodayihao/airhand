@@ -437,6 +437,7 @@ mod tests {
             actions: vec![SystemAction::Back, SystemAction::VolumeDown],
             shown: vec![0],
             streams: 1,
+            capture_method: None,
         })));
         let mut r = &wire[..];
         let b: HostMsg = next(&mut r);

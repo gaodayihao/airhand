@@ -893,6 +893,64 @@ fn popout_close(app: AppHandle, label: String) -> Result<(), Problem> {
     }
 }
 
+/// 最小化弹出窗口
+#[tauri::command]
+fn popout_minimize(app: AppHandle, label: String) -> Result<(), Problem> {
+    match popout::window(&app, &label) {
+        Some(w) => w.minimize().map_err(Problem::failed),
+        None => Ok(()),
+    }
+}
+
+/// 最大化 / 还原弹出窗口
+#[tauri::command]
+fn popout_toggle_maximize(app: AppHandle, label: String) -> Result<(), Problem> {
+    if let Some(w) = popout::window(&app, &label) {
+        if w.is_maximized().map_err(Problem::failed)? {
+            w.unmaximize().map_err(Problem::failed)?;
+        } else {
+            w.maximize().map_err(Problem::failed)?;
+        }
+    }
+    Ok(())
+}
+
+/// 弹出窗口是不是最大化了
+#[tauri::command]
+fn popout_is_maximized(app: AppHandle, label: String) -> Result<bool, Problem> {
+    match popout::window(&app, &label) {
+        Some(w) => w.is_maximized().map_err(Problem::failed),
+        None => Ok(false),
+    }
+}
+
+/// 弹出窗口是不是最小化了
+#[tauri::command]
+fn popout_is_minimized(app: AppHandle, label: String) -> Result<bool, Problem> {
+    match popout::window(&app, &label) {
+        Some(w) => w.is_minimized().map_err(Problem::failed),
+        None => Ok(false),
+    }
+}
+
+/// 开始拖动弹出窗口（并盯着鼠标是否进入主窗口第二行）
+#[tauri::command]
+fn popout_start_dragging(app: AppHandle, label: String) -> Result<(), Problem> {
+    popout::start_dragging(&app, &label).map_err(Problem::failed)
+}
+
+/// 主窗口上报第二行 Tab 栏的矩形（CSS 像素，相对主窗口客户区）
+#[tauri::command]
+fn popout_set_dock_hotzone(rect: Option<popout::DockRect>) {
+    popout::set_dock_hotzone(rect);
+}
+
+/// 结束弹出窗口拖动：如果仍在热区里返回 true，同时撤下悬停高亮
+#[tauri::command]
+fn popout_finish_drag(app: AppHandle, label: String) -> bool {
+    popout::finish_drag(&app, &label)
+}
+
 /// 跨窗口物理鼠标定位（主窗 + Popout 混合 DPI 拖动切换目标画面，见 [`popout::locate_global_pointer`]）
 #[tauri::command]
 fn locate_global_pointer(
@@ -1078,6 +1136,13 @@ pub fn run() {
             popout_fullscreen,
             popout_focus,
             popout_close,
+            popout_minimize,
+            popout_toggle_maximize,
+            popout_is_maximized,
+            popout_is_minimized,
+            popout_start_dragging,
+            popout_set_dock_hotzone,
+            popout_finish_drag,
             locate_global_pointer,
             set_keyboard_hook_enabled,
             set_remote_canvas_focus,

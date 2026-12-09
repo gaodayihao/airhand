@@ -52,6 +52,8 @@ export interface DisplayInfo {
   width: number;
   height: number;
   primary: boolean;
+  /** 显示器友好型号（如 "DELL E1914H"），旧版被控端或取不到时没有 */
+  label?: string;
 }
 
 /**
@@ -478,6 +480,8 @@ export type SessionEvent =
       touch: boolean;
       /** 支持的系统操作 */
       actions: SystemAction[];
+      /** 被控端的屏幕采集方式（"DXGI"、"ScreenCaptureKit"、"X11"），旧版被控端没有 */
+      captureMethod?: string;
     }
   | { type: "displays"; displays: DisplayInfo[]; current: number; shown: number[] }
   | {
@@ -614,6 +618,14 @@ export type Command =
   /** 锁屏一键登录：向被控端发送密码并注入 */
   | { cmd: "unlock"; sid: number; password: string };
 
+/** 主窗口第二行 Tab 栏热区矩形（CSS 像素，相对主窗口客户区） */
+export interface DockRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 /** 桌面版的弹出窗口（Tauri 窗口，按 label 找到它，见 src-tauri/src/popout.rs） */
 export interface PopoutFrames {
   setFullscreen(label: string, on: boolean): Promise<void>;
@@ -621,6 +633,16 @@ export interface PopoutFrames {
   /** 把窗口拿到前面（最小化了的先还原） */
   focus(label: string): Promise<void>;
   close(label: string): Promise<void>;
+  minimize(label: string): Promise<void>;
+  toggleMaximize(label: string): Promise<void>;
+  isMaximized(label: string): Promise<boolean>;
+  isMinimized(label: string): Promise<boolean>;
+  startDragging(label: string): Promise<void>;
+  setDockHotzone(rect: DockRect | null): Promise<void>;
+  finishDrag(label: string): Promise<boolean>;
+  onMinimized(cb: (ev: { label: string; minimized: boolean }) => void): () => void;
+  onDockHover(cb: (ev: { active: boolean; label: string }) => void): () => void;
+  onDockDrop(cb: (ev: { label: string }) => void): () => void;
 }
 
 /** 窗口内某个远程画布的 CSS 矩形（相对该窗口客户端区域左上角） */

@@ -79,6 +79,10 @@ export interface Stats {
   width: number;
   height: number;
   decodeMs: number;
+  /** 往返时延前后两次的差（平滑过），没量过两次时为 null */
+  jitterMs: number | null;
+  /** 最近收到的画面里受丢包影响的百分比 */
+  stallPct: number;
   /** 画面是从直连来的（不经过服务器） */
   direct: boolean;
 }
@@ -134,6 +138,10 @@ export class RemoteSession implements GamepadTarget {
   hostName = "";
   hostOs = "";
   hostVersion = "";
+  /** 被控端的屏幕采集方式（旧版被控端不说） */
+  captureMethod: string | null = null;
+  /** 这次连接进入 live 的时刻（毫秒时间戳），没连上时为 null */
+  connectedAt: number | null = null;
   displays: DisplayInfo[] = [];
   /** 第 0 路画面是哪个显示器 */
   currentDisplay = 0;
@@ -149,7 +157,7 @@ export class RemoteSession implements GamepadTarget {
   /** 对方支持的系统操作（手机的返回、主页……）；电脑为空 */
   hostActions: SystemAction[] = [];
   encoder: EncoderState | null = null;
-  stats: Stats = { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: false };
+  stats: Stats = { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, jitterMs: null, stallPct: 0, direct: false };
   /** 画面上方的提示（显示时才变成文字，见 messages.ts） */
   notice: SessionNotice | null = null;
   /** 关掉过的建议（对方 Mac 走 Wi-Fi、对方电脑被标记成 Windows To Go）：这个标签页里不再提示（重连之后对方会再说一遍） */
@@ -713,6 +721,8 @@ export class RemoteSession implements GamepadTarget {
     switch (ev.type) {
       case "hello":
         this.state = "live";
+        this.connectedAt = Date.now();
+        this.captureMethod = ev.captureMethod ?? null;
         this.hostName = ev.hostname;
         this.hostOs = ev.os;
         this.hostPlatform = ev.platform;
@@ -748,6 +758,8 @@ export class RemoteSession implements GamepadTarget {
           width: ev.width,
           height: ev.height,
           decodeMs: this.decodeMs,
+          jitterMs: ev.jitterMs,
+          stallPct: ev.stallPct,
           direct: ev.direct,
         };
         this.syncStats = this.videoSync;
@@ -1349,21 +1361,30 @@ export class RemoteSession implements GamepadTarget {
   }
 
   /**
-   * 想看的显示器（第 i 项是第 i 路）：只看一个时是选的那个，再加上弹出去的；都看时它在第 0 路（切换时这一路不用重建），
-   * 接着是别的。对方的路数不够时先保证选的那个和弹出去的
+   * 想看的显示器（第 i 项是第 i 路）：只看一个时是选的那个，再加上未最小化的弹出窗口；都看时它在第 0 路
+   * （切换时这一路不用重建），接着是别的。对方的路数不够时先保证选的那个和未最小化的弹出窗口
    */
   private wanted(): number[] {
     const n = this.displays.length;
     if (!n) return [];
     let first = this.displays.findIndex((d) => d.name === this.wantName);
     if (first < 0) first = this.currentDisplay < n ? this.currentDisplay : 0;
+    if (this.popouts.has(this.displays[first].name)) {
+      const docked = this.displays.findIndex((d) => !this.popouts.has(d.name));
+      if (docked >= 0) first = docked;
+    }
     const limit = Math.min(this.maxStreams, MAX_STREAMS);
     if (limit < 2) return [first];
-    const popped = (i: number) => this.popouts.has(this.displays[i].name);
-    const rest = this.displays.map((_, i) => i).filter((i) => i !== first && (this.allDisplays || popped(i)));
+    const activePopped = (i: number) => {
+      const d = this.popouts.get(this.displays[i].name);
+      return !!d && !d.popout.minimized;
+    };
+    const rest = this.displays
+      .map((_, i) => i)
+      .filter((i) => i !== first && (this.popouts.has(this.displays[i].name) ? activePopped(i) : this.allDisplays));
     const order = [first, ...rest];
     if (order.length <= limit) return order;
-    const keep = new Set(order.filter((i) => i === first || popped(i)).slice(0, limit));
+    const keep = new Set(order.filter((i) => i === first || activePopped(i)).slice(0, limit));
     for (const i of order) if (keep.size < limit) keep.add(i);
     return order.filter((i) => keep.has(i));
   }
@@ -1646,8 +1667,13 @@ export class RemoteSession implements GamepadTarget {
     this.updateSettings({ ...this.settings, codec: bestCodec(decoders, this.hostCodecs) });
   }
 
+  private get hasVisiblePopout(): boolean {
+    for (const d of this.popouts.values()) if (!d.popout.minimized) return true;
+    return false;
+  }
+
   /**
-   * 实际发给被控端的画质：不可见时降帧率（有弹出窗口时不算不可见：那里还看着）。分辨率不超过画面的显示区域另外按每一路说（view 命令，见 updateView），
+   * 实际发给被控端的画质：不可见时降帧率（有未最小化的弹出窗口时不算不可见：那里还看着）。分辨率不超过画面的显示区域另外按每一路说（view 命令，见 updateView），
    * 对方和这里的短边上限取较严的
    */
   private effectiveSettings(): QualitySettings {
@@ -1656,7 +1682,7 @@ export class RemoteSession implements GamepadTarget {
     // 不算画质：保存的画质里就算带着也不用
     delete s.drawCursor;
     if (this.input.mode === "game") s.drawCursor = true;
-    if (!this.visible && !this.popouts.size) s.fps = Math.min(s.fps, BACKGROUND_FPS);
+    if (!this.visible && !this.hasVisiblePopout) s.fps = Math.min(s.fps, BACKGROUND_FPS);
     return s;
   }
 
@@ -1710,13 +1736,14 @@ export class RemoteSession implements GamepadTarget {
   }
 
   /**
-   * 能把第 index 个显示器放到单独的窗口里：连着、对方能同时发好几路画面；正在看着的（同时看所有的显示器时）
-   * 放出去之后主窗口里还要留下至少一个，没在看的要对方还能多发一路
+   * 能把第 index 个显示器放到单独的窗口里：连着、对方能同时发好几路画面、主窗口里至少还会留下一个显示器，
+   * 且总路数不超过对方和本端的上限
    */
   canPopOut(index: number): boolean {
     if (!this.displays[index] || this.state !== "live" || this.maxStreams < 2 || this.isPopped(index)) return false;
+    if (this.displays.filter((_, i) => !this.isPopped(i)).length <= 1) return false;
     const want = this.wanted();
-    if (want.includes(index)) return want.filter((i) => !this.isPopped(i)).length > 1;
+    if (this.allDisplays && want.includes(index)) return true;
     const pending = [...this.opening.keys()].filter((name) => !want.some((i) => this.displays[i].name === name));
     return want.length + pending.length < Math.min(this.maxStreams, MAX_STREAMS);
   }
@@ -1725,10 +1752,10 @@ export class RemoteSession implements GamepadTarget {
    * 把第 index 个显示器放到单独的窗口里（要在点击里调用：浏览器只在用户操作里让开新窗口）。
    * 窗口准备好了才把画面换过去；打不开（例如浏览器拦住了）时返回 false
    */
-  popOut(index: number): boolean {
+  popOut(index: number, anchor?: { screenX: number; screenY: number }): boolean {
     if (!this.canPopOut(index)) return false;
     const name = this.displays[index].name;
-    const popout = Popout.open(this.hostName || this.code);
+    const popout = Popout.open(this.hostName || this.code, anchor);
     if (!popout) return false;
     this.opening.set(name, popout);
     popout.onClosed = () => {
@@ -1756,6 +1783,11 @@ export class RemoteSession implements GamepadTarget {
     input.setRemoteCursorHidden(!this.cursorVisible);
     const d: Detached = { name, popout, input };
     this.popouts.set(name, d);
+    // 拖出了主窗口当前正在看的显示器：主窗口自动切到另一块未弹出的显示器
+    if (name === this.wantName) {
+      const next = this.displays.find((x) => !this.isPopped(x.index) && x.name !== name);
+      if (next) this.wantName = next.name;
+    }
     // 用户关掉了窗口：放回主窗口
     popout.onClosed = () => {
       if (this.popouts.get(name) !== d) return;
@@ -1764,6 +1796,7 @@ export class RemoteSession implements GamepadTarget {
     };
     popout.onResize = () => this.layout();
     popout.onChange = () => this.emit();
+    popout.onVisibilityChange = () => this.onPopoutVisibilityChanged(popout);
     // 主窗口里按着的键、鼠标键先放开
     this.releaseAll();
     this.popoutsChanged();
@@ -1785,6 +1818,16 @@ export class RemoteSession implements GamepadTarget {
     if (this.interactive && this.state === "live" && !this.disposed) {
       this.reportCanvasFocus("main", true);
     }
+  }
+
+  /** 弹出窗口最小化 / 还原：最小化立刻从 view 移出停流，还原立刻重新请求画面与关键帧 */
+  private onPopoutVisibilityChanged(popout: Popout) {
+    this.placeCanvases(this.wanted());
+    this.layout();
+    this.updateView(true);
+    if (!this.visible) this.pushSettings();
+    if (!popout.minimized) this.view.requestKeyframe();
+    this.emit();
   }
 
   /** 弹出 / 放回了显示器：重新摆好画面，马上告诉对方看哪几个、每一路要多大 */

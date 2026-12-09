@@ -371,7 +371,68 @@ fn is_primary(desc: &DXGI_OUTPUT_DESC) -> bool {
     r.left == 0 && r.top == 0
 }
 
+/// GDI 设备名（`DISPLAY1`）→ 显示器友好型号（EDID 里的 "DELL E1914H"）。任何一步失败都返回空表（型号只用于展示）
+fn friendly_names() -> std::collections::HashMap<String, String> {
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+        DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+        DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+        QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    };
+    fn text(w: &[u16]) -> String {
+        let end = w.iter().position(|&c| c == 0).unwrap_or(w.len());
+        String::from_utf16_lossy(&w[..end]).trim().to_string()
+    }
+    let mut map = std::collections::HashMap::new();
+    unsafe {
+        let (mut np, mut nm) = (0u32, 0u32);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).0 != 0 {
+            return map;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        if QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut np,
+            paths.as_mut_ptr(),
+            &mut nm,
+            modes.as_mut_ptr(),
+            None,
+        )
+        .0 != 0
+        {
+            return map;
+        }
+        for p in paths.iter().take(np as usize) {
+            let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            src.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            src.header.size = std::mem::size_of_val(&src) as u32;
+            src.header.adapterId = p.sourceInfo.adapterId;
+            src.header.id = p.sourceInfo.id;
+            if DisplayConfigGetDeviceInfo(&mut src.header) != 0 {
+                continue;
+            }
+            let mut tgt = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+            tgt.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            tgt.header.size = std::mem::size_of_val(&tgt) as u32;
+            tgt.header.adapterId = p.targetInfo.adapterId;
+            tgt.header.id = p.targetInfo.id;
+            if DisplayConfigGetDeviceInfo(&mut tgt.header) != 0 {
+                continue;
+            }
+            let gdi = text(&src.viewGdiDeviceName);
+            let gdi = gdi.trim_start_matches(r"\\.\").to_string();
+            let friendly = text(&tgt.monitorFriendlyDeviceName);
+            if !gdi.is_empty() && !friendly.is_empty() {
+                map.insert(gdi, friendly);
+            }
+        }
+    }
+    map
+}
+
 pub fn displays() -> Result<Vec<DisplayInfo>> {
+    let labels = friendly_names();
     Ok(outputs()?
         .iter()
         .enumerate()
@@ -382,6 +443,7 @@ pub fn displays() -> Result<Vec<DisplayInfo>> {
                 .trim_end_matches('\0')
                 .trim_start_matches(r"\\.\")
                 .to_string();
+            let label = labels.get(&name).cloned();
             DisplayInfo {
                 index: i as u8,
                 name,
@@ -390,6 +452,7 @@ pub fn displays() -> Result<Vec<DisplayInfo>> {
                 width: (r.right - r.left) as u32,
                 height: (r.bottom - r.top) as u32,
                 primary: is_primary(&o.desc),
+                label,
             }
         })
         .collect())

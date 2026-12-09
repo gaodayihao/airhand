@@ -334,3 +334,24 @@ export const IconWinRestore = () =>
     </>,
   );
 export const IconWinClose = () => win(<path d="M.5.5l9 9M9.5.5l-9 9" />);
+
+/** 信号强度（4 格，`level` 0~4 格亮，其余变淡）；颜色随 currentColor */
+export const IconSignal = ({ level = 4, ...p }: P & { level?: number }) =>
+  base(
+    p,
+    <>
+      {[0, 1, 2, 3].map((i) => (
+        <path key={i} d={`M${5 + i * 4.6} 19v${-3 - i * 3.2}`} strokeWidth={2.6} opacity={i < level ? 1 : 0.25} />
+      ))}
+    </>,
+  );
+/** 控制中心（滑杆） */
+export const IconControl = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />
+      <circle cx="15" cy="7" r="2" />
+      <circle cx="9" cy="17" r="2" />
+    </>,
+  );

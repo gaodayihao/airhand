@@ -172,6 +172,7 @@ fn fallback_display() -> DisplayInfo {
         width: 1,
         height: 1,
         primary: true,
+        label: None,
     }
 }
 
@@ -731,6 +732,16 @@ impl Platform for Desktop {
             shown: view.iter().map(|v| v.display).collect(),
             // 每个显示器一路：采集、编码各是各的（硬件编码器同时开不了那么多时自己退回软件编码）
             streams: MAX_STREAMS,
+            capture_method: Some(
+                if cfg!(windows) {
+                    "DXGI"
+                } else if cfg!(target_os = "macos") {
+                    "ScreenCaptureKit"
+                } else {
+                    "X11"
+                }
+                .into(),
+            ),
         }))?;
         if self.displays.is_empty() {
             self.out.send(&notice(Notice::NoDisplays))?;
@@ -1107,6 +1118,7 @@ mod tests {
             width: w,
             height: h,
             primary: index == 0,
+            label: None,
         }
     }
 

@@ -665,6 +665,9 @@ pub struct HostHello {
     /// 只能看一个
     #[cbor(n(10), default)]
     pub streams: u8,
+    /// 屏幕采集方式（例如 "DXGI"、"ScreenCaptureKit"、"X11"），仅用于信息展示；旧版被控端为 None
+    #[cbor(n(11), default)]
+    pub capture_method: Option<String>,
 }
 
 impl HostHello {
@@ -761,6 +764,10 @@ pub struct DisplayInfo {
     pub height: u32,
     #[n(6)]
     pub primary: bool,
+    /// 显示器友好型号（例如 "DELL E1914H"），取不到或旧版被控端为 None
+    #[cbor(n(7), default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 open_enum! {
@@ -1556,6 +1563,7 @@ mod tests {
             actions: vec![SystemAction::Unknown(40), SystemAction::Home],
             shown: vec![0],
             streams: 9,
+            capture_method: None,
         };
         let back: HostHello = minicbor::decode(&minicbor::to_vec(&hello).unwrap()).unwrap();
         assert_eq!(back.codecs, hello.codecs);
@@ -1567,6 +1575,27 @@ mod tests {
         assert_eq!(back.max_streams(), crate::MAX_STREAMS);
         let one = HostHello { streams: 0, ..back };
         assert_eq!(one.max_streams(), 1);
+        assert_eq!(one.capture_method, None);
+
+        // 新字段往返；旧版（没有这些字段）解出来是 None
+        let d = DisplayInfo {
+            index: 0,
+            name: "DISPLAY1".into(),
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+            primary: true,
+            label: Some("DELL E1914H".into()),
+        };
+        let back: DisplayInfo = minicbor::decode(&minicbor::to_vec(&d).unwrap()).unwrap();
+        assert_eq!(back, d);
+        let h = HostHello {
+            capture_method: Some("DXGI".into()),
+            ..one
+        };
+        let back: HostHello = minicbor::decode(&minicbor::to_vec(&h).unwrap()).unwrap();
+        assert_eq!(back.capture_method.as_deref(), Some("DXGI"));
 
         // 多屏：第 0 路的字段不写（和只有一路时的字节一样），别的路写上
         let ack = |stream| ControllerDatagram::Ack {

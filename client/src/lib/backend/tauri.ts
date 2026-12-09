@@ -8,6 +8,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   Backend,
+  DockRect,
   GlobalPointerResult,
   HostState,
   KeyboardHook,
@@ -57,6 +58,16 @@ const popoutFrames: PopoutFrames = {
   isFullscreen: (label) => invoke<boolean>("popout_fullscreen", { label }),
   focus: (label) => invoke<void>("popout_focus", { label }),
   close: (label) => invoke<void>("popout_close", { label }),
+  minimize: (label) => invoke<void>("popout_minimize", { label }),
+  toggleMaximize: (label) => invoke<void>("popout_toggle_maximize", { label }),
+  isMaximized: (label) => invoke<boolean>("popout_is_maximized", { label }),
+  isMinimized: (label) => invoke<boolean>("popout_is_minimized", { label }),
+  startDragging: (label) => invoke<void>("popout_start_dragging", { label }),
+  setDockHotzone: (rect: DockRect | null) => invoke<void>("popout_set_dock_hotzone", { rect }),
+  finishDrag: (label) => invoke<boolean>("popout_finish_drag", { label }),
+  onMinimized: (cb) => unlistenLater(listen<{ label: string; minimized: boolean }>("popout-minimized", (e) => cb(e.payload))),
+  onDockHover: (cb) => unlistenLater(listen<{ active: boolean; label: string }>("popout-dock-hover", (e) => cb(e.payload))),
+  onDockDrop: (cb) => unlistenLater(listen<{ label: string }>("popout-dock-drop", (e) => cb(e.payload))),
 };
 
 /** 自动更新（见 src-tauri/src/update/）：状态由 Rust 维护，托盘菜单里的操作也会发 update-changed */

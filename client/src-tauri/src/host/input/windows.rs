@@ -562,6 +562,7 @@ mod tests {
             width: 1001,
             height: 501,
             primary: false,
+            label: None,
         }
     }
 

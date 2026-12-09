@@ -26,11 +26,18 @@ function fakeCanvas() {
 }
 
 /** 假的弹出窗口（见 popout.ts）：显示区域固定，关掉时和真的一样调用 onClosed */
-function fakePopout(w: number, h: number) {
+function fakePopout(w: number, h: number, label = "popout-test") {
   const p: any = {
+    label,
     screen: { style: {}, addEventListener() {}, focus() {}, getBoundingClientRect: () => ({ left: 0, top: 0 }) },
-    viewport: { w, h }, dpr: 1, closed: false, onClosed: null, onResize: null, onChange: null,
+    viewport: { w, h }, dpr: 1, closed: false, minimized: false,
+    onClosed: null, onResize: null, onChange: null, onVisibilityChange: null,
     focus() {},
+    setMinimized(v: boolean) {
+      if (p.minimized === v) return;
+      p.minimized = v;
+      p.onVisibilityChange?.();
+    },
     close() {
       if (p.closed) return;
       p.closed = true;
@@ -106,7 +113,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     canvases: [fakeCanvas()], canvasHome: [null], screen: { style: {}, getBoundingClientRect: () => ({ left: 0, top: 0 }) },
     newCanvas(home: any) { const c: any = fakeCanvas(); c.home = home; return c; },
     popouts: new Map(), opening: new Map(), cursorCss: new WeakMap(),
-    view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {} }, frames: [{ w: 16, h: 9 }],
+    view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {}, requestKeyframe() { calls.push(["keyframe"]); } }, frames: [{ w: 16, h: 9 }],
     input: { reset() {} },
     cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
     onlineAt: -1, attemptAt: 0, retries: 0, dismissedTips: new Set(),
@@ -241,8 +248,8 @@ test("弹出窗口：一个显示器放到单独的窗口里，主窗口拼剩�
   s.state = "live";
   const views = () => h.calls.filter((c) => c[0] === "view").map((c) => c[2]);
 
-  // 只看 A 的时候：A 是主窗口里仅有的一个，不能弹出去；B 可以（多要一路）
-  assert.equal(s.canPopOut(0), false);
+  // 主窗口里还有两块未弹出的屏：无论哪块都可以拖出（拖出当前激活的 A 会把主窗口自动切到 B）
+  assert.equal(s.canPopOut(0), true);
   assert.equal(s.canPopOut(1), true);
   // 同时看两个：哪个都能弹出去，但主窗口里要留一个
   s.setAllDisplays(true);
@@ -953,4 +960,99 @@ test("跨窗口拖动定位：多屏且存在 Popout 时命中目标流，单屏
   // 没有 locateGlobalPointer 时走拓扑溢出兜底：从主窗右边缘往右拖 50px (nx=1.5) 落到屏 1 中央
   const fallbackRes = await s.locateCrossWindow("main", 150, 50, 0);
   assert.deepEqual(fallbackRes, { stream: 1, x: 0.5, y: 0.5 });
+});
+
+function multiDisplayPopoutHarness() {
+  const h = sessionHarness();
+  const s = h.session;
+  const displays = [
+    { index: 0, name: "A", x: 0, y: 0, width: 1920, height: 1080, primary: true, label: "DELL A" },
+    { index: 1, name: "B", x: 1920, y: 0, width: 1920, height: 1080, primary: false, label: "LG B" },
+  ];
+  Object.assign(s, {
+    sid: 7, scaleMode: "fit", interactive: true, viewport: { w: 1920, h: 1080 },
+    settings: { fps: 60, bitrateKbps: 8000, maxShort: 1080, adaptive: true, codec: "h264" },
+    emit() {},
+    hostEl: { getBoundingClientRect: () => ({ width: 1920, height: 1080 }) },
+    input: { mode: "auto", releaseAll() {}, reset() {}, setRemoteCursorHidden() {} },
+    applyCursor() {}, cursorVisible: true,
+  });
+  s.onEvent({
+    type: "hello", hostname: "pc", os: "Windows", version: "1", displays, current: 0, shown: [0], maxStreams: 4,
+    codecs: ["h264"], platform: "windows", touch: false, actions: [], captureMethod: "DXGI",
+  });
+  return {
+    h, s, displays,
+    views: () => h.calls.filter((c) => c[0] === "view").map((c) => c[2]),
+    keyframes: () => h.calls.filter((c) => c[0] === "keyframe").length,
+  };
+}
+
+test("按需流控 1：多屏默认只请求 1 路 view（单屏性能基线）", () => {
+  const { s, views } = multiDisplayPopoutHarness();
+  assert.equal(s.captureMethod, "DXGI");
+  assert.equal(s.displays[0].label, "DELL A");
+  assert.deepEqual(views(), [[{ display: 0, maxShort: 0 }]]);
+});
+
+test("按需流控 2：拖出非当前屏时 view 立即变为 2 路", () => {
+  const { s, views } = multiDisplayPopoutHarness();
+  const p = fakePopout(1280, 720, "popout-at-2");
+  s.attachPopout("B", p);
+  assert.deepEqual(views().at(-1), [
+    { display: 0, maxShort: 0 },
+    { display: 1, maxShort: 720 },
+  ]);
+});
+
+test("按需流控 3：拖出当前激活屏时主窗自动切换到另一未弹出屏，并禁止拖出最后 1 块屏", () => {
+  const { s, views } = multiDisplayPopoutHarness();
+  // 当前主窗口正在看 A（index 0），拖出 A
+  assert.equal(s.canPopOut(0), true);
+  const p = fakePopout(1280, 720, "popout-at-1");
+  s.attachPopout("A", p);
+  // 主窗自动切到 B（display 1），view 同时包含主窗 B 与弹出 A
+  assert.equal(s.wantName, "B");
+  assert.deepEqual(views().at(-1), [
+    { display: 1, maxShort: 0 },
+    { display: 0, maxShort: 720 },
+  ]);
+  // 主窗只剩最后 1 块屏 B，禁止拖出
+  assert.equal(s.canPopOut(1), false);
+});
+
+test("按需流控 4：Popout 最小化立刻移出 view 停流，还原立刻恢复 2 路并请求关键帧；全不可见时降帧", () => {
+  const { s, views, keyframes } = multiDisplayPopoutHarness();
+  const p = fakePopout(1280, 720, "popout-at-3");
+  s.attachPopout("B", p);
+  assert.equal(views().at(-1).length, 2);
+
+  // 最小化 Popout：view 立即退回仅含主窗的 1 路
+  const kfBefore = keyframes();
+  p.setMinimized(true);
+  assert.deepEqual(views().at(-1), [{ display: 0, maxShort: 0 }]);
+  assert.equal(keyframes(), kfBefore);
+
+  // 主窗也隐藏且所有 Popout 均已最小化时，降到后台帧率 5
+  s.visible = false;
+  assert.equal(s.effectiveSettings().fps, 5);
+
+  // 还原 Popout：view 立即恢复 2 路并请求关键帧，帧率也恢复满帧
+  p.setMinimized(false);
+  assert.deepEqual(views().at(-1), [
+    { display: 0, maxShort: 0 },
+    { display: 1, maxShort: 720 },
+  ]);
+  assert.equal(keyframes(), kfBefore + 1);
+  assert.equal(s.effectiveSettings().fps, 60);
+});
+
+test("按需流控 5：关闭或拖回 Popout 后 view 立即退回 1 路", () => {
+  const { s, views } = multiDisplayPopoutHarness();
+  const p = fakePopout(1280, 720, "popout-at-4");
+  s.attachPopout("B", p);
+  assert.equal(views().at(-1).length, 2);
+  s.dockDisplay(1);
+  assert.equal(p.closed, true);
+  assert.deepEqual(views().at(-1), [{ display: 0, maxShort: 0 }]);
 });

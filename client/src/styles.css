@@ -2696,7 +2696,7 @@ label.row-title {
  * 画面铺满窗口（平时让出顶上的工具栏），工具栏和提示在上面一层（.popout-ui，不挡画面上的鼠标）。
  * 全屏时和主窗口一样：工具栏悬浮在顶端，鼠标碰到顶端时出现。弹出窗口总是深色的（见 popout.ts） */
 .popout {
-  --popout-bar-h: 40px;
+  --popout-bar-h: 34px;
   position: fixed;
   inset: 0;
   background: var(--stage);
@@ -2734,41 +2734,51 @@ label.row-title {
   height: var(--popout-bar-h);
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 6px 0 14px;
-  background: var(--surface);
+  gap: 6px;
+  padding: 0 0 0 6px;
+  background: var(--sunken);
   border-bottom: 1px solid var(--border);
   font-size: 13px;
   z-index: 5;
 }
-.popout-title {
-  flex: 0 1 auto;
-  font-weight: 600;
+.popout-bar.native-buttons {
+  padding-left: 78px;
 }
-.popout-stats {
+.popout-tab {
+  cursor: grab;
+}
+.popout-tab:active {
+  cursor: grabbing;
+}
+.popout-drag {
   flex: 1 1 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: right;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-2);
+  height: 100%;
+  min-width: 16px;
+}
+.popout-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+}
+.popout-bar .win-buttons {
+  height: 100%;
 }
 .popout.immersive .popout-bar {
   top: 8px;
   left: 50%;
   right: auto;
   width: min(620px, calc(100% - 40px));
-  height: 44px;
+  height: 40px;
+  padding-right: 6px;
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-lg);
   transform: translate(-50%, calc(-100% - 16px));
   transition: transform 0.2s var(--ease);
 }
-.popout.immersive .popout-bar.revealed {
+.popout.immersive .popout-bar.revealed,
+.popout.immersive:has(.popover) .popout-bar {
   transform: translate(-50%, 0);
 }
 
@@ -3160,3 +3170,244 @@ label.row-title {
   color: #fff;
 }
 
+
+/* ───────── 第二行（显示器标签 + 信号 + 控制中心，见 SessionView / DisplayTabBar / SignalPopover / ControlCenter） ───────── */
+.toolbar.session-bar {
+  height: 36px;
+  gap: 6px;
+  padding: 0 8px 0 6px;
+  background: var(--sunken);
+}
+.sb-spacer {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.display-tabs {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.display-tabs::-webkit-scrollbar {
+  display: none;
+}
+.display-tab {
+  flex: none;
+  height: 26px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--r);
+  font-size: 12.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  user-select: none;
+  touch-action: none;
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+.display-tab:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.display-tab.active {
+  color: var(--text);
+  font-weight: 600;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.display-tab.dragging {
+  opacity: 0.5;
+}
+.display-tab.placeholder {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.display-tab.dock-slot {
+  border: 1px dashed var(--accent, var(--text-2));
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-2);
+  font-weight: 400;
+}
+.tab-drag-ghost {
+  position: fixed;
+  z-index: 100;
+  padding: 4px 10px;
+  border-radius: var(--r);
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.signal-pill {
+  flex: none;
+  height: 26px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 13px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+.signal-pill:hover,
+.signal-pill.on {
+  background: var(--hover);
+}
+.signal-pill.good svg,
+.sc-head.good svg {
+  color: var(--good);
+}
+.signal-pill.ok svg,
+.sc-head.ok svg {
+  color: var(--warn);
+}
+.signal-pill.bad svg,
+.sc-head.bad svg {
+  color: var(--bad);
+}
+.signal-card {
+  width: 300px;
+  padding: 6px 0;
+}
+.sc-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px 10px;
+  font-weight: 650;
+  font-size: 14px;
+}
+.sc-group {
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.sc-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 12.5px;
+}
+.sc-label {
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.sc-value {
+  color: var(--text);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.status-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 4px;
+}
+.status-badge {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 5px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 12px;
+  color: var(--good);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.status-badge.warn {
+  color: var(--warn);
+}
+.status-badge:hover {
+  background: var(--hover);
+}
+.control-center {
+  width: 232px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+}
+.cc-item {
+  width: 100%;
+}
+.cc-item.danger {
+  color: var(--bad);
+}
+.cc-item.danger:hover {
+  color: #fff;
+  background: #dc2626;
+}
+.cc-item svg:last-child {
+  color: var(--text-3);
+}
+.cc-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--good-dot);
+}
+.cc-dot.warn {
+  background: var(--warn-dot);
+}
+/* 二级面板：在一级菜单的左边展开，顶端对齐 */
+.cc-sub {
+  position: absolute;
+  top: 0;
+  right: calc(100% + 6px);
+  z-index: 31;
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+  animation: pop 0.14s var(--ease);
+}
+/* 窄窗口里左边放不下：盖在一级菜单上 */
+.cc-sub.overlap {
+  right: 6px;
+  top: 6px;
+  max-width: calc(100vw - 16px);
+}
+.cc-sub .cc-list {
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+}
+.cc-sub .scale-menu,
+.cc-sub .mouse-menu,
+.cc-sub .audio-menu,
+.cc-sub .display-menu,
+.cc-sub .tools-menu {
+  max-height: none;
+  overflow: visible;
+}
+.cc-sub .tools-menu {
+  width: 320px;
+}
+.cc-sub.sub-security {
+  width: 360px;
+}
+.popover.embedded {
+  position: static;
+  border: 0;
+  box-shadow: none;
+  animation: none;
+  background: transparent;
+  --pop-max-h: calc(100vh - 100px);
+}

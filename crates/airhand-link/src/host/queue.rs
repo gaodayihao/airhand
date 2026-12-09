@@ -279,6 +279,7 @@ mod tests {
             width: 1920,
             height: 1080,
             primary: true,
+            label: None,
         }
     }
 
@@ -303,6 +304,7 @@ mod tests {
             actions: vec![],
             shown: vec![0],
             streams: 1,
+            capture_method: None,
         })
     }
 

@@ -11,10 +11,26 @@ const BOTTOM_MARGIN = 12;
  *
  * 弹出层下面还剩多高写在 CSS 变量 `--pop-max-h` 里（窗口变大变小时更新）：内容多的弹出层（画质面板）
  * 用它做 max-height、放不下就滚动，窗口很矮时也不会有一截跑到窗口外面。
+ *
+ * `win`：弹出层在哪个窗口里（弹出窗口里的界面用它，见 PopoutView）；`embedded`：嵌在别的弹出层里
+ * （控制中心的二级面板），不自己处理点击外面、Esc 和定位，由外层管。
  */
-export function Popover({ className, onClose, children }: { className: string; onClose: () => void; children: ReactNode }) {
+export function Popover({
+  className,
+  onClose,
+  children,
+  win = window,
+  embedded = false,
+}: {
+  className: string;
+  onClose: () => void;
+  children: ReactNode;
+  win?: Window;
+  embedded?: boolean;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (embedded) return;
     const close = (e: PointerEvent) => {
       const anchor = ref.current?.parentElement;
       if (anchor && !anchor.contains(e.target as Node)) onClose();
@@ -23,15 +39,16 @@ export function Popover({ className, onClose, children }: { className: string; o
       if (e.key === "Escape") onClose();
     };
     // 推迟到下一轮再开始监听：打开弹出层的那次点击不算"点击外面"
-    const timer = window.setTimeout(() => window.addEventListener("pointerdown", close), 0);
-    window.addEventListener("keydown", esc);
+    const timer = win.setTimeout(() => win.addEventListener("pointerdown", close), 0);
+    win.addEventListener("keydown", esc);
     return () => {
-      clearTimeout(timer);
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", esc);
+      win.clearTimeout(timer);
+      win.removeEventListener("pointerdown", close);
+      win.removeEventListener("keydown", esc);
     };
-  }, [onClose]);
+  }, [onClose, win, embedded]);
   useLayoutEffect(() => {
+    if (embedded) return;
     const el = ref.current;
     const anchor = el?.parentElement;
     if (!el || !anchor) return;
@@ -39,16 +56,34 @@ export function Popover({ className, onClose, children }: { className: string; o
       // offsetTop 是相对 .menu-anchor 的布局位置，不受弹出动画（translateY）影响；
       // 锚点用 getBoundingClientRect：全屏时悬浮工具栏是用 transform 放下来的
       const top = anchor.getBoundingClientRect().top + el.offsetTop;
-      el.style.setProperty("--pop-max-h", `${Math.max(160, window.innerHeight - top - BOTTOM_MARGIN)}px`);
+      el.style.setProperty("--pop-max-h", `${Math.max(160, win.innerHeight - top - BOTTOM_MARGIN)}px`);
     };
     fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, []);
+    win.addEventListener("resize", fit);
+    return () => win.removeEventListener("resize", fit);
+  }, [win, embedded]);
   return (
     // 标签栏整个是窗口的拖动区域：弹出层里的空白处不能拖动窗口
-    <div className={`popover ${className}`} ref={ref} data-tauri-drag-region="false">
+    <div className={`popover ${embedded ? "embedded" : ""} ${className}`} ref={ref} data-tauri-drag-region="false">
       {children}
     </div>
+  );
+}
+
+export function Dropdown({
+  children,
+  onClose,
+  className = "",
+  win,
+}: {
+  children: ReactNode;
+  onClose: () => void;
+  className?: string;
+  win?: Window;
+}) {
+  return (
+    <Popover className={`dropdown ${className}`} onClose={onClose} win={win}>
+      {children}
+    </Popover>
   );
 }
