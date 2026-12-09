@@ -2,7 +2,7 @@
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import type { AppInfo, Codec, HostState, PrivacyMode, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
+import { api, type AppInfo, type Codec, type HostState, type PrivacyMode, type Problem, type QualitySettings, type SavedDevice, type SecurityPrefs, type ServerState, type UpdateStatus } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
@@ -125,8 +125,13 @@ const HOST_MUTE_KEY = "airhand.hostMute";
 const RESTORE_AUDIO_KEY = "airhand.restoreAudioOnEnd";
 const LOCK_ON_END_KEY = "airhand.lockOnEnd";
 
+function injectedSecurity(): Partial<SecurityPrefs> | undefined {
+  return (globalThis as { __AIRHAND_SECURITY__?: Partial<SecurityPrefs> }).__AIRHAND_SECURITY__;
+}
+
 /** 默认开的开关（读不到、没存过都是开，只有存了 "0" 才是关） */
-function loadFlag(key: string): boolean {
+function loadFlag(key: string, injected?: unknown): boolean {
+  if (typeof injected === "boolean") return injected;
   try {
     return globalThis.localStorage?.getItem(key) !== "0";
   } catch {
@@ -136,6 +141,8 @@ function loadFlag(key: string): boolean {
 
 /** 首选防窥模式（默认隐私屏保） */
 export function loadPrivacyMode(): PrivacyMode {
+  const inj = injectedSecurity()?.privacyMode;
+  if (inj !== undefined) return parsePreferredMode(inj);
   try {
     return parsePreferredMode(globalThis.localStorage?.getItem(PRIVACY_MODE_KEY));
   } catch {
@@ -145,6 +152,8 @@ export function loadPrivacyMode(): PrivacyMode {
 
 /** 隐私屏保预设（默认纯黑） */
 export function loadPrivacyPreset(): PrivacyPresetId {
+  const inj = injectedSecurity()?.privacyPreset;
+  if (inj !== undefined) return parsePrivacyPreset(inj);
   try {
     return parsePrivacyPreset(globalThis.localStorage?.getItem(PRIVACY_PRESET_KEY));
   } catch {
@@ -152,10 +161,10 @@ export function loadPrivacyPreset(): PrivacyPresetId {
   }
 }
 
-export const loadAutoPrivacy = () => loadFlag(AUTO_PRIVACY_KEY);
-export const loadHostMute = () => loadFlag(HOST_MUTE_KEY);
-export const loadRestoreAudioOnEnd = () => loadFlag(RESTORE_AUDIO_KEY);
-export const loadLockOnEnd = () => loadFlag(LOCK_ON_END_KEY);
+export const loadAutoPrivacy = () => loadFlag(AUTO_PRIVACY_KEY, injectedSecurity()?.autoPrivacy);
+export const loadHostMute = () => loadFlag(HOST_MUTE_KEY, injectedSecurity()?.hostMute);
+export const loadRestoreAudioOnEnd = () => loadFlag(RESTORE_AUDIO_KEY, injectedSecurity()?.restoreAudioOnEnd);
+export const loadLockOnEnd = () => loadFlag(LOCK_ON_END_KEY, injectedSecurity()?.lockOnEnd);
 
 /** 上次选的画面增强（读不到就是关） */
 export function loadEnhance(): EnhanceLevel {
@@ -202,6 +211,20 @@ function saveLocal(key: string, value: string) {
   } catch {
     // 存不了（例如浏览器禁用了存储）：只在这次有效
   }
+}
+
+function persistSecurity() {
+  if (typeof api === "undefined") return;
+  void api
+    .saveSecurityPrefs?.({
+      privacyMode: state.privacyMode,
+      privacyPreset: state.privacyPreset,
+      autoPrivacy: state.autoPrivacy,
+      hostMute: state.hostMute,
+      restoreAudioOnEnd: state.restoreAudioOnEnd,
+      lockOnEnd: state.lockOnEnd,
+    })
+    ?.catch(() => {});
 }
 
 export const emptyDraft = (): Draft => ({
@@ -363,33 +386,39 @@ export const store = {
     if (mode === "off" || privacyMode === state.privacyMode) return;
     saveLocal(PRIVACY_MODE_KEY, privacyMode);
     set({ privacyMode });
+    persistSecurity();
   },
   setPrivacyPreset: (id: string) => {
     const privacyPreset = parsePrivacyPreset(id);
     if (privacyPreset === state.privacyPreset) return;
     saveLocal(PRIVACY_PRESET_KEY, privacyPreset);
     set({ privacyPreset });
+    persistSecurity();
   },
   setAutoPrivacy: (autoPrivacy: boolean) => {
     if (autoPrivacy === state.autoPrivacy) return;
     saveLocal(AUTO_PRIVACY_KEY, autoPrivacy ? "1" : "0");
     set({ autoPrivacy });
+    persistSecurity();
   },
   setHostMute: (hostMute: boolean) => {
     if (hostMute === state.hostMute) return;
     saveLocal(HOST_MUTE_KEY, hostMute ? "1" : "0");
     set({ hostMute });
+    persistSecurity();
   },
   /** 关掉静音时这个的值照样记着（再开静音时不用重新设） */
   setRestoreAudioOnEnd: (restoreAudioOnEnd: boolean) => {
     if (restoreAudioOnEnd === state.restoreAudioOnEnd) return;
     saveLocal(RESTORE_AUDIO_KEY, restoreAudioOnEnd ? "1" : "0");
     set({ restoreAudioOnEnd });
+    persistSecurity();
   },
   setLockOnEnd: (lockOnEnd: boolean) => {
     if (lockOnEnd === state.lockOnEnd) return;
     saveLocal(LOCK_ON_END_KEY, lockOnEnd ? "1" : "0");
     set({ lockOnEnd });
+    persistSecurity();
   },
 
   // ── 标签 ──

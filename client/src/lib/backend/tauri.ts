@@ -15,6 +15,7 @@ import type {
   LocalHost,
   PopoutFrames,
   SavedDevice,
+  SecurityPrefs,
   ServerConfig,
   ServerSettings,
   UpdateStatus,
@@ -139,6 +140,10 @@ class DesktopConsole extends ConsoleLink implements Backend {
 
   setTheme(theme: ThemePref) {
     return invoke<void>("set_theme", { theme });
+  }
+
+  saveSecurityPrefs(prefs: SecurityPrefs) {
+    return invoke<void>("save_security_prefs", { prefs });
   }
 
   onLangChanged(cb: (lang: Lang) => void) {

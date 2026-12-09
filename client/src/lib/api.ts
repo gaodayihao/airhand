@@ -674,6 +674,16 @@ export interface KeyboardHook {
   onSuspended(cb: (ev: { label: string; suspended: boolean }) => void): () => void;
 }
 
+/** 控制端安全与隐私偏好（桌面端持久化到 config.toml） */
+export interface SecurityPrefs {
+  privacyMode: PrivacyMode;
+  privacyPreset: string;
+  autoPrivacy: boolean;
+  hostMute: boolean;
+  restoreAudioOnEnd: boolean;
+  lockOnEnd: boolean;
+}
+
 /** 控制台与控制端服务之间的通道。会话的部分两种运行方式共用（console.ts 的 ConsoleLink） */
 export interface Backend {
   /** desktop = 桌面版（Tauri 窗口）；web = 网页版（浏览器） */
@@ -705,6 +715,8 @@ export interface Backend {
   setLanguage(lang: Lang): Promise<void>;
   /** 记下选的外观（桌面版：config.toml，窗口本身也跟着换；网页版：localStorage）。界面由 theme.ts 切换 */
   setTheme(theme: ThemePref): Promise<void>;
+  /** 记下控制端安全与隐私偏好（桌面版：config.toml，避免无痕 WebView 关闭后丢失） */
+  saveSecurityPrefs?(prefs: SecurityPrefs): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */

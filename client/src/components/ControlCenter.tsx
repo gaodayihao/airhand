@@ -709,11 +709,7 @@ function ToolsPanel({ s, onClose, onToast }: { s: RemoteSession; onClose: () => 
               type="checkbox"
               className="switch"
               checked={s.swapCtrlCommand}
-              onChange={(e) => {
-                s.setSwapCtrlCommand(e.target.checked);
-                onClose();
-                s.focus();
-              }}
+              onChange={(e) => s.setSwapCtrlCommand(e.target.checked)}
             />
           </label>
         </>
@@ -730,11 +726,7 @@ function ToolsPanel({ s, onClose, onToast }: { s: RemoteSession; onClose: () => 
               type="checkbox"
               className="switch"
               checked={captureSystemKeys}
-              onChange={(e) => {
-                store.setCaptureSystemKeys(e.target.checked);
-                onClose();
-                s.focus();
-              }}
+              onChange={(e) => store.setCaptureSystemKeys(e.target.checked)}
             />
           </label>
         </>

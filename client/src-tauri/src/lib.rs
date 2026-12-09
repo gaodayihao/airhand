@@ -85,6 +85,8 @@ pub struct AppState {
     updater: std::sync::OnceLock<update::Updater>,
     /// 主窗口的外观（见 [`theme`]）
     theme: Mutex<theme::Theme>,
+    /// 控制端安全与隐私偏好（见 [`config::ControllerSecurityPrefs`]）
+    security_prefs: Mutex<config::ControllerSecurityPrefs>,
 }
 
 #[derive(Default)]
@@ -261,6 +263,8 @@ fn show_console_window(app: &AppHandle) {
     }
     let app = app.clone();
     let theme = *app.state::<AppState>().theme.lock().unwrap();
+    let security = app.state::<AppState>().security_prefs.lock().unwrap().clone();
+    let security_json = serde_json::to_string(&security).unwrap_or_else(|_| "{}".into());
     // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
@@ -284,7 +288,7 @@ fn show_console_window(app: &AppHandle) {
             .title(console_title())
             // 首屏就用当前语言和外观（之后语言的切换通过 lang-changed 事件通知，外观由界面自己切换）
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?};",
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_SECURITY__ = {security_json};",
                 i18n::current().code(),
                 theme.code()
             ))
@@ -804,6 +808,26 @@ fn set_theme(app: AppHandle, theme: theme::Theme) {
     apply_theme(&app, theme);
 }
 
+/// 保存控制端安全与隐私偏好（防窥模式、隐私屏保预设等）
+#[tauri::command]
+fn save_security_prefs(app: AppHandle, prefs: config::ControllerSecurityPrefs) {
+    let prefs = prefs.sanitized();
+    let state = app.state::<AppState>();
+    *state.security_prefs.lock().unwrap() = prefs.clone();
+    #[cfg(windows)]
+    if state.service_mode {
+        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+            link.send(winsvc::ipc::ToAgent::SaveSecurityPrefs { prefs });
+        }
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Err(e) = config::save_controller_security_prefs(&prefs) {
+            warn!("can't save controller security prefs: {e:#}");
+        }
+    });
+}
+
 /// 主窗口里"本机"显示的（之后的变化是 `host-changed` 事件）
 #[tauri::command]
 fn host_state(state: tauri::State<'_, AppState>) -> status::HostView {
@@ -1115,6 +1139,7 @@ pub fn run() {
             console: Default::default(),
             updater: Default::default(),
             theme: Mutex::new(config::settings().theme),
+            security_prefs: Mutex::new(config::controller_security_prefs()),
         })
         // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
         // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）
@@ -1126,6 +1151,7 @@ pub fn run() {
             console_url,
             set_language,
             set_theme,
+            save_security_prefs,
             host_state,
             app_action,
             clipboard_text,

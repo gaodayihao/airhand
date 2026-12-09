@@ -1644,6 +1644,108 @@ fn controller_comment() -> String {
     )
 }
 
+/// 控制端安全与隐私偏好（保存在 `[controller]` 表下，窗口重开/重启后继续生效）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControllerSecurityPrefs {
+    pub privacy_mode: String,
+    pub privacy_preset: String,
+    pub auto_privacy: bool,
+    pub host_mute: bool,
+    pub restore_audio_on_end: bool,
+    pub lock_on_end: bool,
+}
+
+impl Default for ControllerSecurityPrefs {
+    fn default() -> Self {
+        Self {
+            privacy_mode: "overlay".to_string(),
+            privacy_preset: airhand_proto::session::DEFAULT_PRIVACY_PRESET.to_string(),
+            auto_privacy: true,
+            host_mute: true,
+            restore_audio_on_end: true,
+            lock_on_end: true,
+        }
+    }
+}
+
+impl ControllerSecurityPrefs {
+    pub fn sanitized(&self) -> Self {
+        let privacy_mode = if self.privacy_mode == "displayOff" {
+            "displayOff".to_string()
+        } else {
+            "overlay".to_string()
+        };
+        let privacy_preset =
+            airhand_proto::session::sanitize_privacy_preset(&self.privacy_preset).to_string();
+        Self {
+            privacy_mode,
+            privacy_preset,
+            auto_privacy: self.auto_privacy,
+            host_mute: self.host_mute,
+            restore_audio_on_end: self.restore_audio_on_end,
+            lock_on_end: self.lock_on_end,
+        }
+    }
+}
+
+fn parse_controller_security_prefs(doc: &DocumentMut) -> ControllerSecurityPrefs {
+    let mut prefs = ControllerSecurityPrefs::default();
+    let Some(t) = doc.get("controller").and_then(Item::as_table) else {
+        return prefs;
+    };
+    if let Some(v) = t.get("privacy_mode").and_then(Item::as_str) {
+        prefs.privacy_mode = v.to_string();
+    }
+    if let Some(v) = t.get("privacy_preset").and_then(Item::as_str) {
+        prefs.privacy_preset = v.to_string();
+    }
+    if let Some(v) = t.get("auto_privacy").and_then(Item::as_bool) {
+        prefs.auto_privacy = v;
+    }
+    if let Some(v) = t.get("host_mute").and_then(Item::as_bool) {
+        prefs.host_mute = v;
+    }
+    if let Some(v) = t.get("restore_audio_on_end").and_then(Item::as_bool) {
+        prefs.restore_audio_on_end = v;
+    }
+    if let Some(v) = t.get("lock_on_end").and_then(Item::as_bool) {
+        prefs.lock_on_end = v;
+    }
+    prefs.sanitized()
+}
+
+/// 从 `config.toml` 读取控制端安全与隐私偏好
+pub fn controller_security_prefs() -> ControllerSecurityPrefs {
+    read_text()
+        .and_then(|t| t.parse::<DocumentMut>().ok())
+        .map(|doc| parse_controller_security_prefs(&doc))
+        .unwrap_or_default()
+}
+
+/// 保存控制端安全与隐私偏好到 `config.toml` 的 `[controller]` 表下
+pub fn save_controller_security_prefs(prefs: &ControllerSecurityPrefs) -> Result<()> {
+    let prefs = prefs.sanitized();
+    edit(|doc| {
+        let item = doc.entry("controller").or_insert_with(|| {
+            let mut t = toml_edit::Table::new();
+            t.decor_mut()
+                .set_prefix(format!("\n{}", controller_comment()));
+            Item::Table(t)
+        });
+        let t = item
+            .as_table_mut()
+            .ok_or_else(|| anyhow::anyhow!("`controller` in config.toml must be a table"))?;
+        t["privacy_mode"] = toml_edit::value(prefs.privacy_mode);
+        t["privacy_preset"] = toml_edit::value(prefs.privacy_preset);
+        t["auto_privacy"] = toml_edit::value(prefs.auto_privacy);
+        t["host_mute"] = toml_edit::value(prefs.host_mute);
+        t["restore_audio_on_end"] = toml_edit::value(prefs.restore_audio_on_end);
+        t["lock_on_end"] = toml_edit::value(prefs.lock_on_end);
+        Ok(())
+    })
+}
+
 /// 加密保存的东西：取回控制码用的密钥、"我的设备"里的控制码、端到端加密的身份密钥和配对码。
 ///
 /// Windows：config.toml 在安装目录里，本机所有账户都能读，所以用 DPAPI 加密（只有同一个账户能解开：
@@ -2585,5 +2687,62 @@ mod tests {
         let parsed = parse(&regen).unwrap();
         assert_eq!(parsed.hw_encoder, HwEncoderPref::Vaapi);
         assert_eq!(parsed.vaapi_device.as_deref(), Some("/dev/dri/renderD128"));
+    }
+
+    #[test]
+    fn controller_security_prefs_roundtrip_and_sanitize() {
+        let empty: DocumentMut = template().parse().unwrap();
+        assert_eq!(
+            parse_controller_security_prefs(&empty),
+            ControllerSecurityPrefs::default()
+        );
+
+        let prefs = ControllerSecurityPrefs {
+            privacy_mode: "displayOff".to_string(),
+            privacy_preset: "coffee_coder".to_string(),
+            auto_privacy: false,
+            host_mute: false,
+            restore_audio_on_end: false,
+            lock_on_end: false,
+        };
+        let mut doc: DocumentMut = template().parse().unwrap();
+        let t = doc
+            .entry("controller")
+            .or_insert_with(|| Item::Table(toml_edit::Table::new()))
+            .as_table_mut()
+            .unwrap();
+        t["privacy_mode"] = toml_edit::value(prefs.privacy_mode.clone());
+        t["privacy_preset"] = toml_edit::value(prefs.privacy_preset.clone());
+        t["auto_privacy"] = toml_edit::value(prefs.auto_privacy);
+        t["host_mute"] = toml_edit::value(prefs.host_mute);
+        t["restore_audio_on_end"] = toml_edit::value(prefs.restore_audio_on_end);
+        t["lock_on_end"] = toml_edit::value(prefs.lock_on_end);
+
+        let text = doc.to_string();
+        assert_eq!(
+            parse_controller_security_prefs(&text.parse().unwrap()),
+            prefs
+        );
+
+        // regenerate() preserves the entire [controller] table
+        let regen = regenerate(Some(&text)).unwrap();
+        assert_eq!(parse_controller_security_prefs(&regen), prefs);
+
+        // Invalid mode / preset sanitize back to defaults
+        let bad = ControllerSecurityPrefs {
+            privacy_mode: "off".to_string(),
+            privacy_preset: "../bad".to_string(),
+            auto_privacy: true,
+            host_mute: false,
+            restore_audio_on_end: true,
+            lock_on_end: false,
+        }
+        .sanitized();
+        assert_eq!(bad.privacy_mode, "overlay");
+        assert_eq!(bad.privacy_preset, "black");
+        assert!(bad.auto_privacy);
+        assert!(!bad.host_mute);
+        assert!(bad.restore_audio_on_end);
+        assert!(!bad.lock_on_end);
     }
 }

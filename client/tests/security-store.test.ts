@@ -86,3 +86,33 @@ test("安全设置默认值与 localStorage 持久化（含无效值回退）", 
   assert.equal(sandbox.loadPrivacyMode(), "overlay");
   assert.equal(sandbox.loadPrivacyPreset(), "black");
 });
+
+test("桌面端注入的 __AIRHAND_SECURITY__ 优先于 localStorage（无效值安全回退）", () => {
+  const { sandbox } = loadStoreHarness({
+    "airhand.privacyMode": "displayOff",
+    "airhand.privacyPreset": "black",
+    "airhand.autoPrivacy": "0",
+  });
+  sandbox.__AIRHAND_SECURITY__ = {
+    privacyMode: "overlay",
+    privacyPreset: "ai_terminal",
+    autoPrivacy: true,
+    hostMute: false,
+    restoreAudioOnEnd: false,
+    lockOnEnd: false,
+  };
+  assert.equal(sandbox.loadPrivacyMode(), "overlay");
+  assert.equal(sandbox.loadPrivacyPreset(), "ai_terminal");
+  assert.equal(sandbox.loadAutoPrivacy(), true);
+  assert.equal(sandbox.loadHostMute(), false);
+  assert.equal(sandbox.loadRestoreAudioOnEnd(), false);
+  assert.equal(sandbox.loadLockOnEnd(), false);
+
+  // 无效注入回退默认，不被旧 localStorage 污染
+  sandbox.__AIRHAND_SECURITY__ = {
+    privacyMode: "off",
+    privacyPreset: "unknown_theme",
+  };
+  assert.equal(sandbox.loadPrivacyMode(), "overlay");
+  assert.equal(sandbox.loadPrivacyPreset(), "black");
+});

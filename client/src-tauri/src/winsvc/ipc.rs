@@ -119,6 +119,10 @@ pub enum ToAgent {
         server: String,
         fingerprint: String,
     },
+    /// 控制端安全与隐私偏好（防窥模式、隐私屏保预设等）：写进 config.toml
+    SaveSecurityPrefs {
+        prefs: crate::config::ControllerSecurityPrefs,
+    },
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -367,6 +371,17 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Ok(Ok(())) => debug!(n, "saved the devices"),
                 Ok(Err(e)) => warn!("can't save the devices: {e:#}"),
                 Err(e) => warn!("can't save the devices: {e}"),
+            }
+        }
+        ToAgent::SaveSecurityPrefs { prefs } => {
+            let r = tokio::task::spawn_blocking(move || {
+                crate::config::save_controller_security_prefs(&prefs)
+            })
+            .await;
+            match r {
+                Ok(Ok(())) => debug!("saved controller security prefs"),
+                Ok(Err(e)) => warn!("can't save controller security prefs: {e:#}"),
+                Err(e) => warn!("can't save controller security prefs: {e}"),
             }
         }
     }
