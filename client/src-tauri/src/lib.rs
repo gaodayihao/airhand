@@ -1284,6 +1284,7 @@ pub fn run() {
             }
             WindowEvent::Focused(true) => {
                 keyboard_hook::on_window_focus(window);
+                #[cfg(target_os = "macos")]
                 if window.label() == CONSOLE {
                     // 用户回到主窗口（多半是刚从系统设置里改完回来）：查一次"登录时自动启动"。
                     // 不在后台轮询，见 `watch_permissions` 的说明
