@@ -43,6 +43,11 @@ class ControllerClient(private val settings: SettingsStore) {
     /** 在等的被控端（6 位控制码）重新上线了 */
     val hostOnline: SharedFlow<String> = _hostOnline.asSharedFlow()
 
+    private val _fsDownloadProgress = MutableSharedFlow<JSONObject>(extraBufferCapacity = 64)
+
+    /** 独立文件管理器流式下载实时进度（Rust `ctl::fs_download` 推送到全局事件队列） */
+    val fsDownloadProgress: SharedFlow<JSONObject> = _fsDownloadProgress.asSharedFlow()
+
     /** 应用进入 / 离开前台 */
     fun setForeground(fg: Boolean) = synchronized(lock) {
         foreground = fg
@@ -117,6 +122,7 @@ class ControllerClient(private val settings: SettingsStore) {
                 // 第一次连上服务器：记下它的证书指纹（不重新连接）
                 "serverTrust" -> settings.learnTrust(e.optString("server"), e.optString("fp"))
                 "identity" -> settings.learnIdentity(e.optString("key"))
+                "fsDownloadProgress" -> _fsDownloadProgress.tryEmit(e)
             }
         }
     }

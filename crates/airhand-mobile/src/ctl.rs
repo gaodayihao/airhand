@@ -11,6 +11,7 @@
 //! 音画同步时进入有界等待队列后确认，避免主动等待被当成网络拥塞。剪贴板也由 Kotlin 自己处理。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,9 +19,11 @@ use airhand_link::controller::{Command, ConnectOptions, ControllerService, Front
 use airhand_link::net::{MemoryTrust, Report, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::{Identity, hex, unhex32};
 use airhand_link::{LinkConfig, Problem, ServerState};
+use airhand_proto::fs::{FileRateLimit, FsConflict, FsRequest};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::watch;
 
 use crate::queue::Queue;
 use crate::rt::rt;
@@ -131,6 +134,49 @@ pub enum Cmd {
         sid: u32,
         files: Vec<crate::files::FdFile>,
     },
+    /// 独立文件管理器协议请求（列目录 / 新建 / 重命名 / 删除 / 准备下载等）
+    FsRequest {
+        sid: u32,
+        req: FsRequest,
+    },
+    /// 取出受管远端下载公告并注册到 `files`（返回 `{ key, items }`，供列出子目录再分配目标 FD）
+    FsManagedOffer {
+        sid: u32,
+        clip: u32,
+    },
+    /// 将远端受管下载清单流式写入 Android 目标 FD（异步推 `fsDownloadProgress` 到 `poll_event`）
+    FsDownload {
+        sid: u32,
+        clip: u32,
+        #[serde(default)]
+        job_id: Option<u64>,
+        jobs: Vec<crate::files::MobileDownloadTarget>,
+    },
+    /// 将 Android SAF 选中的多文件/目录树上传到被控端 `dest_dir`（按需回调打开 FD，不爆 FD 上限）
+    FsUpload {
+        sid: u32,
+        dest_dir: String,
+        #[serde(default)]
+        conflict: FsConflict,
+        #[serde(default)]
+        req: u32,
+        entries: Vec<crate::files::MobileUploadEntry>,
+    },
+    /// 仅发送受管上传 Offer（需在 `PrepareUpload` 收到 `OpResult(ok=true)` 后调用，避免 Control/Bulk 跨流竞态）
+    FsOfferUpload {
+        sid: u32,
+        entries: Vec<crate::files::MobileUploadEntry>,
+    },
+    /// 取消进行中的文件传输任务（本地下载或远端上传）
+    FsCancelJob {
+        sid: u32,
+        job_id: u64,
+    },
+    /// 更新文件背景流限速档位
+    FsSetRateLimit {
+        sid: u32,
+        limit: FileRateLimit,
+    },
     /// 对会话的操作
     #[serde(untagged)]
     Session(Command),
@@ -140,6 +186,8 @@ pub struct Ctl {
     svc: ControllerService,
     events: Arc<Queue<String>>,
     sessions: Mutex<HashMap<u32, Arc<SessionQueue>>>,
+    downloads: Arc<Mutex<HashMap<u64, (u32, watch::Sender<bool>)>>>,
+    next_job_id: AtomicU64,
 }
 
 impl Ctl {
@@ -161,6 +209,8 @@ impl Ctl {
             svc,
             events,
             sessions: Mutex::default(),
+            downloads: Arc::default(),
+            next_job_id: AtomicU64::new(1),
         }))
     }
 
@@ -211,11 +261,50 @@ impl Ctl {
                     self.svc.offer_files(sid, Arc::new(provider))
                 }
             }
+            Cmd::FsRequest { sid, req } => self.svc.command(Command::FileManager { sid, req }),
+            Cmd::FsManagedOffer { sid, clip } => {
+                return match self.svc.managed_remote_files(sid, clip) {
+                    Ok(o) => {
+                        let items = o.items().to_vec();
+                        let key = crate::files::register(o);
+                        json!({ "ok": { "key": key, "items": items } }).to_string()
+                    }
+                    Err(p) => err(p),
+                };
+            }
+            Cmd::FsDownload {
+                sid,
+                clip,
+                job_id,
+                jobs,
+            } => return self.fs_download(sid, clip, job_id, jobs),
+            Cmd::FsUpload {
+                sid,
+                dest_dir,
+                conflict,
+                req,
+                entries,
+            } => return self.fs_upload(sid, dest_dir, conflict, req, entries),
+            Cmd::FsOfferUpload { sid, entries } => return self.fs_offer_upload(sid, entries),
+            Cmd::FsCancelJob { sid, job_id } => {
+                if let Some((_, cancel)) = self.downloads.lock().unwrap().get(&job_id) {
+                    let _ = cancel.send(true);
+                }
+                self.svc.command(Command::FileManager {
+                    sid,
+                    req: FsRequest::CancelJob { job_id },
+                })
+            }
+            Cmd::FsSetRateLimit { sid, limit } => self.svc.command(Command::FileManager {
+                sid,
+                req: FsRequest::SetRateLimit { limit },
+            }),
             Cmd::Session(c) => {
-                if let Command::Disconnect { sid } = c
-                    && let Some(q) = self.sessions.lock().unwrap().remove(&sid)
-                {
-                    q.close();
+                if let Command::Disconnect { sid } = c {
+                    if let Some(q) = self.sessions.lock().unwrap().remove(&sid) {
+                        q.close();
+                    }
+                    self.cancel_downloads_for_session(sid);
                 }
                 self.svc.command(c)
             }
@@ -223,6 +312,130 @@ impl Ctl {
         match r {
             Ok(()) => json!({ "ok": null }).to_string(),
             Err(p) => err(p),
+        }
+    }
+
+    fn fs_download(
+        &self,
+        sid: u32,
+        clip: u32,
+        job_id: Option<u64>,
+        jobs: Vec<crate::files::MobileDownloadTarget>,
+    ) -> String {
+        // 先接管所有 FD：即便后续检查失败或为空，drop 时也能立刻释放所有 FD 不泄漏
+        let targets: Vec<(Vec<String>, u64, Option<u64>, std::fs::File)> = jobs
+            .into_iter()
+            .map(|j| {
+                let file = unsafe { crate::files::file_from_fd(j.dest_fd) };
+                (j.remote_path, j.size, j.mtime, file)
+            })
+            .collect();
+        if targets.is_empty() {
+            return err(Problem::failed("download target list is empty"));
+        }
+        let offer = match self.svc.managed_remote_files(sid, clip) {
+            Ok(o) => o,
+            Err(p) => return err(p),
+        };
+        let job_id = job_id.unwrap_or_else(|| self.next_job_id.fetch_add(1, Ordering::Relaxed));
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        self.downloads
+            .lock()
+            .unwrap()
+            .insert(job_id, (sid, cancel_tx));
+
+        let events = self.events.clone();
+        let downloads = self.downloads.clone();
+        rt().spawn(async move {
+            let events_for_task = events.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                crate::files::run_download_job(sid, job_id, offer, targets, cancel_rx, move |v| {
+                    events_for_task.push(v.to_string());
+                });
+            })
+            .await;
+            if let Err(e) = res {
+                events.push(
+                    json!({
+                        "type": "fsDownloadProgress",
+                        "sid": sid,
+                        "jobId": job_id,
+                        "fileName": "",
+                        "doneFiles": 0,
+                        "totalFiles": 0,
+                        "doneBytes": 0,
+                        "totalBytes": 0,
+                        "speedBps": 0,
+                        "state": "failed",
+                        "error": format!("download task panicked: {e}"),
+                    })
+                    .to_string(),
+                );
+            }
+            downloads.lock().unwrap().remove(&job_id);
+        });
+        json!({ "ok": { "jobId": job_id } }).to_string()
+    }
+
+    fn fs_upload(
+        &self,
+        sid: u32,
+        dest_dir: String,
+        conflict: FsConflict,
+        req: u32,
+        entries: Vec<crate::files::MobileUploadEntry>,
+    ) -> String {
+        let Some(opener) = crate::files::fd_opener() else {
+            return err(Problem::failed("SAF bridge not initialized"));
+        };
+        let provider = crate::files::SafProvider::new(entries, opener);
+        if provider.is_empty() {
+            return err(Problem::failed("no valid upload files selected"));
+        }
+        if let Err(p) = self.svc.command(Command::FileManager {
+            sid,
+            req: FsRequest::PrepareUpload {
+                req,
+                dest_dir,
+                conflict,
+            },
+        }) {
+            return err(p);
+        }
+        let job_id = self.next_job_id.fetch_add(1, Ordering::Relaxed);
+        match self
+            .svc
+            .offer_managed_files(sid, Arc::new(provider), job_id)
+        {
+            Ok(clip) => json!({ "ok": { "jobId": job_id, "clip": clip } }).to_string(),
+            Err(p) => err(p),
+        }
+    }
+
+    fn fs_offer_upload(&self, sid: u32, entries: Vec<crate::files::MobileUploadEntry>) -> String {
+        let Some(opener) = crate::files::fd_opener() else {
+            return err(Problem::failed("SAF bridge not initialized"));
+        };
+        let provider = crate::files::SafProvider::new(entries, opener);
+        if provider.is_empty() {
+            return err(Problem::failed("no valid upload files selected"));
+        }
+        let job_id = self.next_job_id.fetch_add(1, Ordering::Relaxed);
+        match self
+            .svc
+            .offer_managed_files(sid, Arc::new(provider), job_id)
+        {
+            Ok(clip) => json!({ "ok": { "jobId": job_id, "clip": clip } }).to_string(),
+            Err(p) => err(p),
+        }
+    }
+
+    fn cancel_downloads_for_session(&self, sid: u32) {
+        let downloads = self.downloads.lock().unwrap();
+        for (_, (s, tx)) in downloads.iter() {
+            if *s == sid {
+                let _ = tx.send(true);
+            }
         }
     }
 
@@ -245,6 +458,9 @@ impl Ctl {
 impl Drop for Ctl {
     fn drop(&mut self) {
         self.events.close();
+        for (_, (_, tx)) in self.downloads.lock().unwrap().drain() {
+            let _ = tx.send(true);
+        }
         for (_, q) in self.sessions.lock().unwrap().drain() {
             q.close();
         }
@@ -386,5 +602,72 @@ mod tests {
             e,
             json!({ "type": "server", "state": { "state": "connecting" } })
         );
+    }
+
+    #[test]
+    fn file_manager_commands_parse() {
+        let c: Cmd =
+            serde_json::from_str(r#"{"cmd":"connect","code":"123456","fileTransfer":true}"#)
+                .unwrap();
+        assert!(matches!(c, Cmd::Connect { opts, .. } if opts.file_transfer && !opts.terminal));
+
+        let r: Cmd = serde_json::from_str(
+            r#"{"cmd":"fsRequest","sid":2,"req":{"type":"listDir","req":7,"path":"C:\\Users","cursor":"512"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            r,
+            Cmd::FsRequest {
+                sid: 2,
+                req: FsRequest::ListDir { req: 7, .. }
+            }
+        ));
+
+        let mo: Cmd =
+            serde_json::from_str(r#"{"cmd":"fsManagedOffer","sid":2,"clip":4}"#).unwrap();
+        assert!(matches!(mo, Cmd::FsManagedOffer { sid: 2, clip: 4 }));
+
+        let dl: Cmd = serde_json::from_str(
+            r#"{"cmd":"fsDownload","sid":2,"clip":4,"jobs":[{"remotePath":["a","b.txt"],"size":10,"mtime":123,"destFd":99}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(dl, Cmd::FsDownload { sid: 2, clip: 4, jobs, .. } if jobs.len() == 1));
+
+        let ul: Cmd = serde_json::from_str(
+            r#"{"cmd":"fsUpload","sid":2,"destDir":"D:\\Recv","conflict":"rename","req":9,"entries":[{"relativePath":["sub","pic.jpg"],"size":2048,"uri":"content://doc/1"}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ul,
+            Cmd::FsUpload {
+                sid: 2,
+                conflict: FsConflict::Rename,
+                entries,
+                ..
+            } if entries.len() == 1 && entries[0].relative_path == vec!["sub", "pic.jpg"]
+        ));
+
+        let offer_ul: Cmd = serde_json::from_str(
+            r#"{"cmd":"fsOfferUpload","sid":2,"entries":[{"relativePath":["pic.jpg"],"size":2048,"uri":"content://media/picker/1"}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            offer_ul,
+            Cmd::FsOfferUpload { sid: 2, entries } if entries.len() == 1 && entries[0].relative_path == vec!["pic.jpg"]
+        ));
+
+        let cancel: Cmd =
+            serde_json::from_str(r#"{"cmd":"fsCancelJob","sid":2,"jobId":42}"#).unwrap();
+        assert!(matches!(cancel, Cmd::FsCancelJob { sid: 2, job_id: 42 }));
+
+        let limit: Cmd =
+            serde_json::from_str(r#"{"cmd":"fsSetRateLimit","sid":2,"limit":"5m"}"#).unwrap();
+        assert!(matches!(
+            limit,
+            Cmd::FsSetRateLimit {
+                sid: 2,
+                limit: FileRateLimit::Limit5M
+            }
+        ));
     }
 }

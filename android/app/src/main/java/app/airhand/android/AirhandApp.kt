@@ -11,6 +11,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.airhand.android.controller.ControllerClient
+import app.airhand.android.controller.FileSession
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.CrashLog
@@ -65,12 +66,18 @@ class AirhandApp : Application() {
     /** 当前的远程终端（同一时间一个，和远程画面的会话互不影响） */
     val terminal: StateFlow<TerminalSession?> = _terminal.asStateFlow()
 
+    private val _files = MutableStateFlow<FileSession?>(null)
+
+    /** 当前的无画面独立文件传输会话（与远程画面、远程终端互不影响） */
+    val files: StateFlow<FileSession?> = _files.asStateFlow()
+
     override fun onCreate() {
         super.onCreate()
         // 最先装上：之后哪里崩了（包括加载 Rust 库）都记得下来
         CrashLog.install(this)
         instance = this
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
+        Native.initSafBridge()
         settings = SettingsStore(this)
         devices = DeviceStore(this)
         hostCodes = HostCodeStore(this)
@@ -126,6 +133,22 @@ class AirhandApp : Application() {
         if (s != null && _terminal.value === s) _terminal.value = null
     }
 
+    /** 开启无画面独立文件传输会话 */
+    fun startFiles(code: String, pairing: String? = null): FileSession {
+        android.util.Log.i("airhand", "opening file manager on $code")
+        _files.value?.close()
+        val s = FileSession(this, code, pairing)
+        _files.value = s
+        s.start()
+        return s
+    }
+
+    /** 关掉无画面独立文件传输会话 */
+    fun endFiles(s: FileSession? = _files.value) {
+        s?.close()
+        if (s != null && _files.value === s) _files.value = null
+    }
+
     /** 忘掉配对过的控制端：在共享就交给 Rust（它改完发回来再保存），没在共享就直接改保存的 */
     fun forgetPaired() {
         if (!HostService.forgetPaired()) pairing.forget()
@@ -142,6 +165,7 @@ class AirhandApp : Application() {
         if (old.server != now.server || old.fingerprint != now.fingerprint || old.deviceName != now.deviceName || trustReset) {
             endSession()
             endTerminal()
+            endFiles()
             controller.restart()
             HostService.restartIfRunning(this)
         }

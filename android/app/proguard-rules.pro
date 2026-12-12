@@ -8,3 +8,8 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+# Rust 经 JNI 回调 SafBridge.openFd 按需打开只读文件句柄
+-keep class app.airhand.android.core.SafBridge {
+    public static int openFd(java.lang.String);
+}

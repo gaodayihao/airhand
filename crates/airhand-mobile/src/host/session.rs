@@ -377,6 +377,7 @@ mod tests {
                 restore_audio_on_end: false,
                 lock_on_end: false,
                 terminal: false,
+                file_transfer: false,
             },
         ));
         let lists = |host: &Host| -> Vec<serde_json::Value> {

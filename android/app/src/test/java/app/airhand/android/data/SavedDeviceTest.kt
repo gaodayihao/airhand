@@ -3,6 +3,7 @@ package app.airhand.android.data
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SavedDeviceTest {
@@ -11,7 +12,8 @@ class SavedDeviceTest {
     fun ctrlCommandSwapIsOffByDefaultAndRemembered() {
         val old = SavedDevice.parse(JSONObject().put("code", "482913").put("hostOs", "macOS"))
         assertFalse(old.swapCtrlCommand)
-        val on = old.copy(swapCtrlCommand = true)
+        assertNull(old.remoteUploadDir)
+        val on = old.copy(swapCtrlCommand = true, remoteUploadDir = "D:\\Recv")
         assertEquals(on, SavedDevice.parse(on.toJson()))
     }
 }

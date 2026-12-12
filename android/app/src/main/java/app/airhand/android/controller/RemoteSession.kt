@@ -184,6 +184,21 @@ class RemoteSession(
     /** 被控端复制了文本（已经写进本机剪贴板），界面提示一下 */
     val clipboardIn: SharedFlow<String> = _clipboard.asSharedFlow()
 
+    private val _fileManagerEvents = MutableSharedFlow<JSONObject>(extraBufferCapacity = 64)
+
+    /** 控屏内嵌文件管理器（复当前会话 sid，默认自动让路限速） */
+    val fileManager: FileManagerController = FileManagerController(
+        app = app,
+        deviceCode = code,
+        handleProvider = { handle },
+        sidProvider = { sid },
+        deviceNameProvider = { hostName.value.ifBlank { code } },
+        fsEvents = _fileManagerEvents.asSharedFlow(),
+        downloadProgress = client.fsDownloadProgress,
+        isEmbedded = true,
+        defaultRateLimit = FsRateLimit.AUTO,
+    )
+
     /** 对方的平台：连上之后以对方报告的为准，之前按系统名称猜 */
     val os: OsKind get() = hello.value?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs.value)
 
@@ -662,6 +677,7 @@ class RemoteSession(
             }
             "rumble" -> onRumble?.invoke(e.optInt("pad"), e.optInt("large"), e.optInt("small"))
             "lockState" -> isLocked.value = e.optBoolean("locked")
+            "fileManager" -> e.optJSONObject("event")?.let { _fileManagerEvents.tryEmit(it) }
         }
     }
 
@@ -997,6 +1013,7 @@ class RemoteSession(
         closed = true
         signal()
         val (h, s) = handle to sid
+        fileManager.dispose()
         sender.release()
         if (h != 0L && s >= 0) {
             thread(name = "airhand-close") {

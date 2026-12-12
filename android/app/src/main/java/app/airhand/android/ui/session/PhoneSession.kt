@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.HighQuality
@@ -131,10 +132,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.VideoDecoder
+import app.airhand.android.ui.files.FileManagerScreen
 import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
@@ -237,6 +241,7 @@ fun PhoneSession(
 
     var mode by remember(os, touch) { mutableStateOf(initialMode(settings.touchMode, os, touch)) }
     var menu by remember { mutableStateOf(false) }
+    var filesOpen by remember { mutableStateOf(false) }
     // 键盘换成了快捷键面板（控制电脑时）；关了键盘再打开是系统键盘
     var shortcutsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(keyboardOpen.value) { if (!keyboardOpen.value) shortcutsOpen = false }
@@ -528,6 +533,10 @@ fun PhoneSession(
                             menu = false
                             keyboardOpen.value = true
                         },
+                        onFiles = {
+                            menu = false
+                            filesOpen = true
+                        },
                         onPage = { page = it },
                         onClose = { menu = false },
                         onDisconnect = {
@@ -667,6 +676,24 @@ fun PhoneSession(
                 onExit()
             },
         )
+    }
+
+    if (filesOpen) {
+        Dialog(
+            onDismissRequest = { filesOpen = false },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) {
+            Surface(Modifier.fillMaxSize()) {
+                FileManagerScreen(
+                    controller = session.fileManager,
+                    deviceTitle = name.ifBlank { Code.format(session.code) },
+                    onClose = { filesOpen = false },
+                )
+            }
+        }
     }
 }
 
@@ -863,6 +890,7 @@ private fun MainMenu(
     gameOn: Boolean,
     onRotate: () -> Unit,
     onKeyboard: () -> Unit,
+    onFiles: () -> Unit,
     onPage: (Page) -> Unit,
     onClose: () -> Unit,
     onDisconnect: () -> Unit,
@@ -879,6 +907,7 @@ private fun MainMenu(
     val hostMuted by session.hostMuted.collectAsState()
     val displays by session.displays.collectAsState()
     val currentDisplay by session.currentDisplay.collectAsState()
+    val activeFileJobs by session.fileManager.activeJobCount.collectAsState()
 
     Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         OsAvatar(hostOs, 40.dp)
@@ -972,6 +1001,33 @@ private fun MainMenu(
         Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
         Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
         Action(Icons.Outlined.Security, stringResource(R.string.cat_security), cell, active = privacy?.active == true || hostMuted) { onPage(Page.SECURITY) }
+    }
+
+    HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+
+    Surface(
+        onClick = onFiles,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.FolderOpen, null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(12.dp))
+            Text(
+                stringResource(R.string.files_open),
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
+            if (activeFileJobs > 0) {
+                androidx.compose.material3.Badge { Text("$activeFileJobs") }
+                Spacer(Modifier.width(8.dp))
+            }
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

@@ -127,11 +127,15 @@ object Commands {
         restoreAudioOnEnd: Boolean = false,
         lockOnEnd: Boolean = false,
         terminal: Boolean = false,
+        fileTransfer: Boolean = false,
     ): JSONObject = options(
         resume, settings, hostKey, pairing, audio,
         privacyMode, privacyPreset, hostMute, restoreAudioOnEnd, lockOnEnd,
     ).put("cmd", "connect").put("code", code)
-        .apply { if (terminal) put("terminal", true) }
+        .apply {
+            if (terminal) put("terminal", true)
+            if (fileTransfer) put("fileTransfer", true)
+        }
 
     /** 连接选项（`ConnectOptions`） */
     fun options(
@@ -194,6 +198,64 @@ object Commands {
     /** 界面显示了到 `offset` 为止的输出（累积的位置） */
     fun terminalAck(sid: Int, term: Int, offset: Long): JSONObject = cmd("terminalAck", sid).put("term", term).put("offset", offset)
     fun terminalClose(sid: Int, term: Int): JSONObject = cmd("terminalClose", sid).put("term", term)
+
+    // ── 独立文件管理器（见 [FileManagerController] 与 Rust `ctl::Cmd` / `airhand_proto::fs`）──
+
+    fun fsRequest(sid: Int, req: JSONObject): JSONObject =
+        cmd("fsRequest", sid).put("req", req)
+
+    fun fsListRoots(sid: Int, req: Int): JSONObject =
+        fsRequest(sid, JSONObject().put("type", "listRoots").put("req", req))
+
+    fun fsListDir(sid: Int, req: Int, path: String, cursor: String? = null): JSONObject =
+        fsRequest(
+            sid,
+            JSONObject().put("type", "listDir").put("req", req).put("path", path)
+                .apply { if (cursor != null) put("cursor", cursor) },
+        )
+
+    fun fsMkdir(sid: Int, req: Int, parent: String, name: String): JSONObject =
+        fsRequest(sid, JSONObject().put("type", "mkdir").put("req", req).put("parent", parent).put("name", name))
+
+    fun fsRename(sid: Int, req: Int, path: String, newName: String): JSONObject =
+        fsRequest(sid, JSONObject().put("type", "rename").put("req", req).put("path", path).put("newName", newName))
+
+    fun fsDelete(sid: Int, req: Int, paths: List<String>): JSONObject =
+        fsRequest(sid, JSONObject().put("type", "delete").put("req", req).put("paths", JSONArray(paths)))
+
+    fun fsPrepareDownload(sid: Int, req: Int, paths: List<String>): JSONObject =
+        fsRequest(sid, JSONObject().put("type", "prepareDownload").put("req", req).put("paths", JSONArray(paths)))
+
+    fun fsPrepareUpload(sid: Int, req: Int, destDir: String, conflict: String): JSONObject =
+        fsRequest(sid, JSONObject().put("type", "prepareUpload").put("req", req).put("destDir", destDir).put("conflict", conflict))
+
+    fun fsManagedOffer(sid: Int, clip: Int): JSONObject =
+        cmd("fsManagedOffer", sid).put("clip", clip)
+
+    fun fsDownload(sid: Int, clip: Int, jobId: Long?, jobs: JSONArray): JSONObject =
+        cmd("fsDownload", sid).put("clip", clip).put("jobs", jobs)
+            .apply { if (jobId != null) put("jobId", jobId) }
+
+    fun fsUpload(
+        sid: Int,
+        destDir: String,
+        conflict: String,
+        req: Int,
+        entries: JSONArray,
+    ): JSONObject = cmd("fsUpload", sid)
+        .put("destDir", destDir)
+        .put("conflict", conflict)
+        .put("req", req)
+        .put("entries", entries)
+
+    fun fsOfferUpload(sid: Int, entries: JSONArray): JSONObject =
+        cmd("fsOfferUpload", sid).put("entries", entries)
+
+    fun fsCancelJob(sid: Int, jobId: Long): JSONObject =
+        cmd("fsCancelJob", sid).put("jobId", jobId)
+
+    fun fsSetRateLimit(sid: Int, limit: String): JSONObject =
+        cmd("fsSetRateLimit", sid).put("limit", limit)
 }
 
 /** 重连凭证：Rust 那边是 16 个字节（JSON 数组），这里存成十六进制字符串（"我的设备"里） */

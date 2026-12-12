@@ -15,9 +15,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use airhand_proto::files::FileError;
 use airhand_proto::session::Codec;
 use jni::JNIEnv;
-use jni::objects::{JByteBuffer, JClass, JString};
+use jni::objects::{JByteBuffer, JClass, JString, JValue};
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jint, jlong, jstring};
 
 use ctl::Ctl;
@@ -285,6 +286,52 @@ pub extern "system" fn Java_app_airhand_android_core_Native_filesReady(
     key: jlong,
 ) {
     guard((), || files::ready(key));
+}
+
+/// 注册 Kotlin SAF 按需打开文件句柄桥接（`SafBridge.openFd(uri): Int`）
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_initSafBridge(
+    mut env: JNIEnv,
+    _: JClass,
+) {
+    let Ok(jvm) = env.get_java_vm() else {
+        tracing::warn!("initSafBridge: failed to get JavaVM");
+        return;
+    };
+    let cls = match env.find_class("app/airhand/android/core/SafBridge") {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = env.exception_clear();
+            tracing::warn!("initSafBridge: SafBridge class not found: {e}");
+            return;
+        }
+    };
+    let Ok(cls_ref) = env.new_global_ref(cls) else {
+        tracing::warn!("initSafBridge: failed to pin SafBridge global ref");
+        return;
+    };
+    files::set_fd_opener(Arc::new(move |uri: &str| {
+        let mut env = jvm.attach_current_thread().map_err(|_| FileError::Io)?;
+        let juri = env.new_string(uri).map_err(|_| FileError::Io)?;
+        let cls: &JClass = cls_ref.as_obj().into();
+        let res = env.call_static_method(
+            cls,
+            "openFd",
+            "(Ljava/lang/String;)I",
+            &[JValue::Object(&juri)],
+        );
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+            tracing::warn!(uri, "SafBridge.openFd threw an exception");
+            return Err(FileError::Io);
+        }
+        let fd = res.ok().and_then(|v| v.i().ok()).unwrap_or(-1);
+        if fd < 0 {
+            return Err(FileError::NotFound);
+        }
+        // SAFETY: Kotlin SafBridge.openFd 通过 ParcelFileDescriptor.detachFd() 移交所有权
+        Ok(unsafe { files::file_from_fd(fd) })
+    }));
 }
 
 // ───────────────────────────── 被控端 ─────────────────────────────

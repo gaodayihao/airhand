@@ -15,6 +15,7 @@ object Native {
     }
 
     @JvmStatic external fun init(logFilter: String)
+    @JvmStatic external fun initSafBridge()
     @JvmStatic external fun protocolVersion(): Int
 
     /** 校验证书指纹：合法返回 null，否则返回原因（英文） */

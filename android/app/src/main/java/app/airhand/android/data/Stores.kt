@@ -335,6 +335,8 @@ data class SavedDevice(
     val hostKey: String? = null,
     /** 控制这台 Mac 时互换外接键盘的 Ctrl 和 ⌘（会话菜单的快捷键页里开关，和桌面控制台一样按设备记住） */
     val swapCtrlCommand: Boolean = false,
+    /** 文件传输中为这台目标设备记忆的远端接收目录（为空时默认取 PC 的「下载」目录） */
+    val remoteUploadDir: String? = null,
 ) {
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""
 
@@ -347,6 +349,7 @@ data class SavedDevice(
         .put("lastUsed", lastUsed)
         .put("hostKey", hostKey ?: JSONObject.NULL)
         .put("swapCtrlCommand", swapCtrlCommand)
+        .put("remoteUploadDir", remoteUploadDir ?: JSONObject.NULL)
 
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
@@ -358,6 +361,7 @@ data class SavedDevice(
             lastUsed = o.optLong("lastUsed"),
             hostKey = o.optStringOrNull("hostKey"),
             swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
+            remoteUploadDir = o.optStringOrNull("remoteUploadDir"),
         )
     }
 }
@@ -406,6 +410,12 @@ class DeviceStore(context: Context) {
     @Synchronized
     fun setSwapCtrlCommand(code: String, on: Boolean) {
         set(_flow.value.map { if (it.code == code) it.copy(swapCtrlCommand = on) else it })
+    }
+
+    @Synchronized
+    fun setRemoteUploadDir(code: String, path: String?) {
+        val clean = path?.trim()?.ifEmpty { null }
+        set(_flow.value.map { if (it.code == code) it.copy(remoteUploadDir = clean) else it })
     }
 
     @Synchronized

@@ -86,6 +86,14 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
             android:windowSoftInputMode="adjustResize|stateHidden" />
 
+        <!-- 独立文件管理器（无画面直传，见 FileManagerActivity）：跳转系统 SAF 选择器时不重启会话 -->
+        <activity
+            android:name=".ui.files.FileManagerActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+
         <!-- 剪贴板里的文件：系统分享菜单里的"发给对方"（见 core/ClipFiles.kt） -->
         <activity
             android:name=".ui.ShareFilesActivity"
@@ -108,6 +116,17 @@
             android:authorities="${applicationId}.clipfiles"
             android:exported="false"
             android:grantUriPermissions="true" />
+
+        <!-- 已下载文件的外部打开 FileProvider（API 24-28 兼容） -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- 通知里的"保存到下载" -->
         <receiver
