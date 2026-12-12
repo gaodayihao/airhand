@@ -32,6 +32,7 @@ pub mod cbor;
 pub mod datagram;
 pub mod files;
 pub mod framing;
+pub mod fs;
 pub mod handshake;
 pub mod media;
 pub mod session;

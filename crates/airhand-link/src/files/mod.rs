@@ -18,13 +18,14 @@
 mod fetch;
 mod image;
 mod local;
+pub mod pacer;
 mod serve;
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use airhand_proto::files::{FileEntry, FileError, FileKind, FileMsg};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tracing::debug;
 
 use crate::lanes::LaneStreams;
@@ -32,9 +33,13 @@ use crate::paths::Paths;
 use crate::secure::FileKeys;
 use crate::tasks::OwnedTask;
 
-pub use airhand_proto::files::{MAX_FETCHES, MAX_SERVING, WINDOW};
+pub use airhand_proto::files::{MAX_FETCHES, MAX_SERVING, WINDOW, WINDOW_RELAY};
+pub use airhand_proto::fs::{
+    FileRateLimit, FsTransferState, TransferDirection, TransferProgress as TransferProgressEvent,
+};
 pub use fetch::{RemoteFile, RemoteOffer};
 pub use local::LocalFs;
+pub use pacer::{FilePacer, FlowProbe, FlowSnapshot};
 
 /// 把文件消息发给对方。被控端经它的 `Outbox`，控制端经命令队列（控制通道）和大块通道
 pub trait Peer: Send + Sync + 'static {
@@ -97,7 +102,126 @@ pub(crate) struct Inner {
     /// 本端最新的公告对方还没放好：它的编号（见 [`Files::await_ready`]）
     pending: watch::Sender<Option<u32>>,
     notices: Mutex<Option<mpsc::UnboundedSender<FileNotice>>>,
+    pacer: FilePacer,
+    progress: broadcast::Sender<TransferProgressEvent>,
+    managed_offers: broadcast::Sender<RemoteOffer>,
     closed: watch::Sender<bool>,
+}
+
+/// 节流实时进度上报（每 >= 100 ms 上报一次，完成/失败/取消立即必报）与瞬时速率计算
+pub(super) struct ProgressTracker {
+    clip: u32,
+    fetch: u32,
+    job_id: Option<u64>,
+    direction: TransferDirection,
+    file_name: String,
+    total_bytes: u64,
+    started_at: Instant,
+    last_emit: Option<Instant>,
+    last_bytes: u64,
+    speed_bps: u64,
+    finished: bool,
+}
+
+impl ProgressTracker {
+    pub(super) fn new(
+        clip: u32,
+        fetch: u32,
+        job_id: Option<u64>,
+        direction: TransferDirection,
+        file_name: String,
+        total_bytes: u64,
+        initial_bytes: u64,
+    ) -> Self {
+        Self {
+            clip,
+            fetch,
+            job_id,
+            direction,
+            file_name,
+            total_bytes,
+            started_at: Instant::now(),
+            last_emit: None,
+            last_bytes: initial_bytes,
+            speed_bps: 0,
+            finished: false,
+        }
+    }
+
+    pub(super) fn update(&mut self, inner: &Inner, done_bytes: u64) {
+        if self.finished {
+            return;
+        }
+        let now = Instant::now();
+        let due = self
+            .last_emit
+            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(100));
+        if !due {
+            return;
+        }
+        let dt = self
+            .last_emit
+            .map_or_else(|| now.saturating_duration_since(self.started_at), |t| now.saturating_duration_since(t))
+            .as_secs_f64();
+        if dt > 0.0 {
+            let delta = done_bytes.saturating_sub(self.last_bytes) as f64;
+            let inst = delta / dt;
+            self.speed_bps = if self.speed_bps == 0 {
+                inst.round() as u64
+            } else {
+                (self.speed_bps as f64 * 0.5 + inst * 0.5).round() as u64
+            };
+        }
+        self.last_emit = Some(now);
+        self.last_bytes = done_bytes;
+        inner.emit_progress(TransferProgressEvent {
+            clip: self.clip,
+            fetch: self.fetch,
+            job_id: self.job_id,
+            direction: self.direction,
+            file_name: self.file_name.clone(),
+            done_bytes,
+            total_bytes: self.total_bytes,
+            speed_bps: self.speed_bps,
+            state: FsTransferState::Active,
+            error: None,
+        });
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        inner: &Inner,
+        done_bytes: u64,
+        state: FsTransferState,
+        error: Option<FileError>,
+    ) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        let dt = self.started_at.elapsed().as_secs_f64();
+        let avg_bps = if dt > 0.0 && done_bytes > 0 {
+            (done_bytes as f64 / dt).round() as u64
+        } else {
+            self.speed_bps
+        };
+        inner.emit_progress(TransferProgressEvent {
+            clip: self.clip,
+            fetch: self.fetch,
+            job_id: self.job_id,
+            direction: self.direction,
+            file_name: self.file_name.clone(),
+            done_bytes,
+            total_bytes: self.total_bytes,
+            speed_bps: if state == FsTransferState::Completed {
+                avg_bps
+            } else {
+                self.speed_bps
+            },
+            state,
+            error,
+        });
+    }
 }
 
 impl Files {
@@ -112,6 +236,8 @@ impl Files {
         files: LaneStreams,
     ) -> (Self, OwnedTask<()>) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let (progress, _) = broadcast::channel(128);
+        let (managed_offers, _) = broadcast::channel(32);
         let inner = Arc::new(Inner {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             session_id,
@@ -124,10 +250,48 @@ impl Files {
             remote: Mutex::default(),
             pending: watch::Sender::new(None),
             notices: Mutex::default(),
+            pacer: FilePacer::default(),
+            progress,
+            managed_offers,
             closed: watch::Sender::new(false),
         });
         let task = OwnedTask(tokio::spawn(fetch::accept(inner.clone(), files)));
         (Self(inner), task)
+    }
+
+    /// 注入视频排队观测回调，供 `FilePacer` 动态让路
+    pub fn set_flow_probe(&self, probe: FlowProbe) {
+        self.0.pacer.set_probe(probe);
+    }
+
+    /// 更新背景文件流限速档位
+    pub fn set_rate_limit(&self, limit: FileRateLimit) {
+        self.0.pacer.set_limit(limit);
+    }
+
+    pub fn rate_limit(&self) -> FileRateLimit {
+        self.0.pacer.limit()
+    }
+
+    /// 订阅本地/远端文件实时传输进度（悬浮卡片与队列 UI 共用）
+    pub fn progress(&self) -> broadcast::Receiver<TransferProgressEvent> {
+        self.0.progress.subscribe()
+    }
+
+    /// 订阅独立文件管理器收到的受管传输公告（与剪贴板彻底隔离）
+    pub fn managed_offers(&self) -> broadcast::Receiver<RemoteOffer> {
+        self.0.managed_offers.subscribe()
+    }
+
+    /// 按公告编号取回独立文件管理器收到的受管公告
+    pub fn managed_offer(&self, clip: u32) -> Option<RemoteOffer> {
+        fetch::managed_offer(&self.0, clip)
+    }
+
+    /// 取消指定 `job_id` 关联的所有活跃发送/接收任务
+    pub fn cancel_job(&self, job_id: u64) {
+        serve::cancel_job(&self.0, job_id);
+        fetch::cancel_job(&self.0, job_id);
     }
 
     /// 值得告诉用户的事（只能取一次；控制端交给界面）
@@ -140,13 +304,18 @@ impl Files {
     /// 本机剪贴板里有了这些文件：公告给对方（之前的公告作废，正在取的照样给完）。返回公告的编号；
     /// 一项都没有时不公告（`None`）
     pub fn offer(&self, provider: Arc<dyn Provider>) -> Option<u32> {
-        serve::offer(&self.0, provider, false)
+        serve::offer(&self.0, provider, false, None)
+    }
+
+    /// 独立文件管理器发起受管文件传输公告：不写入或覆盖系统剪贴板状态，独立槽位隔离
+    pub fn offer_managed(&self, provider: Arc<dyn Provider>, job_id: u64) -> Option<u32> {
+        serve::offer(&self.0, provider, false, Some(job_id))
     }
 
     /// 复制的是图片本身。与普通文件走相同的加密、流控和中转限额，但不用临时文件。
     pub fn offer_image(&self, png: bytes::Bytes) -> Option<u32> {
         let image = image::Png::new(png)?;
-        serve::offer(&self.0, Arc::new(image), true)
+        serve::offer(&self.0, Arc::new(image), true, None)
     }
 
     /// 本机剪贴板换成了别的（文字、清空了）：之前的公告不再是最新的（正在取的照样给完）
@@ -178,7 +347,22 @@ impl Files {
             return None;
         }
         match msg {
-            FileMsg::Offer { clip, items, png } => {
+            FileMsg::Offer {
+                clip,
+                items,
+                png: _,
+                job_id: Some(job_id),
+            } => {
+                let offer = fetch::offered_managed(&self.0, clip, items, job_id);
+                let _ = self.0.managed_offers.send(offer);
+                return None;
+            }
+            FileMsg::Offer {
+                clip,
+                items,
+                png,
+                job_id: None,
+            } => {
                 return Some(fetch::offered(&self.0, clip, items, png));
             }
             FileMsg::Ready { clip } => {
@@ -270,6 +454,10 @@ impl Inner {
                 error,
             });
         }
+    }
+
+    fn emit_progress(&self, ev: TransferProgressEvent) {
+        let _ = self.progress.send(ev);
     }
 
     fn is_closed(&self) -> bool {

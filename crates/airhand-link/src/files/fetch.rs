@@ -6,14 +6,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use airhand_proto::SessionLane;
-use airhand_proto::files::{FileEntry, FileError, FileMsg, MAX_FETCHES, WINDOW, reset};
+use airhand_proto::files::{
+    FileEntry, FileError, FileMsg, MAX_FETCHES, WINDOW, WINDOW_RELAY, reset,
+};
 use bytes::Bytes;
 use quinn::{ReadError, RecvStream, VarInt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tracing::debug;
 
-use super::Inner;
+use super::{FsTransferState, Inner, ProgressTracker, TransferDirection};
 use crate::lanes::LaneStreams;
 use crate::secure::Opener;
 use crate::wire::{WireError, read_packet};
@@ -24,13 +26,17 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_TIMEOUT: Duration = Duration::from_secs(30);
 /// 取到一半连接断了（直连断了、换了路）：从断的地方再取，最多这么多次
 const RETRIES: u8 = 3;
-/// 最多记着这么多个对方的公告（最新的和之前的：本机程序可能还在从之前的那个读）
+/// 最多记着这么多个对方的剪贴板公告（最新的和之前的：本机程序可能还在从之前的那个读）
 const KEEP_OFFERS: usize = 2;
+/// 最多记着这么多个对方的独立文件管理器受管公告（与剪贴板彻底隔离）
+const KEEP_MANAGER_OFFERS: usize = 8;
 
 /// 对方给的东西、本端在取的
 pub(super) struct Remote {
-    /// 对方的公告（编号），最新的在后面
+    /// 对方的剪贴板公告（编号），最新的在后面
     offers: VecDeque<u32>,
+    /// 对方的独立文件管理器受管公告
+    manager_offers: VecDeque<RemoteOffer>,
     /// 最新的公告已经被对方的文字取代了
     cleared: bool,
     next_req: u32,
@@ -45,6 +51,7 @@ impl Default for Remote {
     fn default() -> Self {
         Self {
             offers: VecDeque::new(),
+            manager_offers: VecDeque::new(),
             cleared: false,
             next_req: 0,
             lists: HashMap::new(),
@@ -60,6 +67,7 @@ type Page = Result<(Vec<FileEntry>, Option<u32>), FileError>;
 
 /// 一次取用：文件流到了以后交给谁
 struct Slot {
+    job_id: Option<u64>,
     /// 文件流到了时取走（只能有一条）
     opener: Option<Opener>,
     tx: mpsc::Sender<Delivery>,
@@ -72,14 +80,16 @@ enum Delivery {
     Data(Bytes),
     /// 内容都到了
     End,
+    Cancelled,
     Error(FileError),
 }
 
-/// 对方的公告：平台把它放进本机剪贴板，本机有程序粘贴时从这里列目录、取文件。复制出来的是同一个
+/// 对方的公告：平台把它放进本机剪贴板（或独立文件管理器受管下载），本机有程序粘贴/拉取时从这里列目录、取文件。复制出来的是同一个
 #[derive(Clone)]
 pub struct RemoteOffer {
     inner: Arc<Inner>,
     clip: u32,
+    job_id: Option<u64>,
     items: Arc<Vec<FileEntry>>,
     png: bool,
 }
@@ -100,6 +110,19 @@ impl PartialEq for RemoteOffer {
     }
 }
 
+fn filter_offer_items(items: Vec<FileEntry>) -> Vec<FileEntry> {
+    // 名称不合规矩的、重名的不要（给的一方不该发这样的）
+    let mut seen = std::collections::HashSet::new();
+    items
+        .into_iter()
+        .filter(|i| {
+            i.path.len() == 1
+                && airhand_proto::files::valid_name(&i.path[0])
+                && seen.insert(i.path[0].clone())
+        })
+        .collect()
+}
+
 pub(super) fn offered(
     inner: &Arc<Inner>,
     clip: u32,
@@ -107,16 +130,7 @@ pub(super) fn offered(
     png: bool,
 ) -> RemoteOffer {
     let png = png && items.len() == 1;
-    // 名称不合规矩的、重名的不要（给的一方不该发这样的）
-    let mut seen = std::collections::HashSet::new();
-    let items: Vec<_> = items
-        .into_iter()
-        .filter(|i| {
-            i.path.len() == 1
-                && airhand_proto::files::valid_name(&i.path[0])
-                && seen.insert(i.path[0].clone())
-        })
-        .collect();
+    let items = filter_offer_items(items);
     let mut r = inner.remote.lock().unwrap();
     r.offers.push_back(clip);
     while r.offers.len() > KEEP_OFFERS {
@@ -132,9 +146,51 @@ pub(super) fn offered(
     RemoteOffer {
         inner: inner.clone(),
         clip,
+        job_id: None,
         items: Arc::new(items),
         png,
     }
+}
+
+pub(super) fn offered_managed(
+    inner: &Arc<Inner>,
+    clip: u32,
+    items: Vec<FileEntry>,
+    job_id: u64,
+) -> RemoteOffer {
+    let items = filter_offer_items(items);
+    let offer = RemoteOffer {
+        inner: inner.clone(),
+        clip,
+        job_id: Some(job_id),
+        items: Arc::new(items),
+        png: false,
+    };
+    let mut r = inner.remote.lock().unwrap();
+    r.manager_offers.push_back(offer.clone());
+    while r.manager_offers.len() > KEEP_MANAGER_OFFERS {
+        r.manager_offers.pop_front();
+    }
+    drop(r);
+    debug!(
+        clip,
+        job_id,
+        items = offer.items.len(),
+        "the peer offered managed files"
+    );
+    offer
+}
+
+pub(super) fn managed_offer(inner: &Inner, clip: u32) -> Option<RemoteOffer> {
+    inner
+        .remote
+        .lock()
+        .unwrap()
+        .manager_offers
+        .iter()
+        .rev()
+        .find(|o| o.clip == clip)
+        .cloned()
 }
 
 pub(super) fn cleared(inner: &Inner) {
@@ -163,9 +219,28 @@ pub(super) fn failed(inner: &Inner, fetch: u32, error: FileError) {
     }
 }
 
+pub(super) fn cancel_job(inner: &Arc<Inner>, job_id: u64) {
+    let cancelled: Vec<(u32, mpsc::Sender<Delivery>)> = {
+        let mut r = inner.remote.lock().unwrap();
+        let ids: Vec<u32> = r
+            .slots
+            .iter()
+            .filter_map(|(&fetch, s)| (s.job_id == Some(job_id)).then_some(fetch))
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| r.slots.remove(&id).map(|s| (id, s.tx)))
+            .collect()
+    };
+    for (fetch, tx) in cancelled {
+        let _ = tx.try_send(Delivery::Cancelled);
+        inner.send(FileMsg::Cancel { fetch });
+    }
+}
+
 pub(super) fn close(inner: &Inner) {
     let mut r = inner.remote.lock().unwrap();
     r.lists.clear();
+    r.manager_offers.clear();
     for (_, s) in r.slots.drain() {
         let _ = s.tx.try_send(Delivery::Error(FileError::Closed));
     }
@@ -176,6 +251,16 @@ impl RemoteOffer {
     /// 公告的编号
     pub fn clip(&self) -> u32 {
         self.clip
+    }
+
+    /// 独立文件管理器任务 ID；剪贴板公告为 `None`
+    pub fn job_id(&self) -> Option<u64> {
+        self.job_id
+    }
+
+    /// 是否为独立文件管理器受管传输（不经过系统剪贴板）
+    pub fn is_managed(&self) -> bool {
+        self.job_id.is_some()
     }
 
     /// 这个进程里不重复的编号（会话和公告的编号）：平台认出剪贴板里放的是不是它
@@ -200,6 +285,9 @@ impl RemoteOffer {
 
     /// 还是对方剪贴板里最新的东西（对方之后又复制了别的就不是了；正在读的照样读得完）
     pub fn is_current(&self) -> bool {
+        if self.job_id.is_some() {
+            return false;
+        }
         let r = self.inner.remote.lock().unwrap();
         !r.cleared && r.offers.back() == Some(&self.clip) && !self.inner.is_closed()
     }
@@ -275,12 +363,14 @@ impl RemoteOffer {
         RemoteFile {
             inner: self.inner.clone(),
             clip: self.clip,
+            job_id: self.job_id,
             path,
             size,
             mtime,
             pos: 0,
             active: None,
             retries: 0,
+            tracker: None,
         }
     }
 }
@@ -290,6 +380,7 @@ impl RemoteOffer {
 pub struct RemoteFile {
     inner: Arc<Inner>,
     clip: u32,
+    job_id: Option<u64>,
     path: Vec<String>,
     size: u64,
     mtime: Option<u64>,
@@ -297,6 +388,7 @@ pub struct RemoteFile {
     pos: u64,
     active: Option<Active>,
     retries: u8,
+    tracker: Option<ProgressTracker>,
 }
 
 /// 正在取的一次
@@ -330,6 +422,14 @@ impl RemoteFile {
         self.pos = pos.min(self.size);
     }
 
+    fn window(&self) -> u64 {
+        if self.inner.paths.direct().is_some() {
+            WINDOW
+        } else {
+            WINDOW_RELAY
+        }
+    }
+
     /// 读到 `out` 里，返回读了多少（0：到末尾了）。要等对方的数据
     pub async fn read(&mut self, out: &mut [u8]) -> Result<usize, FileError> {
         if out.is_empty() || self.pos >= self.size {
@@ -354,12 +454,19 @@ impl RemoteFile {
                     // 读完了：让出同时取的名额（本机程序可能还开着这个文件）
                     let done = self.active.take().expect("reading from it");
                     self.inner.remote.lock().unwrap().slots.remove(&done.fetch);
+                    if let Some(t) = self.tracker.as_mut() {
+                        t.finish(&self.inner, self.size, FsTransferState::Completed, None);
+                    }
                     return Ok(n);
                 }
+                if let Some(t) = self.tracker.as_mut() {
+                    t.update(&self.inner, self.pos);
+                }
+                let w = self.window();
                 let a = self.active.as_mut().expect("reading from it");
                 // 读走了一半的额度：再给一个窗口
-                if a.granted < self.size && a.granted - a.at < WINDOW / 2 {
-                    a.granted = (a.at + WINDOW).min(self.size);
+                if a.granted < self.size && a.granted - a.at < w / 2 {
+                    a.granted = (a.at + w).min(self.size);
                     self.inner.send(FileMsg::Credit {
                         fetch: a.fetch,
                         until: a.granted,
@@ -367,16 +474,23 @@ impl RemoteFile {
                 }
                 return Ok(n);
             }
-            let error = match a.rx.recv().await {
+            let (error, cancelled) = match a.rx.recv().await {
                 Some(Delivery::Data(b)) => {
                     a.buf = b;
                     continue;
                 }
+                Some(Delivery::Cancelled) => (FileError::Closed, true),
                 // 流结束了却还没到末尾（不会：收的一方核对过长度），或者取用被收掉了
-                Some(Delivery::End) | None => FileError::Closed,
-                Some(Delivery::Error(e)) => e,
+                Some(Delivery::End) | None => (FileError::Closed, false),
+                Some(Delivery::Error(e)) => (e, false),
             };
             self.cancel();
+            if cancelled {
+                if let Some(t) = self.tracker.as_mut() {
+                    t.finish(&self.inner, self.pos, FsTransferState::Cancelled, None);
+                }
+                return Err(error);
+            }
             // 连接出了问题（直连断了）、对方忙：从这里再取
             let retry = matches!(error, FileError::Closed | FileError::Busy)
                 && self.retries < RETRIES
@@ -385,9 +499,12 @@ impl RemoteFile {
                 debug!(
                     name = self.name(),
                     ?error,
-                    "reading a clipboard file failed"
+                    "reading a file failed"
                 );
                 self.inner.notice(self.name(), error);
+                if let Some(t) = self.tracker.as_mut() {
+                    t.finish(&self.inner, self.pos, FsTransferState::Failed, Some(error));
+                }
                 return Err(error);
             }
             self.retries += 1;
@@ -411,8 +528,9 @@ impl RemoteFile {
         if self.inner.is_closed() {
             return Err(FileError::Closed);
         }
+        let w = self.window();
         let (tx, rx) = mpsc::channel((WINDOW as usize).div_ceil(airhand_proto::files::CHUNK) + 4);
-        let until = (self.pos + WINDOW).min(self.size);
+        let until = (self.pos + w).min(self.size);
         let fetch = {
             let mut r = self.inner.remote.lock().unwrap();
             r.next_fetch = r.next_fetch.wrapping_add(1).max(1);
@@ -420,6 +538,7 @@ impl RemoteFile {
             r.slots.insert(
                 fetch,
                 Slot {
+                    job_id: self.job_id,
                     opener: Some(self.inner.keys.opener(fetch)),
                     tx,
                     expected: self.size - self.pos,
@@ -427,6 +546,17 @@ impl RemoteFile {
             );
             fetch
         };
+        if self.tracker.is_none() {
+            self.tracker = Some(ProgressTracker::new(
+                self.clip,
+                fetch,
+                self.job_id,
+                TransferDirection::Receive,
+                self.name().to_string(),
+                self.size,
+                self.pos,
+            ));
+        }
         self.inner.send(FileMsg::Fetch {
             fetch,
             clip: self.clip,
@@ -460,7 +590,11 @@ impl RemoteFile {
 
 impl Drop for RemoteFile {
     fn drop(&mut self) {
+        let was_active = self.active.is_some() && self.pos < self.size;
         self.cancel();
+        if was_active && let Some(t) = self.tracker.as_mut() {
+            t.finish(&self.inner, self.pos, FsTransferState::Cancelled, None);
+        }
     }
 }
 

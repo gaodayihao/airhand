@@ -214,6 +214,8 @@ impl Platform for Phone {
             Request::Terminal(_) => {}
             // 手机端不做 Windows 锁屏一键登录
             Request::Unlock(_) => {}
+            // 独立文件管理器服务在后续任务按需接入
+            Request::FileManager(_) => {}
         }
         Ok(())
     }

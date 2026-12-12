@@ -346,6 +346,12 @@ pub enum SessionEvent {
     },
     /// 被控端是否处于锁屏界面（UAC 弹窗不计入）
     LockState { locked: bool },
+    /// 独立文件管理器事件（见 `airhand_proto::fs`）
+    FileManager {
+        event: airhand_proto::fs::FsEvent,
+    },
+    /// 实时文件传输进度（剪贴板与独立文件管理器共用）
+    TransferProgress(crate::files::TransferProgressEvent),
     /// `retry=false` 表示对方主动断开，不应自动重连
     Closed { reason: Problem, retry: bool },
 }
@@ -582,6 +588,22 @@ pub(super) async fn run(
                 name: n.name,
                 error: n.error,
             });
+        }
+        std::future::pending::<()>().await
+    };
+    let mut file_progress = files.progress();
+    let progress_ui = ui.clone();
+    let progress_task = async move {
+        loop {
+            match file_progress.recv().await {
+                Ok(ev) => {
+                    if progress_ui.event(SessionEvent::TransferProgress(ev)).is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
         }
         std::future::pending::<()>().await
     };
@@ -950,6 +972,10 @@ pub(super) async fn run(
                 HostMsg::LockState { locked } => {
                     let _ = out.event(SessionEvent::LockState { locked });
                 }
+                HostMsg::FileManager(Some(event)) => {
+                    let _ = out.event(SessionEvent::FileManager { event });
+                }
+                HostMsg::FileManager(None) => {}
             }
         }
         #[allow(unreachable_code)]
@@ -1096,6 +1122,7 @@ pub(super) async fn run(
         () = direct => Ok(()),
         () = mic => Ok(()),
         () = notices => Ok(()),
+        () = progress_task => Ok(()),
         () = pads => Ok(()),
         r = writer => r.and(Err(Problem::SessionEnded.into())),
         r = bulk_writer => r.and(Err(Problem::SessionEnded.into())),

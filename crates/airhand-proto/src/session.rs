@@ -177,6 +177,7 @@ use serde::{Deserialize, Serialize};
 use crate::SessionLane;
 use crate::cbor::open_enum;
 use crate::files::FileMsg;
+use crate::fs::{FsEvent, FsRequest};
 use crate::terminal::{TermEvent, TermRequest};
 
 /// 被控端 → 控制端。变体的编号是线上的类型，不能改、不能复用。走哪条通道见模块说明
@@ -302,6 +303,9 @@ pub enum HostMsg {
         #[n(1)]
         detail: Option<String>,
     },
+    /// 独立文件管理器事件（见 [`crate::fs`]）。不认识的（对方版本新增的）是 `None`：跳过
+    #[n(20)]
+    FileManager(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<FsEvent>),
 }
 
 open_enum! {
@@ -459,8 +463,9 @@ impl HostMsg {
     pub fn lane(&self) -> SessionLane {
         match self {
             HostMsg::Files(Some(m)) => m.lane(),
+            HostMsg::FileManager(Some(e)) => e.lane(),
             HostMsg::CursorImage { .. } | HostMsg::Clipboard { .. } => SessionLane::Bulk,
-            HostMsg::Files(None) => SessionLane::Control,
+            HostMsg::Files(None) | HostMsg::FileManager(None) => SessionLane::Control,
             HostMsg::Hello(_)
             | HostMsg::Displays { .. }
             | HostMsg::Notice(_)
@@ -882,6 +887,9 @@ pub enum ControllerMsg {
         #[n(2)]
         lock_on_end: bool,
     },
+    /// 独立文件管理器请求（见 [`crate::fs`]）。不认识的（对方版本新增的）是 `None`：跳过
+    #[n(17)]
+    FileManager(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<FsRequest>),
 }
 
 impl std::fmt::Debug for ControllerMsg {
@@ -928,6 +936,7 @@ impl std::fmt::Debug for ControllerMsg {
                 .field("restore_audio_on_end", restore_audio_on_end)
                 .field("lock_on_end", lock_on_end)
                 .finish(),
+            Self::FileManager(req) => f.debug_tuple("FileManager").field(req).finish(),
         }
     }
 }
@@ -937,6 +946,8 @@ impl ControllerMsg {
         match self {
             Self::Files(Some(m)) => m.lane(),
             Self::Files(None) => SessionLane::Control,
+            Self::FileManager(Some(r)) => r.lane(),
+            Self::FileManager(None) => SessionLane::Control,
             Self::Clipboard { .. } => SessionLane::Bulk,
             Self::Input { .. }
             | Self::Settings(_)
@@ -1745,6 +1756,49 @@ mod tests {
         assert!(matches!(
             back,
             ControllerMsg::Unlock { ref password } if password == "super-secret-password"
+        ));
+
+        // 独立文件管理器消息：目录浏览走大块通道，请求/回执走控制通道
+        let fs_req = ControllerMsg::FileManager(Some(FsRequest::ListDir {
+            req: 7,
+            path: "C:\\Users".into(),
+            cursor: None,
+        }));
+        assert_eq!(fs_req.lane(), SessionLane::Control);
+        let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&fs_req).unwrap()).unwrap();
+        assert!(matches!(
+            back,
+            ControllerMsg::FileManager(Some(FsRequest::ListDir {
+                req: 7,
+                ref path,
+                cursor: None,
+            })) if path == "C:\\Users"
+        ));
+
+        let fs_ev = HostMsg::FileManager(Some(FsEvent::DirPage {
+            req: 7,
+            path: "C:\\Users".into(),
+            parent: Some("C:\\".into()),
+            entries: vec![],
+            next_cursor: None,
+            total: 0,
+            error: None,
+            detail: None,
+        }));
+        assert_eq!(fs_ev.lane(), SessionLane::Bulk);
+        let back: HostMsg = minicbor::decode(&minicbor::to_vec(&fs_ev).unwrap()).unwrap();
+        assert!(matches!(
+            back,
+            HostMsg::FileManager(Some(FsEvent::DirPage {
+                req: 7,
+                ref path,
+                parent: Some(ref parent),
+                ref entries,
+                next_cursor: None,
+                total: 0,
+                error: None,
+                detail: None,
+            })) if path == "C:\\Users" && parent == "C:\\" && entries.is_empty()
         ));
 
         // 按钮不认识的输入事件：解得出来，被控端不执行

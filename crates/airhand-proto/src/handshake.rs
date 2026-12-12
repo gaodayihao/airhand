@@ -242,6 +242,9 @@ pub struct ControllerIntro {
     /// 远程结束后是否锁屏
     #[cbor(n(12), skip_if = "crate::session::is_false")]
     pub lock_on_end: bool,
+    /// 请求无画面独立文件传输会话（不采屏、不采音、不开隐私屏、不自动静音）
+    #[cbor(n(13), skip_if = "crate::session::is_false")]
+    pub file_transfer: bool,
 }
 
 /// 被控端的决定（加密，见 [`HandshakeReply::verdict`]）。
@@ -264,6 +267,8 @@ open_enum! {
         PairingRequired = 1 => "pairingRequired",
         /// 要的是终端会话（[`ControllerIntro::terminal`]），被控端不提供终端：平台不支持，或者本机用户没有允许
         TerminalUnavailable = 2 => "terminalUnavailable",
+        /// 要的是独立文件传输会话（[`ControllerIntro::file_transfer`]），被控端未开启文件传输
+        FileTransferUnavailable = 3 => "fileTransferUnavailable",
     }
 }
 
@@ -373,6 +378,7 @@ mod tests {
             host_mute: true,
             restore_audio_on_end: true,
             lock_on_end: false,
+            file_transfer: true,
         };
         let bytes = minicbor::to_vec(&intro).unwrap();
         let back: ControllerIntro = minicbor::decode(&bytes).unwrap();

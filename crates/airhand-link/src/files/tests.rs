@@ -206,6 +206,7 @@ async fn only_bounded_single_file_image_offers_can_be_fetched_as_images() {
                 clip: 2,
                 items,
                 png: true,
+                job_id: None,
             })
             .unwrap();
         assert!(offer.image().is_none());
@@ -455,4 +456,102 @@ async fn blocking_reads_from_a_platform_thread() {
         .unwrap()
         .unwrap();
     assert!(got == data);
+}
+
+/// 独立文件管理器公告（`offer_managed`）与剪贴板公告（`offer`）互不覆盖、互不干扰，也不污染剪贴板。
+#[tokio::test]
+async fn manager_offers_and_clipboard_offers_do_not_evict_each_other() {
+    let t = Temp::new("isolated-offers");
+    let clip_path = t.0.join("clip.txt");
+    let mgr_path = t.0.join("mgr.bin");
+    std::fs::write(&clip_path, b"clipboard-data").unwrap();
+    let mgr_data = content(128 * 1024, 11);
+    std::fs::write(&mgr_path, &mgr_data).unwrap();
+
+    let mut pair = pair(None).await;
+    let mut managed_rx = pair.taker.managed_offers();
+    let mut giver_progress = pair.giver.progress();
+    let mut taker_progress = pair.taker.progress();
+
+    // 1. 先发一个剪贴板公告
+    let clip_id = pair
+        .giver
+        .offer(Arc::new(LocalFs::new(std::slice::from_ref(&clip_path))))
+        .unwrap();
+    let clip_offer = next_offer(&mut pair).await;
+    assert_eq!(clip_offer.clip(), clip_id);
+    assert!(!clip_offer.is_managed());
+
+    // 2. 连发 8 次独立文件管理器公告：绝对不能把剪贴板公告挤掉，也不应触发对端剪贴板 `offers` 通道
+    let mut mgr_clips = Vec::new();
+    for job_id in 100..108 {
+        let c = pair
+            .giver
+            .offer_managed(Arc::new(LocalFs::new(std::slice::from_ref(&mgr_path))), job_id)
+            .unwrap();
+        mgr_clips.push((job_id, c));
+        let received = tokio::time::timeout(Duration::from_secs(5), managed_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received.clip(), c);
+        assert_eq!(received.job_id(), Some(job_id));
+        assert!(received.is_managed());
+        assert!(!received.is_current());
+        assert!(pair.taker.managed_offer(c).is_some());
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), pair.offers.recv())
+            .await
+            .is_err(),
+        "managed offers must never enter clipboard offers channel"
+    );
+
+    // 3. 之前的剪贴板公告仍然有效、未过期
+    assert!(clip_offer.is_current());
+    let clip_item = &clip_offer.items()[0];
+    assert_eq!(
+        read_all(&mut clip_offer.open(clip_item.path.clone(), clip_item.size, clip_item.mtime))
+            .await
+            .unwrap(),
+        b"clipboard-data"
+    );
+
+    // 4. 取回第一个受管公告，验证内容完整且双方均上报 Completed 进度事件
+    let (first_job, first_mgr_clip) = mgr_clips[0];
+    let mgr_offer = pair.taker.managed_offer(first_mgr_clip).unwrap();
+    let mgr_item = &mgr_offer.items()[0];
+    let got = read_all(&mut mgr_offer.open(mgr_item.path.clone(), mgr_item.size, mgr_item.mtime))
+        .await
+        .unwrap();
+    assert_eq!(got, mgr_data);
+
+    async fn wait_completed(
+        rx: &mut tokio::sync::broadcast::Receiver<TransferProgressEvent>,
+        dir: TransferDirection,
+        job: u64,
+    ) -> TransferProgressEvent {
+        tokio::time::timeout(Duration::from_secs(5), async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev)
+                        if ev.direction == dir
+                            && ev.job_id == Some(job)
+                            && ev.state == FsTransferState::Completed =>
+                    {
+                        return ev;
+                    }
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(e) => panic!("progress channel closed: {e}"),
+                }
+            }
+        })
+        .await
+        .expect("expected Completed progress event")
+    }
+    let s_ev = wait_completed(&mut giver_progress, TransferDirection::Send, first_job).await;
+    assert_eq!(s_ev.done_bytes, mgr_data.len() as u64);
+    let r_ev = wait_completed(&mut taker_progress, TransferDirection::Receive, first_job).await;
+    assert_eq!(r_ev.done_bytes, mgr_data.len() as u64);
 }

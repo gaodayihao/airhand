@@ -64,6 +64,11 @@ pub trait Acks: Send + Sync + 'static {
     fn feedback(&self, stream: u8, fb: airhand_proto::session::VideoReport) {
         let _ = (stream, fb);
     }
+
+    /// 供背景文件流 `FilePacer` 读取实时视频排队与活跃状态快照
+    fn flow_snapshot(&self) -> crate::files::FlowSnapshot {
+        crate::files::FlowSnapshot::inactive()
+    }
 }
 
 /// 每一路画面一个在途控制和码率（[`crate::flow::Flow`]，桌面版的 [`Acks`]）：一共 `airhand_proto::MAX_STREAMS` 个，
@@ -90,6 +95,25 @@ impl Flows {
     pub fn iter(&self) -> impl Iterator<Item = &Arc<crate::flow::Flow>> {
         self.0.iter()
     }
+
+    /// 聚合各路视频流的最近发送时间与排队时延，供 `FilePacer` 动态让路
+    pub fn snapshot(&self) -> crate::files::FlowSnapshot {
+        let now = std::time::Instant::now();
+        let mut video_active = false;
+        let mut max_queue_ms = 0.0_f64;
+        for f in self.iter() {
+            if let Some(at) = f.last_sent()
+                && now.saturating_duration_since(at) <= Duration::from_millis(500)
+            {
+                video_active = true;
+                max_queue_ms = max_queue_ms.max(f.queue_ms());
+            }
+        }
+        crate::files::FlowSnapshot {
+            video_active,
+            max_queue_ms,
+        }
+    }
 }
 
 impl Acks for Flows {
@@ -113,6 +137,10 @@ impl Acks for Flows {
         if let Some(f) = self.get(stream) {
             f.feedback(fb);
         }
+    }
+
+    fn flow_snapshot(&self) -> crate::files::FlowSnapshot {
+        self.snapshot()
     }
 }
 
@@ -170,6 +198,8 @@ pub enum Request {
         restore_audio_on_end: bool,
         lock_on_end: bool,
     },
+    /// 独立文件管理器请求（见 `airhand_proto::fs`）
+    FileManager(airhand_proto::fs::FsRequest),
 }
 
 impl std::fmt::Debug for Request {
@@ -200,6 +230,7 @@ impl std::fmt::Debug for Request {
                 .field("restore_audio_on_end", restore_audio_on_end)
                 .field("lock_on_end", lock_on_end)
                 .finish(),
+            Self::FileManager(req) => f.debug_tuple("FileManager").field(req).finish(),
         }
     }
 }
@@ -428,6 +459,11 @@ where
             files: io.files.clone(),
         },
     );
+    let acks = platform.acks();
+    if let Some(files) = &io.files {
+        let probe = acks.clone();
+        files.set_flow_probe(Arc::new(move || probe.flow_snapshot()));
+    }
     // 终端会话的终端：会话任务被中止时随之放开（算断掉的，留着等控制端接回来）
     let mut terms = admitted
         .terminal
@@ -438,6 +474,7 @@ where
         session_id,
         &admitted,
         &mut platform,
+        acks,
         &out,
         &mut io.incoming,
         &mut kick,
@@ -467,6 +504,7 @@ async fn drive<P: Platform>(
     session_id: u64,
     admitted: &Admitted,
     platform: &mut P,
+    acks: Arc<dyn Acks>,
     out: &Outbox,
     incoming: &mut ControllerReceiver,
     kick: &mut watch::Receiver<ByeReason>,
@@ -479,7 +517,7 @@ async fn drive<P: Platform>(
         out.send(&HostMsg::Bye(*kick.borrow_and_update()))?;
         return Ok(());
     }
-    incoming.set_acks(platform.acks());
+    incoming.set_acks(acks);
     if let Some(mic) = platform.mic() {
         incoming.set_mic(mic);
     }
@@ -668,6 +706,7 @@ mod tests {
             restore_audio_on_end: false,
             lock_on_end: false,
             terminal: false,
+            file_transfer: false,
         }
     }
 
@@ -698,10 +737,12 @@ mod tests {
         let task = tokio::spawn(async move {
             let _bulk = _bulk;
             let mut writer = Writer(OwnedTask(tokio::spawn(std::future::pending())));
+            let acks = platform.acks();
             drive(
                 7,
                 &admitted(admission),
                 &mut platform,
+                acks,
                 &out,
                 &mut incoming,
                 &mut kick_rx,

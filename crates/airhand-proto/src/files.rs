@@ -57,10 +57,13 @@ use crate::handshake::SEAL_OVERHEAD;
 pub const MAX_CLIPBOARD_PNG: usize = 32 * 1024 * 1024;
 
 /// 文件流上一帧最多这么多字节的内容
-pub const CHUNK: usize = 256 * 1024;
+pub const CHUNK: usize = 64 * 1024;
 
-/// 取的一方一次给多少额度：给的一方没被读走的最多这么多（中转上为一次取用最多积压这么多）
-pub const WINDOW: u64 = 2 * 1024 * 1024;
+/// 取的一方一次给多少额度（直连）：给的一方没被读走的最多这么多
+pub const WINDOW: u64 = 1024 * 1024;
+
+/// 取的一方一次给多少额度（经中转）：半窗口防止中转队列积压拥塞
+pub const WINDOW_RELAY: u64 = 512 * 1024;
 
 /// 取的一方同时最多取这么多个文件（本机几个程序同时在读时），多的排队
 pub const MAX_FETCHES: usize = 4;
@@ -183,6 +186,9 @@ pub enum FileMsg {
         /// 图片剪贴板；不认识这个字段的接收端仍可照常粘贴 / 保存 PNG 文件。
         #[cbor(n(2), default, skip_if = "crate::session::is_false")]
         png: bool,
+        /// 非空表示由独立文件管理器发起的受管传输（与系统剪贴板彻底隔离）
+        #[cbor(n(3), default, skip_if = "Option::is_none")]
+        job_id: Option<u64>,
     },
     /// 取的一方：公告放进本机剪贴板了（放不了也回答，别让对方一直等）
     #[n(1)]
@@ -320,7 +326,7 @@ mod tests {
         assert_eq!(wire_size(CHUNK as u64), 4 + 28 + CHUNK as u64);
         assert_eq!(wire_size(CHUNK as u64 + 1), 4 + 2 * 28 + CHUNK as u64 + 1);
         let fifty = 50 << 20;
-        assert_eq!(wire_size(fifty), 4 + 200 * 28 + fifty);
+        assert_eq!(wire_size(fifty), 4 + 800 * 28 + fifty);
     }
 
     #[test]
@@ -375,6 +381,7 @@ mod tests {
                 clip: 3,
                 items: vec![entry.clone()],
                 png: false,
+                job_id: None,
             },
             FileMsg::Ready { clip: 3 },
             FileMsg::List {
@@ -445,6 +452,7 @@ mod tests {
             clip: 5,
             items: items.clone(),
             png: true,
+            job_id: None,
         };
         let wire = minicbor::to_vec(&new).unwrap();
         assert_eq!(minicbor::decode::<FileMsg>(&wire).unwrap(), new);
@@ -463,8 +471,25 @@ mod tests {
             FileMsg::Offer {
                 clip,
                 items,
-                png: false
+                png: false,
+                job_id: None,
             }
+        );
+        let managed = FileMsg::Offer {
+            clip: 6,
+            items: vec![FileEntry {
+                path: vec!["doc.pdf".into()],
+                kind: FileKind::File,
+                size: 4096,
+                mtime: None,
+                target: None,
+            }],
+            png: false,
+            job_id: Some(42),
+        };
+        assert_eq!(
+            minicbor::decode::<FileMsg>(&minicbor::to_vec(&managed).unwrap()).unwrap(),
+            managed
         );
     }
 

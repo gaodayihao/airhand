@@ -316,6 +316,11 @@ pub enum Command {
         restore_audio_on_end: bool,
         lock_on_end: bool,
     },
+    /// 独立文件管理器操作（列目录 / 新建 / 重命名 / 删除 / 准备上传下载 / 取消 / 限速）
+    FileManager {
+        sid: u32,
+        req: airhand_proto::fs::FsRequest,
+    },
 }
 
 impl std::fmt::Debug for Command {
@@ -434,6 +439,11 @@ impl std::fmt::Debug for Command {
                 .field("restore_audio_on_end", restore_audio_on_end)
                 .field("lock_on_end", lock_on_end)
                 .finish(),
+            Self::FileManager { sid, req } => f
+                .debug_struct("FileManager")
+                .field("sid", sid)
+                .field("req", req)
+                .finish(),
         }
     }
 }
@@ -473,7 +483,8 @@ impl Command {
             | Command::TerminalAck { sid, .. }
             | Command::TerminalClose { sid, .. }
             | Command::Unlock { sid, .. }
-            | Command::SecurityConfig { sid, .. } => *sid,
+            | Command::SecurityConfig { sid, .. }
+            | Command::FileManager { sid, .. } => *sid,
         }
     }
 }
@@ -522,6 +533,9 @@ pub struct ConnectOptions {
     /// 终端会话（见模块说明的"远程终端"）：不要画面和声音，只开终端
     #[serde(default)]
     pub terminal: bool,
+    /// 无画面独立文件传输会话（见 `airhand_proto::fs`）：不采屏、不采音、不开隐私屏
+    #[serde(default)]
+    pub file_transfer: bool,
 }
 
 #[derive(Clone)]
@@ -659,6 +673,7 @@ impl ControllerService {
         intro.restore_audio_on_end = opts.restore_audio_on_end;
         intro.lock_on_end = opts.lock_on_end;
         intro.terminal = opts.terminal;
+        intro.file_transfer = opts.file_transfer;
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
             me: &self.inner.identity,
@@ -953,6 +968,27 @@ impl ControllerService {
                     lock_on_end,
                 },
             ),
+            Command::FileManager { sid, req } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if let airhand_proto::fs::FsRequest::SetRateLimit { limit } = req {
+                    s.files.set_rate_limit(limit);
+                } else if let airhand_proto::fs::FsRequest::CancelJob { job_id } = req {
+                    s.files.cancel_job(job_id);
+                }
+                let msg = ControllerMsg::FileManager(Some(req));
+                if msg.lane() == airhand_proto::SessionLane::Bulk {
+                    let b = framing::encode_with_spare(&msg, SEAL_OVERHEAD);
+                    if b.len() > airhand_proto::MAX_BULK_MSG {
+                        return Err(Problem::failed("file manager message exceeds bulk limit"));
+                    }
+                    s.bulk
+                        .try_send(Bytes::from(b))
+                        .map_err(|_| Problem::failed("session bulk queue is full"))?;
+                    return Ok(());
+                }
+                return s.tx.send(msg);
+            }
         };
         self.send(msg.0, msg.1)
     }

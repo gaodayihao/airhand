@@ -270,6 +270,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             restore_audio_on_end: true,
             lock_on_end: true,
             terminal: false,
+            file_transfer: false,
         },
     )
 }

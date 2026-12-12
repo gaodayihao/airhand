@@ -454,6 +454,7 @@ async fn e2e_roundtrip() {
             HostMsg::Terminal(_) => panic!("a terminal message in a desktop session"),
             HostMsg::LockState { .. } => {}
             HostMsg::SecurityState { .. } => {}
+            HostMsg::FileManager(_) => {}
             HostMsg::Notice(notice) => {
                 println!("提示: {notice:?}");
                 match notice.expect("同一个版本的提示都认识") {

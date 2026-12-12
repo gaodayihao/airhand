@@ -294,8 +294,12 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
             restore_audio_on_end,
             lock_on_end,
         },
-        // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
-        ControllerMsg::Direct(_) | ControllerMsg::Files(_) | ControllerMsg::Terminal(None) => {
+        ControllerMsg::FileManager(Some(req)) => Request::FileManager(req),
+        // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端/文件管理消息跳过
+        ControllerMsg::Direct(_)
+        | ControllerMsg::Files(_)
+        | ControllerMsg::Terminal(None)
+        | ControllerMsg::FileManager(None) => {
             return None;
         }
     })
@@ -360,6 +364,8 @@ pub struct Admitted {
     pub lock_on_end: bool,
     /// 终端会话（见 `airhand_proto::terminal`）：不要画面和声音，只开终端。被控端不提供终端时握手里就拒绝了
     pub terminal: bool,
+    /// 无画面独立文件传输会话（见 `airhand_proto::fs`）：不采屏、不采音、不开隐私屏。被控端未开启时握手里拒绝
+    pub file_transfer: bool,
 }
 
 impl HostStreams {
@@ -407,6 +413,7 @@ impl HostStreams {
             restore_audio_on_end: r.intro.restore_audio_on_end,
             lock_on_end: r.intro.lock_on_end,
             terminal: r.intro.terminal,
+            file_transfer: r.intro.file_transfer,
         };
         info!(
             session_id,
@@ -866,6 +873,12 @@ mod tests {
                 lock_on_end: true,
             })
         );
+        let fs_req = airhand_proto::fs::FsRequest::ListRoots { req: 9 };
+        assert_eq!(
+            request(ControllerMsg::FileManager(Some(fs_req.clone()))),
+            Some(Request::FileManager(fs_req))
+        );
+        assert_eq!(request(ControllerMsg::FileManager(None)), None);
         let wild = QualitySettings {
             fps: 0,
             ..QualitySettings::default()

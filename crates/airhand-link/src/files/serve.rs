@@ -22,11 +22,15 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tracing::debug;
 
-use super::{Inner, Provider, matches_offered_root};
+use super::{
+    FsTransferState, Inner, ProgressTracker, Provider, TransferDirection, matches_offered_root,
+};
 use crate::lanes::open_lane;
 
-/// 最多留着这么多个本端的公告（最新的和之前的：对方可能还在从之前的那个复制）
+/// 最多留着这么多个本端的剪贴板公告（最新的和之前的：对方可能还在从之前的那个复制）
 const KEEP_OFFERS: usize = 2;
+/// 最多留着这么多个本端的独立文件管理器受管公告（与剪贴板互不覆盖）
+const KEEP_MANAGER_OFFERS: usize = 8;
 /// 一个公告最多记着这么多棵列过的树（分页用）
 const KEEP_TREES: usize = 8;
 /// 一页列表最多这么多字节（估计的，远小于大块通道的上限）
@@ -38,7 +42,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Default)]
 pub(super) struct Local {
     next_clip: u32,
-    offers: VecDeque<Arc<Offer>>,
+    clipboard_offers: VecDeque<Arc<Offer>>,
+    manager_offers: VecDeque<Arc<Offer>>,
     /// 最近一次取用的编号（必须递增，见 `airhand_proto::files`）
     last_fetch: Option<u32>,
     serving: HashMap<u32, Serving>,
@@ -47,6 +52,7 @@ pub(super) struct Local {
 /// 本端的一个公告
 pub(super) struct Offer {
     clip: u32,
+    job_id: Option<u64>,
     provider: Arc<dyn Provider>,
     items: Vec<FileEntry>,
     /// 整个公告不超过中转的上限（第一次要经中转发时才算，见模块说明）
@@ -60,6 +66,7 @@ type Tree = (Vec<String>, bool, Arc<Vec<FileEntry>>);
 
 /// 正在给的一次取用
 struct Serving {
+    job_id: Option<u64>,
     credit: watch::Sender<u64>,
     cancel: watch::Sender<bool>,
     task: AbortHandle,
@@ -76,7 +83,12 @@ pub(super) struct Request {
     pub until: u64,
 }
 
-pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) -> Option<u32> {
+pub(super) fn offer(
+    inner: &Arc<Inner>,
+    provider: Arc<dyn Provider>,
+    png: bool,
+    job_id: Option<u64>,
+) -> Option<u32> {
     let mut items = provider.items();
     items.truncate(MAX_OFFER);
     // 公告是一条大块通道上的消息：太长的（成千上万个很长的名字）去掉后面的
@@ -91,21 +103,37 @@ pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) 
         let mut l = inner.local.lock().unwrap();
         l.next_clip = l.next_clip.wrapping_add(1).max(1);
         let clip = l.next_clip;
-        l.offers.push_back(Arc::new(Offer {
+        let offered = Arc::new(Offer {
             clip,
+            job_id,
             provider,
             items: items.clone(),
             relay_ok: OnceLock::new(),
             trees: Mutex::default(),
-        }));
-        while l.offers.len() > KEEP_OFFERS {
-            l.offers.pop_front();
+        });
+        if job_id.is_some() {
+            l.manager_offers.push_back(offered);
+            while l.manager_offers.len() > KEEP_MANAGER_OFFERS {
+                l.manager_offers.pop_front();
+            }
+        } else {
+            l.clipboard_offers.push_back(offered);
+            while l.clipboard_offers.len() > KEEP_OFFERS {
+                l.clipboard_offers.pop_front();
+            }
         }
         clip
     };
-    debug!(clip, items = items.len(), "offering clipboard files");
-    inner.pending.send_replace(Some(clip));
-    inner.send(FileMsg::Offer { clip, items, png });
+    debug!(clip, ?job_id, items = items.len(), "offering files");
+    if job_id.is_none() {
+        inner.pending.send_replace(Some(clip));
+    }
+    inner.send(FileMsg::Offer {
+        clip,
+        items,
+        png: png && job_id.is_none(),
+        job_id,
+    });
     Some(clip)
 }
 
@@ -132,8 +160,9 @@ fn find(
     }
     let l = inner.local.lock().unwrap();
     let offer = l
-        .offers
+        .clipboard_offers
         .iter()
+        .chain(l.manager_offers.iter())
         .find(|o| o.clip == clip)
         .ok_or(FileError::Expired)?;
     if !offer
@@ -316,12 +345,14 @@ pub(super) fn fetch(inner: &Arc<Inner>, req: Request) {
         let (cancel, cancel_rx) = watch::channel(false);
         // 拿着锁开任务、登记：任务结束时才删得掉自己（很快就结束的任务不会留下一个删不掉的登记）
         let mut l = inner.local.lock().unwrap();
+        let job_id = offer.job_id;
         let task = inner
             .rt
             .spawn(serve_one(inner.clone(), offer, req, credit_rx, cancel_rx));
         l.serving.insert(
             fetch,
             Serving {
+                job_id,
                 credit,
                 cancel,
                 task: task.abort_handle(),
@@ -359,13 +390,23 @@ pub(super) fn cancel(inner: &Inner, fetch: u32) {
     }
 }
 
+pub(super) fn cancel_job(inner: &Inner, job_id: u64) {
+    let l = inner.local.lock().unwrap();
+    for s in l.serving.values() {
+        if s.job_id == Some(job_id) {
+            s.cancel.send_replace(true);
+        }
+    }
+}
+
 pub(super) fn close(inner: &Inner) {
     let mut l = inner.local.lock().unwrap();
     for (_, s) in l.serving.drain() {
         s.cancel.send_replace(true);
         s.task.abort();
     }
-    l.offers.clear();
+    l.clipboard_offers.clear();
+    l.manager_offers.clear();
 }
 
 /// 一次取用为什么停下
@@ -397,27 +438,42 @@ async fn serve_one(
 ) {
     let fetch = req.fetch;
     let name = req.path.last().cloned().unwrap_or_default();
+    let mut tracker = ProgressTracker::new(
+        req.clip,
+        fetch,
+        offer.job_id,
+        TransferDirection::Send,
+        name.clone(),
+        req.size,
+        req.offset,
+    );
+    let mut done_bytes = req.offset;
     let mut stream: Option<SendStream> = None;
     let r = tokio::select! {
-        r = send_file(&inner, &offer, &req, &mut credit, &mut stream) => r,
+        r = send_file(&inner, &offer, &req, &mut credit, &mut stream, &mut tracker, &mut done_bytes) => r,
         _ = cancel.wait_for(|c| *c) => Err(Stop::Cancelled),
     };
     let code = |c: u32| VarInt::from_u32(c);
     match r {
-        Ok(()) => debug!(fetch, "a clipboard file was sent"),
+        Ok(()) => {
+            debug!(fetch, "a file was sent");
+            tracker.finish(&inner, req.size, FsTransferState::Completed, None);
+        }
         Err(Stop::Cancelled) => {
             if let Some(s) = &mut stream {
                 let _ = s.reset(code(reset::CANCELLED));
             }
+            tracker.finish(&inner, done_bytes, FsTransferState::Cancelled, None);
         }
         Err(Stop::Failed(error)) => {
-            debug!(fetch, ?error, "can't send a clipboard file");
+            debug!(fetch, ?error, "can't send a file");
             // 原因先发（控制通道优先级高，多半比 reset 先到），取的一方就知道为什么
             inner.send(FileMsg::Failed { fetch, error });
             if let Some(s) = &mut stream {
                 let _ = s.reset(code(reset::SOURCE));
             }
             inner.notice(&name, error);
+            tracker.finish(&inner, done_bytes, FsTransferState::Failed, Some(error));
         }
         // 中转说太大了（给的一方算过整个公告，一般到不了这里）
         Err(Stop::Stopped(c)) if c == code(reset::RELAY_LIMIT) => {
@@ -426,11 +482,23 @@ async fn serve_one(
                 error: FileError::TooLarge,
             });
             inner.notice(&name, FileError::TooLarge);
+            tracker.finish(
+                &inner,
+                done_bytes,
+                FsTransferState::Failed,
+                Some(FileError::TooLarge),
+            );
         }
         Err(Stop::Stopped(_) | Stop::Broken) => {
             if let Some(s) = &mut stream {
                 let _ = s.reset(code(0));
             }
+            tracker.finish(
+                &inner,
+                done_bytes,
+                FsTransferState::Failed,
+                Some(FileError::Closed),
+            );
         }
     }
     inner.local.lock().unwrap().serving.remove(&fetch);
@@ -442,6 +510,8 @@ async fn send_file(
     req: &Request,
     credit: &mut watch::Receiver<u64>,
     stream: &mut Option<SendStream>,
+    tracker: &mut ProgressTracker,
+    done_bytes: &mut u64,
 ) -> Result<(), Stop> {
     let (mut reader, now) = {
         let provider = offer.provider.clone();
@@ -508,8 +578,11 @@ async fn send_file(
         sealer
             .seal_frame(&mut frame)
             .map_err(|_| Stop::Failed(FileError::Io))?;
+        inner.pacer.acquire(frame.len()).await;
         write(s, Bytes::from(frame)).await?;
         pos += n as u64;
+        *done_bytes = pos;
+        tracker.update(inner, pos);
     }
     s.finish().map_err(|_| Stop::Broken)?;
     Ok(())

@@ -71,6 +71,7 @@ fn signal_and_handshake_layout() {
             host_mute: false,
             restore_audio_on_end: false,
             lock_on_end: false,
+            file_transfer: false,
         },
         "8a01625043615785181e190fa0190438f500f580f6f40060",
     );
@@ -89,6 +90,7 @@ fn signal_and_handshake_layout() {
             host_mute: false,
             restore_audio_on_end: false,
             lock_on_end: false,
+            file_transfer: false,
         },
         "8a01625043615785181e190fa0190438f500f480f6f50060",
     );
@@ -107,8 +109,28 @@ fn signal_and_handshake_layout() {
             host_mute: true,
             restore_audio_on_end: true,
             lock_on_end: true,
+            file_transfer: false,
         },
         "8d01625043615785181e190fa0190438f500f580f6f40165626c61636bf5f5f5",
+    );
+    // 无画面文件传输会话：写满到 index 13
+    golden(
+        ControllerIntro {
+            version: SESSION_VERSION,
+            name: "PC".into(),
+            os: "W".into(),
+            settings: QualitySettings::default(),
+            audio: false,
+            view: vec![],
+            terminal: false,
+            privacy_mode: PrivacyMode::Off,
+            privacy_preset: String::new(),
+            host_mute: false,
+            restore_audio_on_end: false,
+            lock_on_end: false,
+            file_transfer: true,
+        },
+        "8e01625043615785181e190fa0190438f500f480f6f40060f4f4f4f5",
     );
     golden(
         HostVerdict {
@@ -130,6 +152,13 @@ fn signal_and_handshake_layout() {
             refused: Some(Refusal::TerminalUnavailable),
         },
         "820102",
+    );
+    golden(
+        HostVerdict {
+            version: SESSION_VERSION,
+            refused: Some(Refusal::FileTransferUnavailable),
+        },
+        "820103",
     );
     golden(Confirm::default(), "a0");
 }
@@ -453,6 +482,7 @@ fn file_formats_keep_their_wire_encoding() {
     let offer = HostMsg::Files(Some(FileMsg::Offer {
         clip: 1,
         png: false,
+        job_id: None,
         items: vec![FileEntry {
             path: vec!["a".into()],
             kind: FileKind::File,

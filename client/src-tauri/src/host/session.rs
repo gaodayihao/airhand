@@ -900,6 +900,8 @@ impl Platform for Desktop {
             }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
             Request::Terminal(_) => {}
+            // 独立文件管理器的被控端服务在三期 Task 3 实现
+            Request::FileManager(_) => {}
             Request::Unlock(mut password) => {
                 #[cfg(windows)]
                 {

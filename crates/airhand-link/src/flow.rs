@@ -171,6 +171,8 @@ pub struct FlowState {
     old_path: Option<u32>,
     /// 每一帧参考哪一帧、等不到帧时怎么恢复（见 [`crate::refs`]）
     refs: Refs,
+    /// 最近一次发出视频帧的时刻（供 `FilePacer` 判断画面是否活跃）
+    last_sent: Option<Instant>,
     /// 每帧的估计包数和上一个报告，用于从帧停顿率估计丢包。
     packets_per_frame: f64,
     last_report: Option<(Instant, VideoReport)>,
@@ -194,6 +196,7 @@ impl Default for FlowState {
             blocked: false,
             old_path: None,
             refs: Refs::default(),
+            last_sent: None,
             packets_per_frame: 1.0,
             last_report: None,
         }
@@ -215,6 +218,7 @@ impl FlowState {
             self.acked = seq.wrapping_sub(1);
         }
         self.sent = seq;
+        self.last_sent = Some(now);
         self.pending.push_back(Sent {
             seq,
             at: now,
@@ -340,6 +344,16 @@ impl FlowState {
     /// 最近确认的一帧在网络上比最快的时候多排了多久（毫秒，见模块说明）；控制端没报到达时刻时为 `None`
     pub fn queue_delay(&self) -> Option<f64> {
         self.samples.back().map(|s| s.queue)
+    }
+
+    /// 只读平滑排队时延观测值（毫秒）；无样本或负值返回 0.0
+    pub fn queue_ms(&self) -> f64 {
+        self.queue_delay().unwrap_or(0.0).max(0.0)
+    }
+
+    /// 最近一次发送视频帧的时间戳
+    pub fn last_sent(&self) -> Option<Instant> {
+        self.last_sent
     }
 
     /// 画质设置里的码率（上限）、要不要自适应。码率变了就从这个码率重新开始估计
@@ -744,6 +758,16 @@ impl Flow {
         self.state.lock().unwrap().feedback(report, Instant::now());
         // 更新码率估计后重新检查在途窗口
         self.cv.notify_all();
+    }
+
+    /// 当前单向排队时延观测值（毫秒）
+    pub fn queue_ms(&self) -> f64 {
+        self.state.lock().unwrap().queue_ms()
+    }
+
+    /// 最近一次发送视频帧的时间戳
+    pub fn last_sent(&self) -> Option<Instant> {
+        self.state.lock().unwrap().last_sent()
     }
 
     /// 在途的帧有几个（测试用）

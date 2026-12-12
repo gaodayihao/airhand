@@ -702,6 +702,9 @@ impl Initiator {
             Some(Refusal::TerminalUnavailable) => {
                 return Err(Problem::TerminalUnavailable.into());
             }
+            Some(Refusal::FileTransferUnavailable) => {
+                return Err(Problem::FileTransferUnavailable.into());
+            }
             Some(r) => bail!("the host refused the connection ({r:?})"),
         }
         // 确认（见 airhand_proto::handshake 的"确认"）：被控端解开它才算本机进来了，重放的握手消息走不到这一步
@@ -751,6 +754,10 @@ pub trait Gate: Send + Sync + 'static {
     /// 本机提供远程终端（平台支持、本机用户允许）：不提供时拒绝终端会话（见 `airhand_proto::terminal`）。
     /// 默认不提供
     fn terminal(&self) -> bool {
+        false
+    }
+    /// 本机允许无画面独立文件传输会话（见 `airhand_proto::fs`）。默认不提供
+    fn file_transfer(&self) -> bool {
         false
     }
 }
@@ -898,6 +905,10 @@ where
             return Err(e.into());
         }
     };
+    if intro.terminal && intro.file_transfer {
+        fail(send, HandshakeError::Malformed).await;
+        bail!("the controller requested both terminal and file_transfer in one session");
+    }
     let (secured, LaneKeys { opener, mut sealer }) = KeyMaterial::new(Role::Host, &mut hs)?.split();
 
     // 先校验版本，只有同一会话格式才可能被接纳。
@@ -927,9 +938,13 @@ where
         }
         info!(name = %intro.name, key = %hex(&secured.peer), "a controller paired with this host");
     }
-    // 终端会话：本机不提供就不让进来。配对照样记下了（配对码是对的），连桌面不用再输一次
-    let refused =
-        refused.or((intro.terminal && !p.gate.terminal()).then_some(Refusal::TerminalUnavailable));
+    // 终端与无画面文件会话：本机不提供就不让进来。配对照样记下了（配对码是对的），连桌面不用再输一次
+    let refused = refused
+        .or((intro.terminal && !p.gate.terminal()).then_some(Refusal::TerminalUnavailable))
+        .or(
+            (intro.file_transfer && !p.gate.file_transfer())
+                .then_some(Refusal::FileTransferUnavailable),
+        );
     let verdict = HostVerdict {
         version: SESSION_VERSION,
         refused,
@@ -985,6 +1000,7 @@ pub fn controller_intro(
         host_mute: false,
         restore_audio_on_end: false,
         lock_on_end: false,
+        file_transfer: false,
     }
 }
 
@@ -1001,6 +1017,7 @@ mod tests {
         failures: AtomicU32,
         known: Mutex<HashSet<PublicKey>>,
         terminal: std::sync::atomic::AtomicBool,
+        file_transfer: std::sync::atomic::AtomicBool,
     }
 
     impl TestGate {
@@ -1011,6 +1028,7 @@ mod tests {
                 failures: AtomicU32::new(0),
                 known: Mutex::default(),
                 terminal: Default::default(),
+                file_transfer: Default::default(),
             }
         }
     }
@@ -1031,6 +1049,9 @@ mod tests {
         }
         fn terminal(&self) -> bool {
             self.terminal.load(Ordering::Relaxed)
+        }
+        fn file_transfer(&self) -> bool {
+            self.file_transfer.load(Ordering::Relaxed)
         }
     }
 
@@ -1164,6 +1185,35 @@ mod tests {
         let (c, h) = run_with(&gate, &me, None, None, terminal()).await;
         assert!(c.is_ok());
         assert!(h.unwrap().intro.terminal);
+    }
+
+    /// 无画面文件会话：被控端不提供时拒绝，与 `terminal` 互斥
+    #[tokio::test]
+    async fn file_transfer_sessions_consent_and_mutual_exclusion() {
+        let gate = TestGate::new(Some("123456"));
+        let me = Identity::generate();
+        let ft = || ControllerIntro {
+            file_transfer: true,
+            ..test_intro()
+        };
+        let (c, h) = run_with(&gate, &me, None, Some("123456"), ft()).await;
+        assert_eq!(problem(c), Problem::FileTransferUnavailable);
+        assert!(h.is_err());
+
+        gate.terminal.store(true, Ordering::Relaxed);
+        gate.file_transfer.store(true, Ordering::Relaxed);
+
+        let both = ControllerIntro {
+            terminal: true,
+            file_transfer: true,
+            ..test_intro()
+        };
+        let (c, h) = run_with(&gate, &me, None, None, both).await;
+        assert!(c.is_err() && h.is_err());
+
+        let (c, h) = run_with(&gate, &me, None, None, ft()).await;
+        assert!(c.is_ok());
+        assert!(h.unwrap().intro.file_transfer);
     }
 
     #[tokio::test]
