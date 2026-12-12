@@ -195,7 +195,7 @@ class Gestures(
             // 多点触摸方式在函数开头已经处理完了
             Mode.MULTITOUCH -> {}
             Mode.TRACKPAD -> {
-                doubleTapDrag = t - lastTapT < DOUBLE_TAP_MS && hypot(p.x - lastTapX, p.y - lastTapY) < slop * 4
+                doubleTapDrag = t - lastTapT < DOUBLE_TAP_MS && hypot(p.x - lastTapX, p.y - lastTapY) < slop * 1.5f
                 if (!doubleTapDrag) longTimer = timers.after(LONG_PRESS_MS) { onLongPress() }
             }
             Mode.TOUCH -> {
@@ -308,10 +308,15 @@ class Gestures(
         val dx = p.x - lastX
         val dy = p.y - lastY
         val dt = max(1L, t - lastT)
-        if (!moved && hypot(p.x - startX, p.y - startY) > slop) {
-            moved = true
+        val dist = hypot(p.x - startX, p.y - startY)
+        val longPressSlop = slop * 0.5f
+        if (longTimer != null && dist > longPressSlop) {
             timers.cancel(longTimer)
             longTimer = null
+        }
+        val moveSlop = if (mode == Mode.TRACKPAD) longPressSlop else slop
+        if (!moved && dist > moveSlop) {
+            moved = true
             when (mode) {
                 // 多点触摸方式在函数开头已经处理完了
                 Mode.MULTITOUCH -> {}
@@ -587,9 +592,9 @@ class Gestures(
 
         /** 同时传给对方的触摸点上限（协议的 MAX_TOUCH_POINTS） */
         const val MAX_TOUCH = 10
-        const val LONG_PRESS_MS = 450L
+        const val LONG_PRESS_MS = 500L
         const val TAP_MS = 350L
-        const val DOUBLE_TAP_MS = 300L
+        const val DOUBLE_TAP_MS = 180L
         const val TWO_TAP_MS = 300L
         const val THREE_TAP_MS = 400L
         const val PASSTHROUGH_DELAY_MS = 60L

@@ -170,6 +170,56 @@ class GesturesTest {
     }
 
     @Test
+    fun trackpadTapThenDelayedOrOffsetMoveDoesNotDrag() {
+        g.mode = Gestures.Mode.TRACKPAD
+        // 间隔 >= DOUBLE_TAP_MS (180ms)：即使在原位落下，移动也只挪指针不拖动
+        g.down(p(100f, 100f), 0)
+        g.up(p(100f, 100f), 60)
+        log.clear()
+        g.down(p(100f, 100f), 250)
+        g.move(listOf(p(180f, 100f)), 300)
+        g.up(p(180f, 100f), 350)
+        assertTrue("delayed move should not drag: $log", buttons().isEmpty())
+        assertTrue(g.cursorX > 0.5f)
+
+        // 位置偏离 >= slop * 1.5f (15px)：即使很快落下，也只挪指针不拖动
+        log.clear()
+        g.setCursor(0.5f, 0.5f)
+        g.down(p(100f, 100f), 1000)
+        g.up(p(100f, 100f), 1060)
+        log.clear()
+        g.down(p(120f, 100f), 1120)
+        g.move(listOf(p(200f, 100f)), 1180)
+        g.up(p(200f, 100f), 1230)
+        assertTrue("offset move should not drag: $log", buttons().isEmpty())
+        assertTrue(g.cursorX > 0.5f)
+    }
+
+    @Test
+    fun trackpadSlowMoveCancelsLongPressAndMovesPointer() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.down(p(100f, 100f), 0)
+        // 慢速移动超过 slop * 0.5f (5px) 但未到 slop (10px)
+        g.move(listOf(p(106f, 100f)), 300)
+        timers.advance(Gestures.LONG_PRESS_MS + 50)
+        g.up(p(106f, 100f), 600)
+        assertTrue("slow move should cancel long press: $log", buttons().isEmpty())
+        assertTrue(g.cursorX > 0.5f)
+    }
+
+    @Test
+    fun touchSlowMoveBeforeSlopCancelsLongPressAndStillDrags() {
+        g.mode = Gestures.Mode.TOUCH
+        g.down(p(100f, 100f), 0)
+        g.move(listOf(p(106f, 100f)), 300)
+        timers.advance(Gestures.LONG_PRESS_MS + 50)
+        assertTrue("slow move before slop should cancel long press: $log", buttons().isEmpty())
+        g.move(listOf(p(120f, 100f)), 600)
+        g.up(p(120f, 100f), 650)
+        assertEquals(listOf("left down", "left up"), buttons())
+    }
+
+    @Test
     fun twoFingerTapIsARightClick() {
         g.mode = Gestures.Mode.TRACKPAD
         g.down(p(100f, 100f), 0)
