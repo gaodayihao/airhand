@@ -13,6 +13,8 @@ pub(crate) mod desktop;
 pub(crate) mod dock;
 pub mod encoder;
 pub(crate) mod ending;
+pub(crate) mod file_manager;
+mod file_session;
 pub(crate) mod gamepad;
 pub(crate) mod gate;
 pub(crate) mod input;

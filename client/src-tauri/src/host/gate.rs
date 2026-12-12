@@ -122,6 +122,11 @@ impl Gate for DesktopGate {
     fn terminal(&self) -> bool {
         super::terminal::allowed()
     }
+
+    /// 无画面独立文件传输：默认允许，可通过 `config.toml` 的 `file_transfer` 开关控制
+    fn file_transfer(&self) -> bool {
+        super::file_manager::allowed()
+    }
 }
 
 #[cfg(test)]

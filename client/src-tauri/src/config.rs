@@ -159,6 +159,8 @@ pub struct Settings {
     /// 允许远程终端（`remote_terminal`，被控端，见 `host::terminal`）。模板里没有它：在托盘菜单里切换时写入
     /// （[`save_remote_terminal`]，马上生效）
     pub remote_terminal: bool,
+    /// 允许无画面独立文件传输会话（`file_transfer`，被控端，见 `host::file_manager`）。默认开启
+    pub file_transfer: bool,
     /// 远程终端里跑什么 shell（`terminal_shell`，模板里没有它）：Windows 是一整条命令行（例如
     /// `"C:\Program Files\Git\bin\bash.exe" --login -i`），macOS / Linux 是 shell 的路径。没写：用登录的用户平时用的
     pub terminal_shell: Option<String>,
@@ -195,6 +197,7 @@ impl Default for Settings {
             privacy_mode: true,
             lock_on_end: true,
             remote_terminal: true,
+            file_transfer: true,
             terminal_shell: None,
             prevent_sleep: false,
             pause_awdl: false,
@@ -319,6 +322,9 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("remote_terminal").and_then(|v| v.as_bool()) {
         s.remote_terminal = v;
+    }
+    if let Some(v) = doc.get("file_transfer").and_then(|v| v.as_bool()) {
+        s.file_transfer = v;
     }
     if let Some(v) = doc.get("terminal_shell").and_then(|v| v.as_str())
         && !v.trim().is_empty()
@@ -834,6 +840,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("remote_terminal").and_then(Item::as_bool) {
         put_remote_terminal(&mut doc, on);
     }
+    if let Some(on) = old.get("file_transfer").and_then(Item::as_bool) {
+        put_file_transfer(&mut doc, on);
+    }
     if let Some(on) = old.get("prevent_sleep").and_then(Item::as_bool) {
         put_prevent_sleep(&mut doc, on);
     }
@@ -1183,6 +1192,24 @@ fn remote_terminal_note() -> String {
     tr!(
         "# 允许远程终端：配对过的控制端不看画面，以登录的用户的身份在这台电脑上开命令行终端。在主窗口的设置 → 本机里切换时记下。\n# 终端里跑什么 shell 可以用 terminal_shell 改（Windows 是一整条命令行，macOS / Linux 是 shell 的路径），重新启动后生效\n",
         "# Allow remote terminal: paired controllers can open a command-line terminal on this computer as the signed-in user, without the screen. Saved when you switch it in the main window's Settings → This device.\n# Change the shell with terminal_shell (a whole command line on Windows, the shell's path on macOS / Linux); takes effect after a restart\n"
+    )
+}
+
+/// 写入 `file_transfer`（模板里没有：默认允许。加上时带一段说明）
+fn put_file_transfer(doc: &mut DocumentMut, on: bool) {
+    put_setting(
+        doc,
+        "file_transfer",
+        toml_edit::value(on),
+        file_transfer_note,
+    );
+}
+
+/// `file_transfer` 前面的说明
+fn file_transfer_note() -> String {
+    tr!(
+        "# 允许独立文件传输：配对过的控制端可以不打开远程桌面画面直接连接并浏览/收发本机文件\n",
+        "# Allow standalone file transfer: paired controllers can connect without video to browse and transfer files on this computer\n"
     )
 }
 

@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use airhand_link::host::{
-    Acks, Either, Flows, Incoming, MicSink, Outbox, Platform, Request, Senders, Start,
+    Acks, Flows, Incoming, MicSink, Outbox, Platform, Request, Senders, Start, TermHost,
     resolve_view, serve,
 };
 use airhand_proto::MAX_STREAMS;
@@ -197,6 +197,106 @@ async fn wait_for_displays(wait: Duration) -> Vec<DisplayInfo> {
     Vec::new()
 }
 
+enum HostPlatform {
+    Desktop(Box<Desktop>),
+    Terminal(super::terminal::TerminalSession),
+    File(super::file_session::FileSession),
+}
+
+enum HostPlatformEvent {
+    Desktop(Tick),
+    Terminal(()),
+    File(super::file_session::FileSessionEvent),
+}
+
+impl Platform for HostPlatform {
+    type Event = HostPlatformEvent;
+
+    fn confirmed(&mut self) {
+        match self {
+            Self::Desktop(d) => d.confirmed(),
+            Self::Terminal(t) => t.confirmed(),
+            Self::File(f) => f.confirmed(),
+        }
+    }
+
+    fn acks(&self) -> Arc<dyn Acks> {
+        match self {
+            Self::Desktop(d) => d.acks(),
+            Self::Terminal(t) => t.acks(),
+            Self::File(f) => f.acks(),
+        }
+    }
+
+    fn mic(&self) -> Option<Arc<dyn MicSink>> {
+        match self {
+            Self::Desktop(d) => d.mic(),
+            Self::Terminal(t) => t.mic(),
+            Self::File(f) => f.mic(),
+        }
+    }
+
+    async fn start(&mut self, start: Start) -> Result<()> {
+        match self {
+            Self::Desktop(d) => d.start(start).await,
+            Self::Terminal(t) => t.start(start).await,
+            Self::File(f) => f.start(start).await,
+        }
+    }
+
+    async fn request(&mut self, req: Request) -> Result<()> {
+        match self {
+            Self::Desktop(d) => d.request(req).await,
+            Self::Terminal(t) => t.request(req).await,
+            Self::File(f) => f.request(req).await,
+        }
+    }
+
+    async fn next_event(&mut self) -> Self::Event {
+        match self {
+            Self::Desktop(d) => HostPlatformEvent::Desktop(d.next_event().await),
+            Self::Terminal(t) => {
+                t.next_event().await;
+                HostPlatformEvent::Terminal(())
+            }
+            Self::File(f) => HostPlatformEvent::File(f.next_event().await),
+        }
+    }
+
+    async fn event(&mut self, event: Self::Event) -> Result<()> {
+        match (self, event) {
+            (Self::Desktop(d), HostPlatformEvent::Desktop(e)) => d.event(e).await,
+            (Self::Terminal(t), HostPlatformEvent::Terminal(e)) => t.event(e).await,
+            (Self::File(f), HostPlatformEvent::File(e)) => f.event(e).await,
+            _ => Ok(()),
+        }
+    }
+
+    fn video_stalled(&self) -> bool {
+        match self {
+            Self::Desktop(d) => d.video_stalled(),
+            Self::Terminal(t) => t.video_stalled(),
+            Self::File(f) => f.video_stalled(),
+        }
+    }
+
+    fn terminals(&self) -> Option<Arc<TermHost>> {
+        match self {
+            Self::Desktop(d) => d.terminals(),
+            Self::Terminal(t) => t.terminals(),
+            Self::File(f) => f.terminals(),
+        }
+    }
+
+    async fn stop(self) {
+        match self {
+            Self::Desktop(d) => d.stop().await,
+            Self::Terminal(t) => t.stop().await,
+            Self::File(f) => f.stop().await,
+        }
+    }
+}
+
 pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
     let session_id = inc.session_id;
     let ip = inc.peer.ip;
@@ -204,7 +304,7 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
     let slot = presence.clone();
     // 端到端握手：没配对过、又没有配对码的控制端，在这里就被拒绝了（见 gate）。
     // 握手通过就开始采集（不等控制端的确认，省一个往返），确认了才在托盘里显示它（见 Platform::confirmed）。
-    // 终端会话（见 super::terminal）不采集、不编码：另一个平台部分
+    // 终端会话（见 super::terminal）与无画面文件会话（见 super::file_session）不采集、不编码
     let result = serve(
         inc,
         &*gate,
@@ -213,15 +313,23 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         |admitted, senders| {
             let identity = (gate.clone(), ip, admitted.clone());
             if admitted.terminal {
-                return Either::Right(super::terminal::TerminalSession::new(
+                return HostPlatform::Terminal(super::terminal::TerminalSession::new(
                     session_id,
                     senders.out,
                     identity,
                 ));
             }
+            if admitted.file_transfer {
+                return HostPlatform::File(super::file_session::FileSession::new(
+                    session_id,
+                    senders.out,
+                    senders.files,
+                    identity,
+                ));
+            }
             let mut desktop = Desktop::new(session_id, senders, slot, admitted.key);
             desktop.identity = Some(identity);
-            Either::Left(desktop)
+            HostPlatform::Desktop(Box::new(desktop))
         },
     )
     .await;
@@ -265,6 +373,8 @@ struct Desktop {
     clip_tick: Interval,
     /// 剪贴板里的文件（见 `airhand_link::files`）。
     files: Option<airhand_link::files::Files>,
+    /// 控屏会话内嵌文件管理器服务（与无画面 `FileSession` 共用同一套引擎）
+    file_manager: super::file_manager::FileManagerService,
     permission_tick: Interval,
     display_tick: Interval,
     /// 缺少的系统权限（macOS），见 [`super::missing_permissions`]
@@ -375,6 +485,8 @@ enum Tick {
     /// Windows：一次锁屏一键登录任务完成
     #[cfg(windows)]
     UnlockDone(Option<super::unlock::UnlockOutcome>),
+    /// 独立文件管理器收到受管上传传输公告
+    ManagedOffer(airhand_link::files::RemoteOffer),
 }
 
 impl Desktop {
@@ -385,6 +497,11 @@ impl Desktop {
         controller: gamepad::Controller,
     ) -> Self {
         let screens = virtual_display::join(session_id);
+        let file_manager = super::file_manager::FileManagerService::new(
+            session_id,
+            senders.out.clone(),
+            senders.files.clone(),
+        );
         Self {
             session_id,
             identity: None,
@@ -406,6 +523,7 @@ impl Desktop {
             clip: ClipSync::new(),
             clip_tick: ticker(clipboard::POLL),
             files: senders.files,
+            file_manager,
             permission_tick: ticker(PERMISSION_CHECK),
             display_tick: ticker(DISPLAY_CHECK),
             missing: (false, false),
@@ -900,8 +1018,9 @@ impl Platform for Desktop {
             }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
             Request::Terminal(_) => {}
-            // 独立文件管理器的被控端服务在三期 Task 3 实现
-            Request::FileManager(_) => {}
+            Request::FileManager(fs_req) => {
+                self.file_manager.handle_request(fs_req).await?;
+            }
             Request::Unlock(mut password) => {
                 #[cfg(windows)]
                 {
@@ -961,6 +1080,7 @@ impl Platform for Desktop {
                 res = unlock_done(&mut self.unlock_tasks), if !self.unlock_tasks.is_empty() => {
                     Tick::UnlockDone(res)
                 }
+                offer = self.file_manager.next_event() => Tick::ManagedOffer(offer),
             }
         }
         #[cfg(not(windows))]
@@ -984,6 +1104,7 @@ impl Platform for Desktop {
                 _ = self.gamepad_tick.tick(), if self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
                     Tick::GamepadCheck
                 }
+                offer = self.file_manager.next_event() => Tick::ManagedOffer(offer),
             }
         }
     }
@@ -1099,6 +1220,9 @@ impl Platform for Desktop {
                     self.out.send(&notice(Notice::UnlockNeedsService))?;
                 }
             }
+            Tick::ManagedOffer(offer) => {
+                self.file_manager.handle_managed_offer(offer);
+            }
         }
         Ok(())
     }
@@ -1117,6 +1241,7 @@ impl Platform for Desktop {
     }
 
     async fn stop(mut self) {
+        self.file_manager.stop().await;
         self.injector.cancel();
         // 先停掉还拿着画面 / 声音发送端的东西，写任务才能把排着队的（例如 Bye）发完
         for p in self.pipelines.iter_mut().filter_map(Option::take) {
