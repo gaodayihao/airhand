@@ -130,6 +130,7 @@ pub(crate) fn start(preset: &str) -> Result<(), String> {
     match ready_rx.recv_timeout(START_TIMEOUT) {
         Ok(Ok(())) => {
             ACTIVE.store(true, Ordering::Release);
+            crate::transfer_hud::set_privacy_suppressed(true);
             *guard = Some(handle);
             Ok(())
         }
@@ -161,6 +162,7 @@ pub(crate) fn update_preset(preset: &str) {
 /// 销毁所有隐私屏保遮罩窗并等待线程退出。
 pub(crate) fn stop() {
     ACTIVE.store(false, Ordering::Release);
+    crate::transfer_hud::set_privacy_suppressed(false);
     let handle = CONTROLLER
         .lock()
         .unwrap_or_else(|e| e.into_inner())

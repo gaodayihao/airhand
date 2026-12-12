@@ -747,6 +747,75 @@ impl Drop for FileManagerService {
     }
 }
 
+/// 桌面控制端本机文件浏览器宿主机实现（复用 `SafePath` 与分页快照缓存）。
+#[derive(Default)]
+pub struct DesktopLocalFs {
+    listing: std::sync::Mutex<listing::ListingCache>,
+}
+
+impl DesktopLocalFs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl airhand_link::console::LocalFsHost for DesktopLocalFs {
+    fn list_roots(&self) -> Vec<FsRoot> {
+        list_roots()
+    }
+
+    fn list_dir(
+        &self,
+        path: &str,
+        cursor: Option<&str>,
+    ) -> std::result::Result<airhand_link::console::LocalDirPage, (FsError, String)> {
+        self.listing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .list_dir_sync(path, cursor)
+    }
+
+    fn mkdir(&self, parent: &str, name: &str) -> std::result::Result<(), (FsError, String)> {
+        let parent_dir = mkdir_blocking(parent, name)?;
+        self.listing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .invalidate(&parent_dir);
+        Ok(())
+    }
+
+    fn rename(&self, path: &str, new_name: &str) -> std::result::Result<(), (FsError, String)> {
+        if let Some(parent_dir) = rename_blocking(path, new_name)? {
+            self.listing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .invalidate(&parent_dir);
+        }
+        Ok(())
+    }
+
+    fn delete(&self, paths: &[String]) -> std::result::Result<(), (FsError, String)> {
+        let parents = delete_blocking(paths)?;
+        let mut cache = self.listing.lock().unwrap_or_else(|e| e.into_inner());
+        for dir in parents {
+            cache.invalidate(&dir);
+        }
+        Ok(())
+    }
+
+    fn resolve_existing_dir(&self, path: &str) -> std::result::Result<PathBuf, (FsError, String)> {
+        resolve_existing_dir(path)
+    }
+
+    fn resolve_existing_any(&self, path: &str) -> std::result::Result<PathBuf, (FsError, String)> {
+        resolve_existing_any(path)
+    }
+
+    fn validate_single_name(&self, name: &str) -> std::result::Result<(), (FsError, String)> {
+        validate_single_name(name)
+    }
+}
+
 fn mkdir_blocking(parent: &str, name: &str) -> std::result::Result<PathBuf, (FsError, String)> {
     let target = resolve_new_child(parent, name)?;
     let parent_dir = target

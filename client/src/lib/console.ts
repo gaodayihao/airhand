@@ -15,6 +15,11 @@ import type {
   ConnectOptions,
   FileEntry,
   FileError,
+  FileRateLimit,
+  FsConflict,
+  FsRoot,
+  LocalDirPage,
+  LocalFsProgress,
   Problem,
   ServerState,
   SessionEvent,
@@ -74,7 +79,9 @@ type Incoming =
   /** 被控端要这里复制的文件（见 files.ts）：列出目录 */
   | { type: "fileList"; req: number; path: string[] }
   /** 读一块（二进制地答 `3 | req | 错误 | 数据`） */
-  | { type: "fileRead"; req: number; path: string[]; offset: number; len: number };
+  | { type: "fileRead"; req: number; path: string[]; offset: number; len: number }
+  /** 桌面控制端本地文件落盘实时进度 */
+  | ({ type: "localFsProgress" } & LocalFsProgress);
 
 /** 二进制消息的类型：这里复制的文件的内容（console.rs 的 BINARY_FILE） */
 const BINARY_FILE = 3;
@@ -119,6 +126,7 @@ export class ConsoleLink {
   private status: ServerState = { state: "connecting" };
   private statusListeners = new Set<(s: ServerState) => void>();
   private onlineListeners = new Set<(code: number) => void>();
+  private localFsProgressListeners = new Set<(ev: LocalFsProgress) => void>();
   /** 到控制端服务的往返时间（毫秒，平滑后） */
   private rtt: number | null = null;
   /** 这里复制的文件（最新的在后面，见 files.ts） */
@@ -303,6 +311,9 @@ export class ConsoleLink {
       case "fileRead":
         void this.answerRead(msg.req, msg.path, msg.offset, msg.len);
         return;
+      case "localFsProgress":
+        for (const l of this.localFsProgressListeners) l(msg);
+        return;
     }
   }
 
@@ -480,6 +491,57 @@ export class ConsoleLink {
 
   remoteClose(sid: number, file: number) {
     if (this.connected) this.post({ t: "send", text: JSON.stringify({ cmd: "remoteClose", sid, file }) });
+  }
+
+  fsListLocalRoots(): Promise<{ roots: FsRoot[] }> {
+    return this.call<{ roots: FsRoot[] }>("fsListLocalRoots");
+  }
+
+  fsListLocalDir(path: string, cursor?: string | null): Promise<LocalDirPage> {
+    return this.call<LocalDirPage>("fsListLocalDir", { path, cursor: cursor ?? null });
+  }
+
+  async fsLocalMkdir(parent: string, name: string): Promise<void> {
+    await this.call<void>("fsLocalMkdir", { parent, name });
+  }
+
+  async fsLocalRename(path: string, newName: string): Promise<void> {
+    await this.call<void>("fsLocalRename", { path, newName });
+  }
+
+  async fsLocalDelete(paths: string[]): Promise<void> {
+    await this.call<void>("fsLocalDelete", { paths });
+  }
+
+  fsDownloadToLocal(sid: number, clip: number, destDir: string, conflict: FsConflict): Promise<{ jobId: number }> {
+    return this.call<{ jobId: number }>("fsDownloadToLocal", { sid, clip, destDir, conflict });
+  }
+
+  fsUploadFromLocal(
+    sid: number,
+    destDir: string,
+    localPaths: string[],
+    conflict: FsConflict,
+  ): Promise<{ jobId: number; totalFiles: number; totalBytes: number }> {
+    return this.call<{ jobId: number; totalFiles: number; totalBytes: number }>("fsUploadFromLocal", {
+      sid,
+      destDir,
+      localPaths,
+      conflict,
+    });
+  }
+
+  async fsCancelJob(sid: number, jobId: number): Promise<void> {
+    await this.call<void>("fsCancelJob", { sid, jobId });
+  }
+
+  async fsSetRateLimit(sid: number, limit: FileRateLimit): Promise<void> {
+    await this.call<void>("fsSetRateLimit", { sid, limit });
+  }
+
+  onLocalFsProgress(cb: (ev: LocalFsProgress) => void): () => void {
+    this.localFsProgressListeners.add(cb);
+    return () => void this.localFsProgressListeners.delete(cb);
   }
 
   /** 对会话的操作。输入这类高频消息不等回复 */

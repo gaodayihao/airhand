@@ -5,6 +5,7 @@
 import {
   toProblem,
   type FileError,
+  type FsError,
   type GamepadSupport,
   type Platform,
   type Problem,
@@ -78,11 +79,12 @@ export function noticeText(n: SessionNotice): string {
   return t(`notice.${kind}` as const, params);
 }
 
-/** 会话现在的状态（标签的提示、多屏总览、全屏时的切换菜单）：连着时是帧率和延迟（终端只有延迟） */
+/** 会话现在的状态（标签的提示、多屏总览、全屏时的切换菜单）：连着时是帧率和延迟（终端/文件只有延迟） */
 export function sessionStateText(s: Session): string {
   switch (s.state) {
     case "live": {
       if (s.kind === "terminal") return `${t("terminal.label")} · ${s.rttMs != null ? Math.round(s.rttMs) : "—"} ms`;
+      if (s.kind === "files") return `${t("files.label")}${s.rttMs != null ? ` · ${Math.round(s.rttMs)} ms` : ""}`;
       return `${Math.round(s.stats.fps)} fps · ${s.stats.rttMs != null ? Math.round(s.stats.rttMs) : "—"} ms`;
     }
     case "reconnecting":
@@ -94,6 +96,29 @@ export function sessionStateText(s: Session): string {
     case "closed":
       return s.closedReason ? problemText(s.closedReason) : t("common.disconnected");
   }
+}
+
+export function fsErrorText(err?: FsError | null, detail?: string | null): string {
+  if (!err) return detail || t("fsError.io");
+  const base = t(`fsError.${err}` as const);
+  return detail ? `${base} (${detail})` : base;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2)} ${units[unit]}`;
+}
+
+export function formatSpeed(bps: number): string {
+  return `${formatBytes(bps)}/s`;
 }
 
 /** 任意异常的说明文字（Rust 命令失败时是 Problem） */

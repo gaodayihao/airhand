@@ -38,6 +38,7 @@ pub struct FileSession {
     identity: Option<(Arc<DesktopGate>, IpAddr, Admitted)>,
     allowed: watch::Receiver<bool>,
     file_manager: FileManagerService,
+    hud_task: Option<tokio::task::JoinHandle<()>>,
     _up: Option<power::StayUp>,
 }
 
@@ -48,6 +49,9 @@ impl FileSession {
         files: Option<Files>,
         identity: (Arc<DesktopGate>, IpAddr, Admitted),
     ) -> Self {
+        let hud_task = files
+            .as_ref()
+            .map(|f| crate::transfer_hud::watch_host_files(f.clone()));
         let file_manager = FileManagerService::new(session_id, out.clone(), files);
         Self {
             session_id,
@@ -55,6 +59,7 @@ impl FileSession {
             identity: Some(identity),
             allowed: file_manager::subscribe_allowed(),
             file_manager,
+            hud_task,
             _up: None,
         }
     }
@@ -137,6 +142,9 @@ impl Platform for FileSession {
     }
 
     async fn stop(mut self) {
+        if let Some(t) = self.hud_task.take() {
+            t.abort();
+        }
         self.file_manager.stop().await;
     }
 }

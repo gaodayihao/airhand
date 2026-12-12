@@ -373,6 +373,8 @@ struct Desktop {
     clip_tick: Interval,
     /// 剪贴板里的文件（见 `airhand_link::files`）。
     files: Option<airhand_link::files::Files>,
+    /// 订阅 `files.progress()` 驱动右下角悬浮卡片的任务
+    hud_task: Option<tokio::task::JoinHandle<()>>,
     /// 控屏会话内嵌文件管理器服务（与无画面 `FileSession` 共用同一套引擎）
     file_manager: super::file_manager::FileManagerService,
     permission_tick: Interval,
@@ -497,6 +499,10 @@ impl Desktop {
         controller: gamepad::Controller,
     ) -> Self {
         let screens = virtual_display::join(session_id);
+        let hud_task = senders
+            .files
+            .as_ref()
+            .map(|f| crate::transfer_hud::watch_host_files(f.clone()));
         let file_manager = super::file_manager::FileManagerService::new(
             session_id,
             senders.out.clone(),
@@ -523,6 +529,7 @@ impl Desktop {
             clip: ClipSync::new(),
             clip_tick: ticker(clipboard::POLL),
             files: senders.files,
+            hud_task,
             file_manager,
             permission_tick: ticker(PERMISSION_CHECK),
             display_tick: ticker(DISPLAY_CHECK),
@@ -1241,6 +1248,9 @@ impl Platform for Desktop {
     }
 
     async fn stop(mut self) {
+        if let Some(t) = self.hud_task.take() {
+            t.abort();
+        }
         self.file_manager.stop().await;
         self.injector.cancel();
         // 先停掉还拿着画面 / 声音发送端的东西，写任务才能把排着队的（例如 Bye）发完

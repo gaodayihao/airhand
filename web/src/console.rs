@@ -74,6 +74,8 @@ async fn run(socket: WebSocket, app: Arc<App>, peer: SocketAddr) {
         report: None,
         clipboard: None,
         session: None,
+        on_transfer_progress: None,
+        local_fs: None,
     };
     match console::serve(socket, setup).await {
         Ok(()) => info!(%peer, "console closed"),

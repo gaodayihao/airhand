@@ -555,3 +555,63 @@ async fn manager_offers_and_clipboard_offers_do_not_evict_each_other() {
     let r_ev = wait_completed(&mut taker_progress, TransferDirection::Receive, first_job).await;
     assert_eq!(r_ev.done_bytes, mgr_data.len() as u64);
 }
+
+#[tokio::test]
+async fn cancel_transfer_cancels_clipboard_receive_and_emits_cancelled() {
+    let t = Temp::new("cancel-clipboard");
+    let data = content(WINDOW as usize * 3, 17);
+    let path = t.0.join("big.bin");
+    std::fs::write(&path, &data).unwrap();
+
+    let mut pair = pair(None).await;
+    pair.giver.offer(Arc::new(LocalFs::new(&[path])));
+    let offer = next_offer(&mut pair).await;
+    let item = &offer.items()[0];
+    let mut file = offer.open(item.path.clone(), item.size, item.mtime);
+    let mut taker_progress = pair.taker.progress();
+
+    // 读第一块触发接收流和进度事件
+    let mut first_buf = vec![0u8; 4096];
+    let n = file.read(&mut first_buf).await.unwrap();
+    assert!(n > 0);
+
+    let first_ev = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match taker_progress.recv().await {
+                Ok(ev) if ev.direction == TransferDirection::Receive && ev.job_id.is_none() => {
+                    return ev;
+                }
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(e) => panic!("progress channel closed: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("expected Receive progress event");
+
+    pair.taker
+        .cancel_transfer(TransferDirection::Receive, first_ev.fetch, None);
+
+    // 后续读取（跨过已缓存块后）必须因取消而返回 Closed
+    let res = read_all(&mut file).await;
+    assert_eq!(res, Err(FileError::Closed));
+
+    let cancelled_ev = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match taker_progress.recv().await {
+                Ok(ev)
+                    if ev.direction == TransferDirection::Receive
+                        && ev.fetch == first_ev.fetch
+                        && ev.state == FsTransferState::Cancelled =>
+                {
+                    return ev;
+                }
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(e) => panic!("progress channel closed: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("expected Cancelled progress event");
+    assert_eq!(cancelled_ev.job_id, None);
+}

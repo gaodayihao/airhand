@@ -355,3 +355,40 @@ export const IconControl = (p: P) =>
       <circle cx="9" cy="17" r="2" />
     </>,
   );
+/** 文件夹 / 独立文件传输 */
+export const IconFolder = (p: P) =>
+  base(
+    p,
+    <path d="M3.5 6.5A1.8 1.8 0 0 1 5.3 4.7h4.1l1.8 2h7.5a1.8 1.8 0 0 1 1.8 1.8v9a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8z" />,
+  );
+/** 普通文件 */
+export const IconFile = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M6.5 3.5h7l4 4v13a1.5 1.5 0 0 1-1.5 1.5h-9.5A1.5 1.5 0 0 1 5 20.5v-15.5A1.5 1.5 0 0 1 6.5 3.5z" />
+      <path d="M13.5 3.5v4h4" />
+    </>,
+  );
+/** 上传 */
+export const IconUpload = (p: P) => base(p, <path d="M12 15.5V4.5M7 9l5-5 5 5M5 19.5h14" />);
+/** 向上一级目录 */
+export const IconArrowUp = (p: P) => base(p, <path d="M12 19V5M6 11l6-6 6 6" />);
+/** 新建文件夹 */
+export const IconFolderPlus = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M3.5 6.5A1.8 1.8 0 0 1 5.3 4.7h4.1l1.8 2h7.5a1.8 1.8 0 0 1 1.8 1.8v9a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8z" />
+      <path d="M12 10.5v5M9.5 13h5" />
+    </>,
+  );
+/** 磁盘驱动器 */
+export const IconHardDrive = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="3.5" y="5" width="17" height="14" rx="2.2" />
+      <path d="M3.5 14h17M7.5 16.5h.01M10.5 16.5h.01" />
+    </>,
+  );

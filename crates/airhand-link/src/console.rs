@@ -44,17 +44,21 @@
 //!
 //! 控制台收到画面后发确认（累积确认，连着到的几帧只确认最后一帧），被控端的在途帧控制因此把这一段也算进去。
 
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use bytes::Bytes;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::io::AsyncWriteExt;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
 use tracing::debug;
 
@@ -62,12 +66,15 @@ use crate::controller::{
     ClipboardSync, Command, ConnectOptions, ControllerService, Frontend, HostOnline, SessionEvent,
     SessionUi, UiClosed,
 };
-use crate::files::{Provider, RemoteFile};
+use crate::files::{LocalFs, Provider, RemoteFile, RemoteOffer};
 use crate::net::Report;
 use crate::secure::Identity;
 use crate::{LinkConfig, Problem, ServerState};
-use airhand_proto::files::{FileEntry, FileError};
-use std::collections::HashMap;
+use airhand_proto::files::{FileEntry, FileError, FileKind};
+use airhand_proto::fs::{
+    FileRateLimit, FsConflict, FsEntry, FsError, FsRequest, FsRoot, FsTransferState,
+    TransferDirection,
+};
 
 /// 控制台发来的单条消息上限（剪贴板文本最多 1 MiB，JSON 转义后可能变大）
 pub const MAX_MESSAGE: usize = 4 << 20;
@@ -107,6 +114,33 @@ pub enum WsMessage {
     Close,
 }
 
+/// 控制端实时文件传输进度回调（桌面版用于驱动右下角悬浮卡片，附带一键取消闭包）
+pub type TransferProgressCallback =
+    Arc<dyn Fn(crate::files::TransferProgressEvent, Arc<dyn Fn() + Send + Sync>) + Send + Sync>;
+
+/// 控制端本地分页目录结果（桌面版双栏文件浏览器左栏使用）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalDirPage {
+    pub path: String,
+    pub parent: Option<String>,
+    pub entries: Vec<FsEntry>,
+    pub next_cursor: Option<String>,
+    pub total: u32,
+}
+
+/// 控制端本地安全文件系统宿主机能力（桌面版注入，网页版为 `None`）
+pub trait LocalFsHost: Send + Sync + 'static {
+    fn list_roots(&self) -> Vec<FsRoot>;
+    fn list_dir(&self, path: &str, cursor: Option<&str>) -> Result<LocalDirPage, (FsError, String)>;
+    fn mkdir(&self, parent: &str, name: &str) -> Result<(), (FsError, String)>;
+    fn rename(&self, path: &str, new_name: &str) -> Result<(), (FsError, String)>;
+    fn delete(&self, paths: &[String]) -> Result<(), (FsError, String)>;
+    fn resolve_existing_dir(&self, path: &str) -> Result<PathBuf, (FsError, String)>;
+    fn resolve_existing_any(&self, path: &str) -> Result<PathBuf, (FsError, String)>;
+    fn validate_single_name(&self, name: &str) -> Result<(), (FsError, String)>;
+}
+
 /// 一个控制台用到的、由宿主（桌面版 / 网页版）给的东西
 pub struct Setup {
     pub link: Arc<LinkConfig>,
@@ -122,6 +156,10 @@ pub struct Setup {
     /// 每个会话从开始连接到结束（连不上、断开）一直拿着它返回的东西，例如 macOS 桌面版在远程控制期间暂停 AWDL
     /// （客户端的 `awdl.rs`）。`None`：没有要做的
     pub session: Option<fn() -> SessionGuard>,
+    /// 桌面版可选：收到会话内文件传输进度时同步通知本机悬浮进度卡片
+    pub on_transfer_progress: Option<TransferProgressCallback>,
+    /// 桌面版可选：本地文件系统服务（双栏文件浏览器左栏与下载落盘 / 上传读取）
+    pub local_fs: Option<Arc<dyn LocalFsHost>>,
 }
 
 /// 见 [`Setup::session`]：会话结束时放开（drop）
@@ -238,6 +276,54 @@ pub enum Call {
         sid: u32,
         file: u32,
     },
+    /// 桌面控制端：列出本机根目录（桌面 / 下载 / 文档 / 主目录 / 磁盘盘符）
+    FsListLocalRoots,
+    /// 桌面控制端：分页列出本机目录
+    FsListLocalDir {
+        path: String,
+        #[serde(default)]
+        cursor: Option<String>,
+    },
+    /// 桌面控制端：本机新建文件夹
+    FsLocalMkdir {
+        parent: String,
+        name: String,
+    },
+    /// 桌面控制端：本机重命名
+    FsLocalRename {
+        path: String,
+        new_name: String,
+    },
+    /// 桌面控制端：本机删除文件或目录
+    FsLocalDelete {
+        paths: Vec<String>,
+    },
+    /// 桌面控制端：将远端受管公告 `clip` 下载并原子落盘到本机 `dest_dir`
+    FsDownloadToLocal {
+        sid: u32,
+        clip: u32,
+        dest_dir: String,
+        #[serde(default)]
+        conflict: FsConflict,
+    },
+    /// 桌面控制端：将本机路径 `local_paths` 作为受管文件传输发送给被控端
+    FsUploadFromLocal {
+        sid: u32,
+        dest_dir: String,
+        local_paths: Vec<String>,
+        #[serde(default)]
+        conflict: FsConflict,
+    },
+    /// 桌面控制端：取消指定文件传输任务（本地下载或远端上传）
+    FsCancelJob {
+        sid: u32,
+        job_id: u64,
+    },
+    /// 桌面控制端：更新背景文件流限速档位
+    FsSetRateLimit {
+        sid: u32,
+        limit: FileRateLimit,
+    },
     /// 对会话的操作（输入、画质……）
     #[serde(untagged)]
     Session(Command),
@@ -283,6 +369,25 @@ pub enum Out<'a> {
         path: Vec<String>,
         offset: u64,
         len: u32,
+    },
+    /// 桌面控制端本地文件落盘 / 传输队列实时进度
+    #[serde(rename_all = "camelCase")]
+    LocalFsProgress {
+        job_id: u64,
+        sid: u32,
+        direction: TransferDirection,
+        file_name: String,
+        dest_dir: String,
+        done_files: u32,
+        total_files: u32,
+        done_bytes: u64,
+        total_bytes: u64,
+        speed_bps: u64,
+        state: FsTransferState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<FsError>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
 }
 
@@ -362,6 +467,10 @@ where
         info: setup.info,
         clipboard: setup.clipboard,
         session: setup.session,
+        on_transfer_progress: setup.on_transfer_progress,
+        local_fs: setup.local_fs,
+        next_fs_job: AtomicU64::new(1_000_000),
+        active_downloads: Arc::default(),
         tasks: JoinSet::new(),
     };
 
@@ -459,6 +568,9 @@ impl Outbox {
 struct ConsoleUi {
     ch: u32,
     out: Outbox,
+    svc: Arc<ControllerService>,
+    sid: Arc<std::sync::atomic::AtomicU32>,
+    on_transfer_progress: Option<TransferProgressCallback>,
     /// [`Setup::session`] 给的：会话（连接中的、连上了的）拿着界面，会话结束时界面和它一起放开
     _guard: Option<SessionGuard>,
 }
@@ -474,6 +586,22 @@ impl SessionUi for ConsoleUi {
     }
 
     fn event(&self, event: SessionEvent) -> Result<(), UiClosed> {
+        if let SessionEvent::TransferProgress(ref ev) = event
+            && let Some(cb) = &self.on_transfer_progress
+        {
+            let svc = self.svc.clone();
+            let sid_cell = self.sid.clone();
+            let direction = ev.direction;
+            let fetch = ev.fetch;
+            let job_id = ev.job_id;
+            let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                let sid = sid_cell.load(std::sync::atomic::Ordering::Acquire);
+                if sid != 0 {
+                    let _ = svc.cancel_transfer(sid, direction, fetch, job_id);
+                }
+            });
+            cb(ev.clone(), cancel);
+        }
         self.out.json(&Out::Event {
             ch: self.ch,
             event: &event,
@@ -491,8 +619,20 @@ struct Console {
     info: Value,
     clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
     session: Option<fn() -> SessionGuard>,
+    on_transfer_progress: Option<TransferProgressCallback>,
+    local_fs: Option<Arc<dyn LocalFsHost>>,
+    next_fs_job: AtomicU64,
+    active_downloads: Arc<Mutex<HashMap<u64, watch::Sender<bool>>>>,
     /// 进行中的 `connect`；控制台关闭时一起中止
     tasks: JoinSet<()>,
+}
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        for (_, cancel) in self.active_downloads.lock().unwrap().drain() {
+            let _ = cancel.send(true);
+        }
+    }
 }
 
 /// 控制台对服务的请求的回答
@@ -652,9 +792,9 @@ impl Console {
                         .reply(req.id, Err(Problem::failed("too many pending connections")));
                     return;
                 }
-                // 终端会话不同步剪贴板（终端里的复制、粘贴由控制台自己处理）
+                // 终端会话与无画面文件传输会话不同步剪贴板
                 let frontend = match self.clipboard {
-                    Some(new) if !opts.terminal => Frontend::Desktop {
+                    Some(new) if !opts.terminal && !opts.file_transfer => Frontend::Desktop {
                         clipboard: new(),
                         sync: clipboard,
                     },
@@ -662,13 +802,21 @@ impl Console {
                 };
                 let (svc, out) = (self.svc.clone(), self.out.clone());
                 let guard = self.session.map(|new| new());
+                let on_transfer_progress = self.on_transfer_progress.clone();
                 self.tasks.spawn(async move {
+                    let sid_cell = Arc::new(std::sync::atomic::AtomicU32::new(0));
                     let ui = Arc::new(ConsoleUi {
                         ch,
                         out: out.clone(),
+                        svc: svc.clone(),
+                        sid: sid_cell.clone(),
+                        on_transfer_progress,
                         _guard: guard,
                     });
                     let r = svc.connect(&code, opts, ui, frontend).await;
+                    if let Ok(ref info) = r {
+                        sid_cell.store(info.sid, std::sync::atomic::Ordering::Release);
+                    }
                     out.reply(
                         req.id,
                         r.and_then(|info| serde_json::to_value(info).map_err(Problem::failed)),
@@ -780,10 +928,1021 @@ impl Console {
                 self.remote.lock().unwrap().remove(&(sid, file));
                 Ok(Value::Null)
             }
+            Call::FsListLocalRoots => {
+                let Some(fs) = self.local_fs.clone() else {
+                    return self.out.reply(
+                        req.id,
+                        Err(Problem::failed("local filesystem is unavailable")),
+                    );
+                };
+                let out = self.out.clone();
+                self.tasks.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || fs.list_roots())
+                        .await
+                        .map_err(Problem::failed)
+                        .map(|roots| serde_json::json!({ "roots": roots }));
+                    out.reply(req.id, res);
+                });
+                return;
+            }
+            Call::FsListLocalDir { path, cursor } => {
+                let Some(fs) = self.local_fs.clone() else {
+                    return self.out.reply(
+                        req.id,
+                        Err(Problem::failed("local filesystem is unavailable")),
+                    );
+                };
+                let out = self.out.clone();
+                self.tasks.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || {
+                        fs.list_dir(&path, cursor.as_deref())
+                    })
+                    .await
+                    .map_err(Problem::failed)
+                    .and_then(|r| {
+                        r.map_err(|(err, detail)| fs_err_problem(err, detail))
+                            .and_then(|page| serde_json::to_value(page).map_err(Problem::failed))
+                    });
+                    out.reply(req.id, res);
+                });
+                return;
+            }
+            Call::FsLocalMkdir { parent, name } => {
+                let Some(fs) = self.local_fs.clone() else {
+                    return self.out.reply(
+                        req.id,
+                        Err(Problem::failed("local filesystem is unavailable")),
+                    );
+                };
+                let out = self.out.clone();
+                self.tasks.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || fs.mkdir(&parent, &name))
+                        .await
+                        .map_err(Problem::failed)
+                        .and_then(|r| r.map_err(|(err, detail)| fs_err_problem(err, detail)))
+                        .map(|()| Value::Null);
+                    out.reply(req.id, res);
+                });
+                return;
+            }
+            Call::FsLocalRename { path, new_name } => {
+                let Some(fs) = self.local_fs.clone() else {
+                    return self.out.reply(
+                        req.id,
+                        Err(Problem::failed("local filesystem is unavailable")),
+                    );
+                };
+                let out = self.out.clone();
+                self.tasks.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || fs.rename(&path, &new_name))
+                        .await
+                        .map_err(Problem::failed)
+                        .and_then(|r| r.map_err(|(err, detail)| fs_err_problem(err, detail)))
+                        .map(|()| Value::Null);
+                    out.reply(req.id, res);
+                });
+                return;
+            }
+            Call::FsLocalDelete { paths } => {
+                let Some(fs) = self.local_fs.clone() else {
+                    return self.out.reply(
+                        req.id,
+                        Err(Problem::failed("local filesystem is unavailable")),
+                    );
+                };
+                let out = self.out.clone();
+                self.tasks.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || fs.delete(&paths))
+                        .await
+                        .map_err(Problem::failed)
+                        .and_then(|r| r.map_err(|(err, detail)| fs_err_problem(err, detail)))
+                        .map(|()| Value::Null);
+                    out.reply(req.id, res);
+                });
+                return;
+            }
+            Call::FsDownloadToLocal {
+                sid,
+                clip,
+                dest_dir,
+                conflict,
+            } => {
+                let Some(fs) = self.local_fs.clone() else {
+                    return self.out.reply(
+                        req.id,
+                        Err(Problem::failed("local filesystem is unavailable")),
+                    );
+                };
+                let svc = self.svc.clone();
+                let out = self.out.clone();
+                let active_downloads = self.active_downloads.clone();
+                let fallback_job = self.next_fs_job.fetch_add(1, Ordering::Relaxed);
+                self.tasks.spawn(async move {
+                    let dest_res = tokio::task::spawn_blocking({
+                        let fs = fs.clone();
+                        let dest_dir = dest_dir.clone();
+                        move || fs.resolve_existing_dir(&dest_dir)
+                    })
+                    .await;
+                    let dest_path = match dest_res {
+                        Ok(Ok(p)) => p,
+                        Ok(Err((err, detail))) => {
+                            out.reply(req.id, Err(fs_err_problem(err, detail)));
+                            return;
+                        }
+                        Err(e) => {
+                            out.reply(req.id, Err(Problem::failed(e)));
+                            return;
+                        }
+                    };
+
+                    // Control 通道的 DownloadPrepared 可能先于 Bulk 通道的 FileMsg::Offer 到达，短暂轮询等待受管 Offer 就绪
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                    let offer = loop {
+                        match svc.managed_remote_files(sid, clip) {
+                            Ok(o) => break Ok(o),
+                            Err(e) if tokio::time::Instant::now() < deadline => {
+                                if matches!(e, Problem::NoSession) {
+                                    break Err(e);
+                                }
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
+                            Err(e) => break Err(e),
+                        }
+                    };
+                    let offer = match offer {
+                        Ok(o) => o,
+                        Err(e) => {
+                            out.reply(req.id, Err(e));
+                            return;
+                        }
+                    };
+                    let job_id = offer.job_id().unwrap_or(fallback_job);
+                    let (cancel_tx, cancel_rx) = watch::channel(false);
+                    active_downloads
+                        .lock()
+                        .unwrap()
+                        .insert(job_id, cancel_tx);
+                    out.reply(req.id, Ok(serde_json::json!({ "jobId": job_id })));
+                    run_local_download(
+                        job_id,
+                        sid,
+                        offer,
+                        dest_path,
+                        dest_dir,
+                        conflict,
+                        fs,
+                        out,
+                        cancel_rx,
+                        active_downloads,
+                    )
+                    .await;
+                });
+                return;
+            }
+            Call::FsUploadFromLocal {
+                sid,
+                dest_dir: _,
+                local_paths,
+                conflict: _,
+            } => {
+                let Some(fs) = self.local_fs.clone() else {
+                    return self.out.reply(
+                        req.id,
+                        Err(Problem::failed("local filesystem is unavailable")),
+                    );
+                };
+                if local_paths.is_empty() {
+                    return self.out.reply(
+                        req.id,
+                        Err(Problem::failed("upload path list cannot be empty")),
+                    );
+                }
+                let svc = self.svc.clone();
+                let out = self.out.clone();
+                let job_id = self.next_fs_job.fetch_add(1, Ordering::Relaxed);
+                self.tasks.spawn(async move {
+                    let prep = tokio::task::spawn_blocking(move || {
+                        let mut resolved = Vec::with_capacity(local_paths.len());
+                        for p in &local_paths {
+                            resolved.push(fs.resolve_existing_any(p)?);
+                        }
+                        let local = LocalFs::new(&resolved);
+                        if local.is_empty() {
+                            return Err((
+                                FsError::NotFound,
+                                "no readable files or directories found".to_string(),
+                            ));
+                        }
+                        let (total_files, total_bytes) = count_local_fs(&local);
+                        Ok((local, total_files, total_bytes))
+                    })
+                    .await;
+                    let (local, total_files, total_bytes) = match prep {
+                        Ok(Ok(v)) => v,
+                        Ok(Err((err, detail))) => {
+                            out.reply(req.id, Err(fs_err_problem(err, detail)));
+                            return;
+                        }
+                        Err(e) => {
+                            out.reply(req.id, Err(Problem::failed(e)));
+                            return;
+                        }
+                    };
+                    match svc.offer_managed_files(sid, Arc::new(local), job_id) {
+                        Ok(Some(_clip)) => {
+                            out.reply(
+                                req.id,
+                                Ok(serde_json::json!({
+                                    "jobId": job_id,
+                                    "totalFiles": total_files,
+                                    "totalBytes": total_bytes,
+                                })),
+                            );
+                        }
+                        Ok(None) => {
+                            out.reply(req.id, Err(Problem::failed("empty file offer")));
+                        }
+                        Err(e) => {
+                            out.reply(req.id, Err(e));
+                        }
+                    }
+                });
+                return;
+            }
+            Call::FsCancelJob { sid, job_id } => {
+                if let Some(cancel) = self.active_downloads.lock().unwrap().get(&job_id) {
+                    let _ = cancel.send(true);
+                }
+                self.svc
+                    .command(Command::FileManager {
+                        sid,
+                        req: FsRequest::CancelJob { job_id },
+                    })
+                    .map(|()| Value::Null)
+            }
+            Call::FsSetRateLimit { sid, limit } => self
+                .svc
+                .command(Command::FileManager {
+                    sid,
+                    req: FsRequest::SetRateLimit { limit },
+                })
+                .map(|()| Value::Null),
             Call::Session(c) => self.svc.command(c).map(|()| Value::Null),
         };
         self.out.reply(req.id, result);
     }
+}
+
+const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
+const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+fn fs_err_code(err: FsError) -> &'static str {
+    match err {
+        FsError::NotFound => "notFound",
+        FsError::Denied => "denied",
+        FsError::AlreadyExists => "alreadyExists",
+        FsError::NotEmpty => "notEmpty",
+        FsError::InvalidPath => "invalidPath",
+        FsError::Io => "io",
+        FsError::Busy => "busy",
+        FsError::TooLarge => "tooLarge",
+        FsError::Unsupported => "unsupported",
+        FsError::Cancelled => "cancelled",
+        FsError::Unknown(_) => "io",
+    }
+}
+
+fn fs_err_problem(err: FsError, detail: String) -> Problem {
+    let code = fs_err_code(err);
+    Problem::failed(if detail.is_empty() {
+        code.to_string()
+    } else {
+        format!("{code}: {detail}")
+    })
+}
+
+fn map_io_error(e: &std::io::Error) -> FsError {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => FsError::NotFound,
+        std::io::ErrorKind::PermissionDenied => FsError::Denied,
+        std::io::ErrorKind::AlreadyExists => FsError::AlreadyExists,
+        std::io::ErrorKind::DirectoryNotEmpty => FsError::NotEmpty,
+        _ => FsError::Io,
+    }
+}
+
+fn map_file_error(e: FileError) -> FsError {
+    match e {
+        FileError::NotFound => FsError::NotFound,
+        FileError::Denied => FsError::Denied,
+        FileError::TooLarge => FsError::TooLarge,
+        FileError::Invalid => FsError::InvalidPath,
+        FileError::Busy | FileError::TooMany => FsError::Busy,
+        FileError::Changed
+        | FileError::Expired
+        | FileError::Closed
+        | FileError::Io
+        | FileError::Unknown(_) => FsError::Io,
+    }
+}
+
+fn count_local_fs(local: &LocalFs) -> (u32, u64) {
+    let mut total_files = 0u32;
+    let mut total_bytes = 0u64;
+    let mut queue = VecDeque::new();
+    for item in local.items() {
+        match item.kind {
+            FileKind::File => {
+                total_files = total_files.saturating_add(1);
+                total_bytes = total_bytes.saturating_add(item.size);
+            }
+            FileKind::Dir => queue.push_back(item.path),
+            _ => {}
+        }
+    }
+    while let Some(dir_path) = queue.pop_front() {
+        let Ok(children) = local.read_dir(&dir_path) else {
+            continue;
+        };
+        for child in children {
+            let mut full = dir_path.clone();
+            full.push(child.name().to_string());
+            match child.kind {
+                FileKind::File => {
+                    total_files = total_files.saturating_add(1);
+                    total_bytes = total_bytes.saturating_add(child.size);
+                }
+                FileKind::Dir => queue.push_back(full),
+                _ => {}
+            }
+        }
+    }
+    (total_files, total_bytes)
+}
+
+fn resolve_conflict_rename(target: &Path) -> PathBuf {
+    if std::fs::symlink_metadata(target).is_err() {
+        return target.to_path_buf();
+    }
+    let parent = target.parent().unwrap_or_else(|| Path::new(""));
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    for n in 1u32.. {
+        let candidate = parent.join(format!("{stem} ({n}){ext}"));
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn part_path_for(target: &Path, job_id: u64) -> PathBuf {
+    let parent = target.parent().unwrap_or_else(|| Path::new(""));
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    parent.join(format!(".{file_name}.{job_id}.airhand.part"))
+}
+
+fn cleanup_parts(parts: &[PathBuf]) {
+    for p in parts {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+async fn wait_cancelled(cancel: &mut watch::Receiver<bool>) {
+    if *cancel.borrow() {
+        return;
+    }
+    let _ = cancel.wait_for(|v| *v).await;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_local_progress(
+    out: &Outbox,
+    job_id: u64,
+    sid: u32,
+    file_name: String,
+    dest_dir: &str,
+    done_files: u32,
+    total_files: u32,
+    done_bytes: u64,
+    total_bytes: u64,
+    speed_bps: u64,
+    state: FsTransferState,
+    error: Option<FsError>,
+    detail: Option<String>,
+) {
+    let _ = out.json(&Out::LocalFsProgress {
+        job_id,
+        sid,
+        direction: TransferDirection::Receive,
+        file_name,
+        dest_dir: dest_dir.to_string(),
+        done_files,
+        total_files,
+        done_bytes,
+        total_bytes,
+        speed_bps,
+        state,
+        error,
+        detail,
+    });
+}
+
+#[derive(Clone)]
+struct DownloadItem {
+    remote_path: Vec<String>,
+    dest_path: PathBuf,
+    size: u64,
+    mtime: Option<u64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_local_download(
+    job_id: u64,
+    sid: u32,
+    offer: RemoteOffer,
+    dest_path: PathBuf,
+    dest_dir: String,
+    conflict: FsConflict,
+    fs: Arc<dyn LocalFsHost>,
+    out: Outbox,
+    mut cancel: watch::Receiver<bool>,
+    active_downloads: Arc<Mutex<HashMap<u64, watch::Sender<bool>>>>,
+) {
+    struct DownloadGuard {
+        job_id: u64,
+        active: Arc<Mutex<HashMap<u64, watch::Sender<bool>>>>,
+    }
+    impl Drop for DownloadGuard {
+        fn drop(&mut self) {
+            self.active.lock().unwrap().remove(&self.job_id);
+        }
+    }
+    let _guard = DownloadGuard {
+        job_id,
+        active: active_downloads,
+    };
+
+    let mut dirs_to_create: Vec<PathBuf> = Vec::new();
+    let mut files_to_pull: Vec<DownloadItem> = Vec::new();
+    let mut parts: Vec<PathBuf> = Vec::new();
+    let mut total_bytes = 0u64;
+
+    for item in offer.items() {
+        if *cancel.borrow() {
+            emit_local_progress(
+                &out,
+                job_id,
+                sid,
+                String::new(),
+                &dest_dir,
+                0,
+                0,
+                0,
+                0,
+                0,
+                FsTransferState::Cancelled,
+                Some(FsError::Cancelled),
+                None,
+            );
+            return;
+        }
+        let Some(root_name) = item.path.first() else {
+            continue;
+        };
+        if let Err((err, detail)) = fs.validate_single_name(root_name) {
+            emit_local_progress(
+                &out,
+                job_id,
+                sid,
+                root_name.clone(),
+                &dest_dir,
+                0,
+                0,
+                0,
+                0,
+                0,
+                FsTransferState::Failed,
+                Some(err),
+                Some(detail),
+            );
+            return;
+        }
+        match item.kind {
+            FileKind::File => {
+                total_bytes = total_bytes.saturating_add(item.size);
+                files_to_pull.push(DownloadItem {
+                    remote_path: item.path.clone(),
+                    dest_path: dest_path.join(root_name),
+                    size: item.size,
+                    mtime: item.mtime,
+                });
+            }
+            FileKind::Dir => {
+                let root_dest = dest_path.join(root_name);
+                dirs_to_create.push(root_dest.clone());
+                let listed = tokio::select! {
+                    res = offer.list(&item.path, true) => res,
+                    _ = wait_cancelled(&mut cancel) => {
+                        emit_local_progress(
+                            &out,
+                            job_id,
+                            sid,
+                            root_name.clone(),
+                            &dest_dir,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            FsTransferState::Cancelled,
+                            Some(FsError::Cancelled),
+                            None,
+                        );
+                        return;
+                    }
+                };
+                let tree = match listed {
+                    Ok(t) => t,
+                    Err(e) => {
+                        emit_local_progress(
+                            &out,
+                            job_id,
+                            sid,
+                            root_name.clone(),
+                            &dest_dir,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            FsTransferState::Failed,
+                            Some(map_file_error(e)),
+                            None,
+                        );
+                        return;
+                    }
+                };
+                for entry in tree {
+                    if let Err((err, detail)) = entry
+                        .path
+                        .iter()
+                        .try_for_each(|s| fs.validate_single_name(s))
+                    {
+                        emit_local_progress(
+                            &out,
+                            job_id,
+                            sid,
+                            entry.name().to_string(),
+                            &dest_dir,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            FsTransferState::Failed,
+                            Some(err),
+                            Some(detail),
+                        );
+                        return;
+                    }
+                    let mut target = root_dest.clone();
+                    for seg in &entry.path {
+                        target.push(seg);
+                    }
+                    match entry.kind {
+                        FileKind::Dir => dirs_to_create.push(target),
+                        FileKind::File => {
+                            let mut remote_path = item.path.clone();
+                            remote_path.extend(entry.path.iter().cloned());
+                            total_bytes = total_bytes.saturating_add(entry.size);
+                            files_to_pull.push(DownloadItem {
+                                remote_path,
+                                dest_path: target,
+                                size: entry.size,
+                                mtime: entry.mtime,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for dir in dirs_to_create {
+        if let Err(e) = tokio::fs::create_dir_all(&dir).await {
+            emit_local_progress(
+                &out,
+                job_id,
+                sid,
+                dir.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string(),
+                &dest_dir,
+                0,
+                u32::try_from(files_to_pull.len()).unwrap_or(u32::MAX),
+                0,
+                total_bytes,
+                0,
+                FsTransferState::Failed,
+                Some(map_io_error(&e)),
+                Some(e.to_string()),
+            );
+            return;
+        }
+    }
+
+    let total_files = u32::try_from(files_to_pull.len()).unwrap_or(u32::MAX);
+    let mut done_files = 0u32;
+    let mut done_bytes = 0u64;
+    let started_at = Instant::now();
+    let mut last_emit = Instant::now() - DOWNLOAD_PROGRESS_INTERVAL;
+    let mut buf = vec![0u8; DOWNLOAD_CHUNK_BYTES];
+
+    if let Some(first) = files_to_pull.first() {
+        let name = first
+            .dest_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file")
+            .to_string();
+        emit_local_progress(
+            &out,
+            job_id,
+            sid,
+            name,
+            &dest_dir,
+            0,
+            total_files,
+            0,
+            total_bytes,
+            0,
+            FsTransferState::Active,
+            None,
+            None,
+        );
+    }
+
+    for item in files_to_pull {
+        let file_name = item
+            .dest_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file")
+            .to_string();
+
+        if *cancel.borrow() {
+            cleanup_parts(&parts);
+            emit_local_progress(
+                &out,
+                job_id,
+                sid,
+                file_name,
+                &dest_dir,
+                done_files,
+                total_files,
+                done_bytes,
+                total_bytes,
+                0,
+                FsTransferState::Cancelled,
+                Some(FsError::Cancelled),
+                None,
+            );
+            return;
+        }
+
+        let target_check = item.dest_path.clone();
+        let final_path = match tokio::task::spawn_blocking(move || {
+            let exists = std::fs::symlink_metadata(&target_check).is_ok();
+            match conflict {
+                FsConflict::Skip if exists => None,
+                FsConflict::Rename if exists => Some(resolve_conflict_rename(&target_check)),
+                _ => Some(target_check),
+            }
+        })
+        .await
+        {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                done_files = done_files.saturating_add(1);
+                done_bytes = done_bytes.saturating_add(item.size);
+                continue;
+            }
+            Err(_) => {
+                cleanup_parts(&parts);
+                emit_local_progress(
+                    &out,
+                    job_id,
+                    sid,
+                    file_name,
+                    &dest_dir,
+                    done_files,
+                    total_files,
+                    done_bytes,
+                    total_bytes,
+                    0,
+                    FsTransferState::Failed,
+                    Some(FsError::Io),
+                    None,
+                );
+                return;
+            }
+        };
+
+        if let Some(parent) = final_path.parent()
+            && let Err(e) = tokio::fs::create_dir_all(parent).await
+        {
+            cleanup_parts(&parts);
+            emit_local_progress(
+                &out,
+                job_id,
+                sid,
+                file_name,
+                &dest_dir,
+                done_files,
+                total_files,
+                done_bytes,
+                total_bytes,
+                0,
+                FsTransferState::Failed,
+                Some(map_io_error(&e)),
+                Some(e.to_string()),
+            );
+            return;
+        }
+
+        let part_path = part_path_for(&final_path, job_id);
+        parts.push(part_path.clone());
+
+        let mut file_handle = match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&part_path)
+            .await
+        {
+            Ok(f) => f,
+            Err(e) => {
+                cleanup_parts(&parts);
+                emit_local_progress(
+                    &out,
+                    job_id,
+                    sid,
+                    file_name,
+                    &dest_dir,
+                    done_files,
+                    total_files,
+                    done_bytes,
+                    total_bytes,
+                    0,
+                    FsTransferState::Failed,
+                    Some(map_io_error(&e)),
+                    Some(e.to_string()),
+                );
+                return;
+            }
+        };
+
+        let mut remote = offer.open(item.remote_path, item.size, item.mtime);
+        let mut written = 0u64;
+
+        loop {
+            let read_res = tokio::select! {
+                res = remote.read(&mut buf) => res,
+                _ = wait_cancelled(&mut cancel) => {
+                    drop(file_handle);
+                    drop(remote);
+                    cleanup_parts(&parts);
+                    emit_local_progress(
+                        &out,
+                        job_id,
+                        sid,
+                        file_name,
+                        &dest_dir,
+                        done_files,
+                        total_files,
+                        done_bytes,
+                        total_bytes,
+                        0,
+                        FsTransferState::Cancelled,
+                        Some(FsError::Cancelled),
+                        None,
+                    );
+                    return;
+                }
+            };
+
+            match read_res {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Err(e) = file_handle.write_all(&buf[..n]).await {
+                        drop(file_handle);
+                        drop(remote);
+                        cleanup_parts(&parts);
+                        emit_local_progress(
+                            &out,
+                            job_id,
+                            sid,
+                            file_name,
+                            &dest_dir,
+                            done_files,
+                            total_files,
+                            done_bytes,
+                            total_bytes,
+                            0,
+                            FsTransferState::Failed,
+                            Some(map_io_error(&e)),
+                            Some(e.to_string()),
+                        );
+                        return;
+                    }
+                    written = written.saturating_add(n as u64);
+                    done_bytes = done_bytes.saturating_add(n as u64);
+
+                    let now = Instant::now();
+                    if now.saturating_duration_since(last_emit) >= DOWNLOAD_PROGRESS_INTERVAL {
+                        last_emit = now;
+                        let elapsed = started_at.elapsed().as_secs_f64();
+                        let speed_bps = if elapsed > 0.0 {
+                            (done_bytes as f64 / elapsed).round() as u64
+                        } else {
+                            0
+                        };
+                        emit_local_progress(
+                            &out,
+                            job_id,
+                            sid,
+                            file_name.clone(),
+                            &dest_dir,
+                            done_files,
+                            total_files,
+                            done_bytes,
+                            total_bytes,
+                            speed_bps,
+                            FsTransferState::Active,
+                            None,
+                            None,
+                        );
+                    }
+                }
+                Err(e) => {
+                    drop(file_handle);
+                    drop(remote);
+                    cleanup_parts(&parts);
+                    let (state, err) = if *cancel.borrow() {
+                        (FsTransferState::Cancelled, FsError::Cancelled)
+                    } else {
+                        (FsTransferState::Failed, map_file_error(e))
+                    };
+                    emit_local_progress(
+                        &out,
+                        job_id,
+                        sid,
+                        file_name,
+                        &dest_dir,
+                        done_files,
+                        total_files,
+                        done_bytes,
+                        total_bytes,
+                        0,
+                        state,
+                        Some(err),
+                        None,
+                    );
+                    return;
+                }
+            }
+        }
+
+        if let Err(e) = file_handle.flush().await {
+            drop(file_handle);
+            cleanup_parts(&parts);
+            emit_local_progress(
+                &out,
+                job_id,
+                sid,
+                file_name,
+                &dest_dir,
+                done_files,
+                total_files,
+                done_bytes,
+                total_bytes,
+                0,
+                FsTransferState::Failed,
+                Some(map_io_error(&e)),
+                Some(e.to_string()),
+            );
+            return;
+        }
+        drop(file_handle);
+
+        if written != item.size {
+            cleanup_parts(&parts);
+            emit_local_progress(
+                &out,
+                job_id,
+                sid,
+                file_name,
+                &dest_dir,
+                done_files,
+                total_files,
+                done_bytes,
+                total_bytes,
+                0,
+                FsTransferState::Failed,
+                Some(FsError::Io),
+                Some(format!(
+                    "downloaded byte count mismatch: expected {}, got {written}",
+                    item.size
+                )),
+            );
+            return;
+        }
+
+        let part_clone = part_path.clone();
+        let final_clone = final_path.clone();
+        match tokio::task::spawn_blocking(move || std::fs::rename(&part_clone, &final_clone)).await
+        {
+            Ok(Ok(())) => {
+                parts.retain(|p| p != &part_path);
+            }
+            Ok(Err(e)) => {
+                cleanup_parts(&parts);
+                emit_local_progress(
+                    &out,
+                    job_id,
+                    sid,
+                    file_name,
+                    &dest_dir,
+                    done_files,
+                    total_files,
+                    done_bytes,
+                    total_bytes,
+                    0,
+                    FsTransferState::Failed,
+                    Some(map_io_error(&e)),
+                    Some(e.to_string()),
+                );
+                return;
+            }
+            Err(_) => {
+                cleanup_parts(&parts);
+                emit_local_progress(
+                    &out,
+                    job_id,
+                    sid,
+                    file_name,
+                    &dest_dir,
+                    done_files,
+                    total_files,
+                    done_bytes,
+                    total_bytes,
+                    0,
+                    FsTransferState::Failed,
+                    Some(FsError::Io),
+                    None,
+                );
+                return;
+            }
+        }
+
+        done_files = done_files.saturating_add(1);
+    }
+
+    let elapsed = started_at.elapsed().as_secs_f64();
+    let avg_bps = if elapsed > 0.0 && done_bytes > 0 {
+        (done_bytes as f64 / elapsed).round() as u64
+    } else {
+        0
+    };
+    emit_local_progress(
+        &out,
+        job_id,
+        sid,
+        String::new(),
+        &dest_dir,
+        done_files,
+        total_files,
+        done_bytes,
+        total_bytes,
+        avg_bps,
+        FsTransferState::Completed,
+        None,
+        None,
+    );
 }
 
 #[cfg(test)]
@@ -932,9 +2091,20 @@ mod tests {
     #[tokio::test]
     async fn media_envelope_reuses_the_decrypted_buffer() {
         let (out, mut rx) = outbox(1, 1024);
+        let link = Arc::new(LinkConfig::new("127.0.0.1:9", "", "test", "test").unwrap());
+        let svc = Arc::new(ControllerService::start(
+            link,
+            Handle::current(),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Identity::generate(),
+        ));
         let ui = ConsoleUi {
             ch: 7,
             out,
+            svc,
+            sid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            on_transfer_progress: None,
             _guard: None,
         };
         let mut packet = Vec::with_capacity(3 + airhand_proto::handshake::SEAL_OVERHEAD);
@@ -1060,6 +2230,62 @@ mod tests {
             assert_eq!(r.id, Some(9));
             assert!(matches!(r.call, Call::Session(_)), "{c}");
         }
+
+        // 文件管理器桌面本地控制台命令
+        assert!(matches!(
+            serde_json::from_str::<Request>(r#"{"id":10,"cmd":"fsListLocalRoots"}"#)
+                .unwrap()
+                .call,
+            Call::FsListLocalRoots
+        ));
+        assert!(matches!(
+            serde_json::from_str::<Request>(r#"{"id":11,"cmd":"fsListLocalDir","path":"C:\\Users","cursor":"1:512"}"#)
+                .unwrap()
+                .call,
+            Call::FsListLocalDir { .. }
+        ));
+        assert!(matches!(
+            serde_json::from_str::<Request>(r#"{"id":12,"cmd":"fsLocalMkdir","parent":"C:\\Users","name":"docs"}"#)
+                .unwrap()
+                .call,
+            Call::FsLocalMkdir { .. }
+        ));
+        assert!(matches!(
+            serde_json::from_str::<Request>(r#"{"id":13,"cmd":"fsLocalRename","path":"C:\\a.txt","newName":"b.txt"}"#)
+                .unwrap()
+                .call,
+            Call::FsLocalRename { .. }
+        ));
+        assert!(matches!(
+            serde_json::from_str::<Request>(r#"{"id":14,"cmd":"fsLocalDelete","paths":["C:\\b.txt"]}"#)
+                .unwrap()
+                .call,
+            Call::FsLocalDelete { .. }
+        ));
+        assert!(matches!(
+            serde_json::from_str::<Request>(r#"{"id":15,"cmd":"fsDownloadToLocal","sid":1,"clip":2,"destDir":"C:\\Downloads","conflict":"rename"}"#)
+                .unwrap()
+                .call,
+            Call::FsDownloadToLocal { sid: 1, clip: 2, conflict: FsConflict::Rename, .. }
+        ));
+        assert!(matches!(
+            serde_json::from_str::<Request>(r#"{"id":16,"cmd":"fsUploadFromLocal","sid":1,"destDir":"D:\\Upload","localPaths":["C:\\a.txt"],"conflict":"overwrite"}"#)
+                .unwrap()
+                .call,
+            Call::FsUploadFromLocal { sid: 1, conflict: FsConflict::Overwrite, .. }
+        ));
+        assert!(matches!(
+            serde_json::from_str::<Request>(r#"{"id":17,"cmd":"fsCancelJob","sid":1,"jobId":42}"#)
+                .unwrap()
+                .call,
+            Call::FsCancelJob { sid: 1, job_id: 42 }
+        ));
+        assert!(matches!(
+            serde_json::from_str::<Request>(r#"{"id":18,"cmd":"fsSetRateLimit","sid":1,"limit":"5m"}"#)
+                .unwrap()
+                .call,
+            Call::FsSetRateLimit { sid: 1, limit: FileRateLimit::Limit5M }
+        ));
     }
 
     /// 前端（client/src/lib/console.ts）依赖这个 JSON 形状
@@ -1098,6 +2324,37 @@ mod tests {
         assert_eq!(
             v(&Out::HostOnline { code: 123_456 }),
             json!({ "type": "hostOnline", "code": 123_456 })
+        );
+        assert_eq!(
+            v(&Out::LocalFsProgress {
+                job_id: 7,
+                sid: 2,
+                direction: TransferDirection::Receive,
+                file_name: "a.bin".into(),
+                dest_dir: "C:\\Downloads".into(),
+                done_files: 1,
+                total_files: 3,
+                done_bytes: 512,
+                total_bytes: 1024,
+                speed_bps: 2048,
+                state: FsTransferState::Active,
+                error: None,
+                detail: None,
+            }),
+            json!({
+                "type": "localFsProgress",
+                "jobId": 7,
+                "sid": 2,
+                "direction": "receive",
+                "fileName": "a.bin",
+                "destDir": "C:\\Downloads",
+                "doneFiles": 1,
+                "totalFiles": 3,
+                "doneBytes": 512,
+                "totalBytes": 1024,
+                "speedBps": 2048,
+                "state": "active",
+            })
         );
     }
 
@@ -1149,6 +2406,8 @@ mod tests {
             report: None,
             clipboard: None,
             session: None,
+            on_transfer_progress: None,
+            local_fs: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         let mut next = async || match from_service.recv().await.unwrap() {
@@ -1232,6 +2491,8 @@ mod tests {
             report: None,
             clipboard: None,
             session: Some(guard),
+            on_transfer_progress: None,
+            local_fs: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         to_service

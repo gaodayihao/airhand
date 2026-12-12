@@ -1,6 +1,7 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭窗口（先确认）、对本机的操作、全屏。
 import { api, toProblem, type HostAction, type QualitySettings, type SavedDevice } from "./api";
 import * as devices from "./devices";
+import type { FileSession } from "./files_session";
 import { OS } from "./platform";
 import { RemoteSession } from "./session";
 import { emptyDraft, isDesktop, store, type Session } from "./store";
@@ -36,7 +37,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   }
   if (st.draft.busy) return;
   if (st.view !== "home") store.setView("home");
-  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false });
+  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false, files: false });
   // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
   // 只认记着的对方公钥（带着配对码时认配对码，连上之后记下对方现在的公钥）
   const saved = st.devices.find((d) => d.code === code);
@@ -71,7 +72,7 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   const st = store.get();
   if (st.draft.busy) return;
   if (st.view !== "home") store.setView("home");
-  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: true });
+  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: true, files: false });
   // 和桌面会话一样：我的设备里有的带着上次的重连凭证、只认记着的对方公钥
   const saved = st.devices.find((d) => d.code === code);
   // 终端（xterm.js）用到时才加载：不开终端的不用多下载它
@@ -101,6 +102,51 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   }
 }
 
+/**
+ * 在控制码为 `code` 的电脑上开一个无画面独立文件传输会话（不传画面、不采音、不开隐私屏）。
+ * 若已有这台电脑的独立文件传输标签则直接切过去。
+ */
+export async function openFiles(code: string, opts: OpenOptions = {}): Promise<void> {
+  const st = store.get();
+  const dup = st.sessions.find((s): s is FileSession => s.kind === "files" && s.code === code);
+  if (dup) {
+    store.setView(dup.id);
+    if (dup.state === "closed") {
+      if (opts.pairing) dup.pairWith(opts.pairing);
+      else dup.reconnect();
+    }
+    return;
+  }
+  if (st.draft.busy) return;
+  if (st.view !== "home") store.setView("home");
+  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false, files: true });
+  const saved = st.devices.find((d) => d.code === code);
+  let s: FileSession;
+  try {
+    const { FileSession } = await import("./files_session");
+    s = new FileSession(code, saved, opts.pairing);
+  } catch (e) {
+    store.patchDraft({ busy: false, error: toProblem(e) });
+    return;
+  }
+  pending = s;
+  try {
+    await s.open();
+    if (pending !== s) {
+      s.dispose();
+      return;
+    }
+    store.add(s);
+    if (s.sid !== null) rememberFiles(s);
+    s.onConnected = rememberFiles;
+  } catch (e) {
+    s.dispose();
+    if (pending === s) store.patchDraft({ busy: false, error: toProblem(e) });
+  } finally {
+    if (pending === s) pending = null;
+  }
+}
+
 /** 放弃主页上正在进行的连接 */
 export function cancelConnect() {
   if (!pending) return;
@@ -118,8 +164,9 @@ export function closeTab(view: string) {
 export function reopenLast() {
   const r = store.get().recent[0];
   if (!r) return;
-  if (r.settings) void openSession(r.code, r.settings);
-  else void openTerminal(r.code);
+  if (r.kind === "files") void openFiles(r.code);
+  else if (r.kind === "terminal" || !r.settings) void openTerminal(r.code);
+  else void openSession(r.code, r.settings);
 }
 
 // ── 本机 ──
@@ -188,6 +235,19 @@ export function rememberSession(s: RemoteSession) {
 
 /** 终端连上了：同样记下这台电脑（画质、鼠标模式这些桌面的偏好不动） */
 function rememberTerminal(s: TerminalSession) {
+  const seen = {
+    code: s.code,
+    name: s.hostName,
+    os: s.hostOs,
+    resume: s.resumeToken,
+    quality: null,
+    hostKey: s.hostKey,
+  };
+  setDevices(devices.remember(store.get().devices, seen, Date.now()));
+}
+
+/** 独立文件会话连上了：同样记下这台电脑 */
+function rememberFiles(s: FileSession) {
   const seen = {
     code: s.code,
     name: s.hostName,

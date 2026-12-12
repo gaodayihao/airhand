@@ -40,6 +40,7 @@ mod single_instance;
 pub mod status;
 mod sysinfo;
 mod theme;
+mod transfer_hud;
 mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
@@ -1336,6 +1337,7 @@ pub fn run() {
         RunEvent::Exit => {
             EXITING.store(true, Ordering::Release);
             keyboard_hook::shutdown();
+            transfer_hud::shutdown();
             let state = app.state::<AppState>();
             {
                 let mut sv = state.services.lock().unwrap();

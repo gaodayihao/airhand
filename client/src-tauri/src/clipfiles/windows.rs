@@ -13,18 +13,19 @@
 
 use std::collections::HashSet;
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 
 use airhand_proto::files::{FileError, FileKind};
 use std::sync::Arc;
 use windows::Win32::Foundation::{
-    DV_E_FORMATETC, DV_E_LINDEX, E_FAIL, E_INVALIDARG, E_NOTIMPL, FILETIME, HGLOBAL, LPARAM,
-    OLE_E_ADVISENOTSUPPORTED, S_FALSE, S_OK, STG_E_INVALIDFUNCTION, WPARAM,
+    DV_E_FORMATETC, DV_E_LINDEX, E_ABORT, E_FAIL, E_INVALIDARG, E_NOTIMPL, FILETIME, HGLOBAL,
+    LPARAM, OLE_E_ADVISENOTSUPPORTED, S_FALSE, S_OK, STG_E_INVALIDFUNCTION, WPARAM,
 };
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::System::Com::{
-    CoTaskMemAlloc, DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject,
+    CoTaskMemAlloc, DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IBindCtx, IDataObject,
     IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, ISequentialStream_Impl, IStream, IStream_Impl,
     LOCKTYPE, STATFLAG, STATFLAG_NONAME, STATSTG, STGC, STGMEDIUM, STGMEDIUM_0, STGTY_STREAM,
     STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_END, STREAM_SEEK_SET, TYMED_HGLOBAL, TYMED_ISTREAM,
@@ -41,8 +42,8 @@ use windows::Win32::System::Ole::{
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{
     CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_PREFERREDDROPEFFECT, FD_ATTRIBUTES,
-    FD_FILESIZE, FD_PROGRESSUI, FD_UNICODE, FD_WRITESTIME, FILEDESCRIPTORW, FILEGROUPDESCRIPTORW,
-    SHCreateStdEnumFmtEtc,
+    FD_FILESIZE, FD_UNICODE, FD_WRITESTIME, FILEDESCRIPTORW, FILEGROUPDESCRIPTORW,
+    IDataObjectAsyncCapability, IDataObjectAsyncCapability_Impl, SHCreateStdEnumFmtEtc,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
@@ -204,12 +205,14 @@ fn handle(cmd: Cmd, current: &mut Option<Current>) {
     }
 }
 
-/// 剪贴板上的数据对象（见模块说明）
-#[implement(IDataObject)]
+/// 剪贴板上的数据对象（见模块说明；实现 `IDataObjectAsyncCapability` 让资源管理器后台线程拉流，不阻塞界面）
+#[implement(IDataObject, IDataObjectAsyncCapability)]
 struct DataObject {
     source: Arc<dyn Source>,
     /// 整棵树：第一次要文件描述时才向对方列（之后的 `FileContents` 按序号找）
     tree: Mutex<Option<std::result::Result<Vec<Local>, FileError>>>,
+    async_mode: AtomicBool,
+    in_operation: AtomicBool,
 }
 
 impl DataObject {
@@ -217,6 +220,8 @@ impl DataObject {
         Self {
             source,
             tree: Mutex::new(None),
+            async_mode: AtomicBool::new(true),
+            in_operation: AtomicBool::new(false),
         }
     }
 
@@ -257,8 +262,9 @@ impl DataObject {
         })?;
         let header = std::mem::offset_of!(FILEGROUPDESCRIPTORW, fgd);
         let size = header + tree.len().max(1) * size_of::<FILEDESCRIPTORW>();
-        let flags = (FD_ATTRIBUTES.0 | FD_FILESIZE.0 | FD_WRITESTIME.0 | FD_PROGRESSUI.0) as u32
-            | FD_UNICODE.0 as u32;
+        // 去掉 FD_PROGRESSUI，由本端右下角悬浮进度卡片统一展示传输进度与取消按钮
+        let flags =
+            (FD_ATTRIBUTES.0 | FD_FILESIZE.0 | FD_WRITESTIME.0) as u32 | FD_UNICODE.0 as u32;
         let descriptors = tree.iter().map(|l| {
             // FILEDESCRIPTORW 是紧凑排列的（字段不对齐）：名字先放好，整个赋值
             let mut file_name = [0u16; 260];
@@ -439,6 +445,37 @@ impl IDataObject_Impl for DataObject_Impl {
     }
 }
 
+impl IDataObjectAsyncCapability_Impl for DataObject_Impl {
+    fn SetAsyncMode(&self, fdoopasync: BOOL) -> Result<()> {
+        self.async_mode
+            .store(fdoopasync.as_bool(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn GetAsyncMode(&self) -> Result<BOOL> {
+        Ok(BOOL::from(self.async_mode.load(Ordering::Relaxed)))
+    }
+
+    fn StartOperation(&self, _pbcreserved: Ref<IBindCtx>) -> Result<()> {
+        self.in_operation.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn InOperation(&self) -> Result<BOOL> {
+        Ok(BOOL::from(self.in_operation.load(Ordering::Relaxed)))
+    }
+
+    fn EndOperation(
+        &self,
+        _hresult: HRESULT,
+        _pbcreserved: Ref<IBindCtx>,
+        _dweffects: u32,
+    ) -> Result<()> {
+        self.in_operation.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
 /// 对方的一个文件（`FileContents`）：资源管理器读多少向对方取多少
 #[implement(IStream)]
 struct RemoteStream {
@@ -463,6 +500,10 @@ impl ISequentialStream_Impl for RemoteStream_Impl {
             match file.read(&mut buf[got..]) {
                 Ok(0) => break S_FALSE,
                 Ok(n) => got += n,
+                Err(FileError::Closed) => {
+                    tracing::debug!(name = file.name(), "reading a pasted file cancelled/closed");
+                    break E_ABORT;
+                }
                 Err(e) => {
                     tracing::debug!(name = file.name(), ?e, "reading a pasted file failed");
                     break E_FAIL;
@@ -816,5 +857,94 @@ mod tests {
         assert!(!dir.join("proj").join("lib64").exists());
         withdraw(0xa2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn data_object_exposes_async_capability_and_omits_progressui() {
+        use windows::Win32::UI::Shell::FD_PROGRESSUI;
+        use windows_core::Interface;
+
+        let f = fake(0xa3);
+        let obj: IDataObject = DataObject::new(f).into();
+        let async_cap: IDataObjectAsyncCapability = obj
+            .cast()
+            .expect("DataObject must implement IDataObjectAsyncCapability");
+
+        unsafe {
+            assert!(async_cap.GetAsyncMode().unwrap().as_bool());
+            assert!(!async_cap.InOperation().unwrap().as_bool());
+
+            async_cap.StartOperation(None).unwrap();
+            assert!(async_cap.InOperation().unwrap().as_bool());
+            async_cap.EndOperation(S_OK, None, 0).unwrap();
+            assert!(!async_cap.InOperation().unwrap().as_bool());
+
+            async_cap.SetAsyncMode(false).unwrap();
+            assert!(!async_cap.GetAsyncMode().unwrap().as_bool());
+            async_cap.SetAsyncMode(true).unwrap();
+            assert!(async_cap.GetAsyncMode().unwrap().as_bool());
+
+            let cf = formats();
+            let fmt = formatetc(cf.descriptor, TYMED_HGLOBAL.0 as u32);
+            let medium = obj.GetData(&fmt).unwrap();
+            let h = medium.u.hGlobal;
+            let p = GlobalLock(h).cast::<u8>();
+            let n = u32::from_le_bytes(*p.cast::<[u8; 4]>()) as usize;
+            assert!(n > 0);
+            let header = std::mem::offset_of!(FILEGROUPDESCRIPTORW, fgd);
+            let d = std::ptr::read_unaligned(p.add(header).cast::<FILEDESCRIPTORW>());
+            let _ = GlobalUnlock(h);
+            let flags = d.dwFlags;
+            assert_eq!(flags & FD_PROGRESSUI.0 as u32, 0);
+            let expected =
+                (FD_ATTRIBUTES.0 | FD_FILESIZE.0 | FD_WRITESTIME.0) as u32 | FD_UNICODE.0 as u32;
+            assert_eq!(flags, expected);
+        }
+    }
+
+    struct ErrFile(FileError);
+
+    impl SourceFile for ErrFile {
+        fn read(&mut self, _buf: &mut [u8]) -> std::result::Result<usize, FileError> {
+            Err(self.0)
+        }
+        fn seek(&mut self, _pos: u64) {}
+        fn position(&self) -> u64 {
+            0
+        }
+        fn size(&self) -> u64 {
+            16
+        }
+        fn name(&self) -> String {
+            "err.bin".into()
+        }
+    }
+
+    #[test]
+    fn remote_stream_returns_e_abort_when_closed() {
+        let closed_stream: IStream = RemoteStream {
+            file: Mutex::new(Box::new(ErrFile(FileError::Closed))),
+            mtime: None,
+        }
+        .into();
+        let failed_stream: IStream = RemoteStream {
+            file: Mutex::new(Box::new(ErrFile(FileError::Io))),
+            mtime: None,
+        }
+        .into();
+
+        let mut buf = [0u8; 32];
+        let mut read = 99u32;
+        unsafe {
+            let hr_closed =
+                closed_stream.Read(buf.as_mut_ptr().cast(), buf.len() as u32, Some(&mut read));
+            assert_eq!(hr_closed, E_ABORT);
+            assert_eq!(read, 0);
+
+            let hr_failed =
+                failed_stream.Read(buf.as_mut_ptr().cast(), buf.len() as u32, Some(&mut read));
+            assert_eq!(hr_failed, E_FAIL);
+            assert_eq!(read, 0);
+        }
     }
 }

@@ -18,6 +18,7 @@ markPlatform();
 
 /** 远程终端的标签页（和 xterm.js 一起用到时才加载，见 lib/actions.ts 的 openTerminal） */
 const TerminalView = lazy(() => import("./components/TerminalView").then((m) => ({ default: m.TerminalView })));
+const FileManagerTab = lazy(() => import("./components/FileManagerView").then((m) => ({ default: m.FileManagerTab })));
 
 export function App() {
   // 语言切换时整个界面重新渲染
@@ -145,6 +146,10 @@ function Main() {
         ) : active?.kind === "terminal" ? (
           <Suspense fallback={null}>
             <TerminalView key={active.id} s={active} />
+          </Suspense>
+        ) : active?.kind === "files" ? (
+          <Suspense fallback={null}>
+            <FileManagerTab key={active.id} s={active} />
           </Suspense>
         ) : active ? (
           <SessionView key={active.id} s={active} />

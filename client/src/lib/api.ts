@@ -104,6 +104,8 @@ export type Problem =
   | { kind: "peerIncompatible"; peer: number; ours: number }
   /** 要开远程终端，对方不提供（手机，或者对方关掉了"允许远程终端"）：不自动重连 */
   | { kind: "terminalUnavailable" }
+  /** 要开独立文件传输，对方不提供或已被禁用：不自动重连 */
+  | { kind: "fileTransferUnavailable" }
   // 会话
   | { kind: "hostEnded" }
   | { kind: "hostUnresponsive" }
@@ -371,6 +373,131 @@ export interface ConnectOptions {
   lockOnEnd?: boolean;
   /** 终端会话（见 terminal.ts）：对方不传画面和声音，只开终端；不带是桌面会话 */
   terminal?: boolean;
+  /** 无画面独立文件传输会话（见 files_session.ts）：不传画面、不采音、不开隐私屏 */
+  fileTransfer?: boolean;
+}
+
+/** 独立文件管理器：根目录类型 */
+export type FsRootKind = "desktop" | "documents" | "downloads" | "home" | "drive" | "volume";
+
+/** 独立文件管理器：根目录入口 */
+export interface FsRoot {
+  id: string;
+  name: string;
+  path: string;
+  kind: FsRootKind;
+  totalBytes?: number | null;
+  freeBytes?: number | null;
+}
+
+/** 独立文件管理器：目录条目 */
+export interface FsEntry {
+  name: string;
+  kind: "file" | "dir" | "link";
+  size: number;
+  mtime?: number | null;
+  readonly?: boolean;
+}
+
+export type FsConflict = "overwrite" | "skip" | "rename";
+export type FileRateLimit = "auto" | "2m" | "5m" | "10m" | "unlimited";
+export type FsError =
+  | "notFound"
+  | "denied"
+  | "alreadyExists"
+  | "notEmpty"
+  | "invalidPath"
+  | "io"
+  | "busy"
+  | "tooLarge"
+  | "unsupported"
+  | "cancelled";
+export type FsTransferState = "active" | "completed" | "cancelled" | "failed";
+export type TransferDirection = "send" | "receive";
+
+export interface TransferProgress {
+  clip: number;
+  fetch: number;
+  jobId?: number | null;
+  direction: TransferDirection;
+  fileName: string;
+  doneBytes: number;
+  totalBytes: number;
+  speedBps: number;
+  state: FsTransferState;
+  error?: FileError | null;
+}
+
+export type FsRequest =
+  | { type: "listRoots"; req: number }
+  | { type: "listDir"; req: number; path: string; cursor?: string | null }
+  | { type: "mkdir"; req: number; parent: string; name: string }
+  | { type: "rename"; req: number; path: string; newName: string }
+  | { type: "delete"; req: number; paths: string[] }
+  | { type: "prepareDownload"; req: number; paths: string[] }
+  | { type: "prepareUpload"; req: number; destDir: string; conflict: FsConflict }
+  | { type: "cancelJob"; jobId: number }
+  | { type: "setRateLimit"; limit: FileRateLimit };
+
+export type FsEvent =
+  | { type: "roots"; req: number; roots: FsRoot[]; error?: FsError | null; detail?: string | null }
+  | {
+      type: "dirPage";
+      req: number;
+      path: string;
+      parent?: string | null;
+      entries: FsEntry[];
+      nextCursor?: string | null;
+      total: number;
+      error?: FsError | null;
+      detail?: string | null;
+    }
+  | { type: "opResult"; req: number; ok: boolean; error?: FsError | null; detail?: string | null }
+  | {
+      type: "downloadPrepared";
+      req: number;
+      clip: number;
+      totalFiles: number;
+      totalBytes: number;
+      error?: FsError | null;
+      detail?: string | null;
+    }
+  | {
+      type: "uploadProgress";
+      jobId: number;
+      fileName: string;
+      doneFiles: number;
+      totalFiles: number;
+      doneBytes: number;
+      totalBytes: number;
+      speedBps: number;
+      state: FsTransferState;
+      error?: FsError | null;
+    }
+  | { type: "rateLimitState"; limit: FileRateLimit };
+
+export interface LocalDirPage {
+  path: string;
+  parent?: string | null;
+  entries: FsEntry[];
+  nextCursor?: string | null;
+  total: number;
+}
+
+export interface LocalFsProgress {
+  jobId: number;
+  sid: number;
+  direction: TransferDirection;
+  fileName: string;
+  destDir: string;
+  doneFiles: number;
+  totalFiles: number;
+  doneBytes: number;
+  totalBytes: number;
+  speedBps: number;
+  state: FsTransferState;
+  error?: FsError | null;
+  detail?: string | null;
 }
 
 /** 终端的大小（字符数，airhand_proto::terminal::TermSize） */
@@ -541,6 +668,10 @@ export type SessionEvent =
   | { type: "terminalFailed"; term: number; error: TermError; detail: string | null }
   /** 被控端是否处于锁屏界面 */
   | { type: "lockState"; locked: boolean }
+  /** 独立文件管理器远端事件 */
+  | { type: "fileManager"; event: FsEvent }
+  /** 会话内文件流实时字节进度 */
+  | ({ type: "transferProgress" } & TransferProgress)
   | { type: "closed"; reason: Problem; retry: boolean };
 
 export type MouseButton = "left" | "right" | "middle" | "back" | "forward";
@@ -616,7 +747,9 @@ export type Command =
   /** 关掉终端（结束里面的程序） */
   | { cmd: "terminalClose"; sid: number; term: number }
   /** 锁屏一键登录：向被控端发送密码并注入 */
-  | { cmd: "unlock"; sid: number; password: string };
+  | { cmd: "unlock"; sid: number; password: string }
+  /** 独立文件管理器请求 */
+  | { cmd: "fileManager"; sid: number; req: FsRequest };
 
 /** 主窗口第二行 Tab 栏热区矩形（CSS 像素，相对主窗口客户区） */
 export interface DockRect {
@@ -756,6 +889,31 @@ export interface Backend {
     len: number,
   ): Promise<Uint8Array>;
   remoteClose(sid: number, file: number): void;
+  /** 桌面控制端：列出本机根目录 */
+  fsListLocalRoots(): Promise<{ roots: FsRoot[] }>;
+  /** 桌面控制端：分页列出本机目录 */
+  fsListLocalDir(path: string, cursor?: string | null): Promise<LocalDirPage>;
+  /** 桌面控制端：本机新建文件夹 */
+  fsLocalMkdir(parent: string, name: string): Promise<void>;
+  /** 桌面控制端：本机重命名 */
+  fsLocalRename(path: string, newName: string): Promise<void>;
+  /** 桌面控制端：本机删除文件或目录 */
+  fsLocalDelete(paths: string[]): Promise<void>;
+  /** 桌面控制端：从远端受管公告下载到本地目录（.airhand.part 原子落盘） */
+  fsDownloadToLocal(sid: number, clip: number, destDir: string, conflict: FsConflict): Promise<{ jobId: number }>;
+  /** 桌面控制端：将本机文件/目录作为受管传输上传到远端 */
+  fsUploadFromLocal(
+    sid: number,
+    destDir: string,
+    localPaths: string[],
+    conflict: FsConflict,
+  ): Promise<{ jobId: number; totalFiles: number; totalBytes: number }>;
+  /** 桌面控制端：取消本地下载或远端上传任务 */
+  fsCancelJob(sid: number, jobId: number): Promise<void>;
+  /** 桌面控制端：设置文件背景流限速档位 */
+  fsSetRateLimit(sid: number, limit: FileRateLimit): Promise<void>;
+  /** 桌面控制端：订阅本地原子落盘实时进度 */
+  onLocalFsProgress(cb: (ev: LocalFsProgress) => void): () => void;
   /** 桌面版的无边框窗口（标题栏和窗口按钮由界面自己画）；网页版在浏览器里，为 null */
   readonly frame: WindowFrame | null;
   /** 自动更新（只有桌面版；网页控制台随 Docker 镜像更新） */

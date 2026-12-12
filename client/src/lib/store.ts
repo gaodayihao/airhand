@@ -8,11 +8,12 @@ import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import { DEFAULT_PRIVACY_PRESET, parsePreferredMode, parsePrivacyPreset, type PrivacyPresetId } from "./privacy";
+import type { FileSession } from "./files_session";
 import type { RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
 
-/** 一个标签里的连接：桌面（画面）或者终端（见 terminal.ts） */
-export type Session = RemoteSession | TerminalSession;
+/** 一个标签里的连接：桌面（画面）、终端（terminal.ts）或者独立文件传输（files_session.ts） */
+export type Session = RemoteSession | TerminalSession | FileSession;
 
 /** 桌面会话（多屏总览、弹出窗口、画面的设置只管它们） */
 export const isDesktop = (s: Session): s is RemoteSession => s.kind === "desktop";
@@ -31,15 +32,18 @@ export interface Draft {
   pairing: string;
   /** 最近一次连的是终端（要配对码时按回车接着开终端） */
   terminal: boolean;
+  /** 最近一次连的是文件管理器（要配对码时按回车接着开文件管理器） */
+  files: boolean;
   busy: boolean;
   /** 保存类型而不是文字：切换语言后错误提示也跟着变 */
   error: Problem | null;
 }
 
-/** 本次关闭的会话（Ctrl+Shift+T 重新打开最近关闭的一个）。终端没有画质（settings 为 null） */
+/** 本次关闭的会话（Ctrl+Shift+T 重新打开最近关闭的一个）。终端/文件没有画质（settings 为 null） */
 export interface Recent {
   code: string;
   name: string;
+  kind: "desktop" | "terminal" | "files";
   settings: QualitySettings | null;
 }
 
@@ -232,6 +236,7 @@ export const emptyDraft = (): Draft => ({
   preset: DEFAULT_PRESET,
   pairing: "",
   terminal: false,
+  files: false,
   busy: false,
   error: null,
 });
@@ -450,7 +455,7 @@ export const store = {
       sessions: [...state.sessions, s],
       view: s.id,
       draft: { ...emptyDraft(), preset: state.draft.preset },
-      recent: state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (s.kind === "terminal")),
+      recent: state.recent.filter((r) => r.code !== s.code || r.kind !== s.kind),
     }),
   /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */
   remove: (id: string) => {
@@ -460,9 +465,9 @@ export const store = {
     s.dispose();
     const sessions = state.sessions.filter((x) => x.id !== id);
     const settings = isDesktop(s) ? s.settings : null;
-    const recent = [
-      { code: s.code, name: s.hostName, settings },
-      ...state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (settings === null)),
+    const recent: Recent[] = [
+      { code: s.code, name: s.hostName, kind: s.kind, settings },
+      ...state.recent.filter((r) => r.code !== s.code || r.kind !== s.kind),
     ].slice(0, MAX_RECENT);
     let { view } = state;
     if (view === id || (view === "grid" && !sessions.some(isDesktop))) {

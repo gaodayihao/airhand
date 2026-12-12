@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
 import { api } from "../lib/api";
 import { t, useT } from "../lib/i18n";
@@ -15,7 +16,8 @@ import type { RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import { type ControlSub, ControlCenter, StatusBadges } from "./ControlCenter";
 import { DisplayTabBar } from "./DisplayTabBar";
-import { IconChevron, IconExpand, IconRefresh, IconShrink, IconWarn } from "./Icons";
+import { FileManagerView } from "./FileManagerView";
+import { IconChevron, IconExpand, IconFolder, IconRefresh, IconShrink, IconWarn } from "./Icons";
 import { Dropdown } from "./Popover";
 import { SignalButton } from "./SignalPopover";
 
@@ -123,6 +125,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
       s.closedReason?.kind === "pairingUnavailable" ||
       s.closedReason?.kind === "hostKeyChanged");
   const toolbarRef = useRef<HTMLElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const revealed = useToolbarReveal(immersive, toolbarRef);
   // 菜单关掉后键盘回到远程画面（例如按 Esc 关掉画质面板后接着打字）
   const closeMenu = useCallback(() => {
@@ -138,7 +141,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   }, [toast]);
 
   useEffect(() => {
-    const active = s.state === "live" && menu === null;
+    const active = s.state === "live" && menu === null && !s.filesDrawerOpen;
     s.reportCanvasFocus("main", active);
     if (!active) {
       return () => s.reportCanvasFocus("main", false);
@@ -156,7 +159,54 @@ export function SessionView({ s }: { s: RemoteSession }) {
       window.removeEventListener("focus", refocus);
       s.reportCanvasFocus("main", false);
     };
-  }, [menu, s, s.state]);
+  }, [menu, s, s.state, s.filesDrawerOpen]);
+
+  // 桌面版控屏中直接拖入本地文件到远程画面：复用文件管理器的受管通道上传至远端桌面
+  useEffect(() => {
+    if (api.kind !== "desktop" || s.state !== "live" || s.filesDrawerOpen) return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    const inStage = (x: number, y: number) => {
+      const el = stageRef.current;
+      if (!el) return false;
+      const dpr = window.devicePixelRatio || 1;
+      const cx = x / dpr;
+      const cy = y / dpr;
+      const r = el.getBoundingClientRect();
+      return cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom;
+    };
+    void getCurrentWindow()
+      .onDragDropEvent((ev) => {
+        if (ev.payload.type === "over" || ev.payload.type === "enter") {
+          setDropping(inStage(ev.payload.position.x, ev.payload.position.y));
+        } else if (ev.payload.type === "leave") {
+          setDropping(false);
+        } else if (ev.payload.type === "drop") {
+          setDropping(false);
+          const { paths, position } = ev.payload;
+          if (paths.length === 0 || !inStage(position.x, position.y)) return;
+          void (async () => {
+            const dir = await s.fm.ensureRemoteRoots();
+            if (!dir) {
+              setToast(t("files.noDestDir"));
+              return;
+            }
+            await s.fm.uploadPaths(paths, dir);
+            setToast(t("files.desktopDropped", { n: paths.length, dir }));
+          })().catch((e) => setToast(e instanceof Error ? e.message : String(e)));
+        }
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      setDropping(false);
+      unlisten?.();
+    };
+  }, [s, s.state, s.filesDrawerOpen]);
 
   useEffect(() => {
     return api.keyboardHook?.onSuspended(({ suspended }) => {
@@ -269,6 +319,20 @@ export function SessionView({ s }: { s: RemoteSession }) {
             }}
           />
           <button
+            className={`tb-btn icon fm-tb-btn ${s.filesDrawerOpen ? "on" : ""}`}
+            title={t("cc.filesHint")}
+            disabled={!live}
+            onMouseDown={keepFocus}
+            onClick={() => {
+              const next = !s.filesDrawerOpen;
+              s.setFilesDrawerOpen(next);
+              if (!next) s.focus();
+            }}
+          >
+            <IconFolder size={17} />
+            {s.fm.activeTransferCount > 0 && <span className="fm-tb-badge">{s.fm.activeTransferCount}</span>}
+          </button>
+          <button
             className={`tb-btn icon ${immersive ? "on" : ""}`}
             title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
             onMouseDown={keepFocus}
@@ -294,6 +358,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
       </header>
 
       <div
+        ref={stageRef}
         className={`stage ${dropping ? "dropping" : ""}`}
         // 拖到画面上的文件（文件夹也行）：放进对方的剪贴板，在对方那里粘贴（见 files.ts）。桌面版的窗口里拖放由 Tauri 接管
         onDragOver={(e) => {
@@ -412,6 +477,19 @@ export function SessionView({ s }: { s: RemoteSession }) {
         )}
         {toast && <div className="toast">{toast}</div>}
       </div>
+      {s.filesDrawerOpen && (
+        <div className="fm-overlay">
+          <FileManagerView
+            fm={s.fm}
+            hostTitle={title}
+            embedded
+            onClose={() => {
+              s.setFilesDrawerOpen(false);
+              s.focus();
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

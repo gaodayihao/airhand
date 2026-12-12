@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use airhand_link::console::LocalDirPage;
 use airhand_proto::files::FileKind;
 use airhand_proto::fs::{FsEntry, FsError, FsEvent};
 
@@ -45,6 +46,34 @@ impl ListingCache {
         }
     }
 
+    /// 同步分页列目录（供控制端本地 `LocalFsHost` 在 `spawn_blocking` 中调用）。
+    pub(crate) fn list_dir_sync(
+        &mut self,
+        path: &str,
+        cursor: Option<&str>,
+    ) -> Result<LocalDirPage, (FsError, String)> {
+        self.prune_expired();
+        match cursor {
+            None => {
+                let (canonical, display_path, parent, entries) = scan_dir(path)?;
+                Ok(self.build_first_page(canonical, display_path, parent, entries))
+            }
+            Some(c) => {
+                let (token, offset) = parse_cursor(c).ok_or_else(|| {
+                    (
+                        FsError::InvalidPath,
+                        format!("malformed directory cursor: {c:?}"),
+                    )
+                })?;
+                if let Some(page) = self.page_from_snapshot(token, offset) {
+                    return Ok(page);
+                }
+                let (canonical, display_path, parent, entries) = scan_dir(path)?;
+                Ok(self.build_offset_page(canonical, display_path, parent, entries, offset))
+            }
+        }
+    }
+
     pub(crate) fn invalidate(&mut self, dir: &Path) {
         self.snapshots.retain(|_, snap| snap.path != dir);
     }
@@ -55,39 +84,106 @@ impl ListingCache {
             .retain(|_, snap| now.saturating_duration_since(snap.created_at) < SNAPSHOT_TTL);
     }
 
+    fn build_first_page(
+        &mut self,
+        canonical: PathBuf,
+        display_path: String,
+        parent: Option<String>,
+        entries: Vec<FsEntry>,
+    ) -> LocalDirPage {
+        let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+        if entries.len() <= PAGE_SIZE {
+            return LocalDirPage {
+                path: display_path,
+                parent,
+                entries,
+                next_cursor: None,
+                total,
+            };
+        }
+        let page = entries[..PAGE_SIZE].to_vec();
+        let token = self.insert_snapshot(Snapshot {
+            path: canonical,
+            display_path: display_path.clone(),
+            parent: parent.clone(),
+            entries,
+            created_at: Instant::now(),
+        });
+        LocalDirPage {
+            path: display_path,
+            parent,
+            entries: page,
+            next_cursor: Some(format!("{token}:{PAGE_SIZE}")),
+            total,
+        }
+    }
+
+    fn page_from_snapshot(&mut self, token: &str, offset: usize) -> Option<LocalDirPage> {
+        let snap = self.snapshots.get(token)?;
+        let total = u32::try_from(snap.entries.len()).unwrap_or(u32::MAX);
+        let start = offset.min(snap.entries.len());
+        let end = (start + PAGE_SIZE).min(snap.entries.len());
+        let page = snap.entries[start..end].to_vec();
+        let display_path = snap.display_path.clone();
+        let parent = snap.parent.clone();
+        let next_cursor = (end < snap.entries.len()).then(|| format!("{token}:{end}"));
+        if next_cursor.is_none() {
+            self.snapshots.remove(token);
+        }
+        Some(LocalDirPage {
+            path: display_path,
+            parent,
+            entries: page,
+            next_cursor,
+            total,
+        })
+    }
+
+    fn build_offset_page(
+        &mut self,
+        canonical: PathBuf,
+        display_path: String,
+        parent: Option<String>,
+        entries: Vec<FsEntry>,
+        offset: usize,
+    ) -> LocalDirPage {
+        let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+        let start = offset.min(entries.len());
+        let end = (start + PAGE_SIZE).min(entries.len());
+        let page = entries[start..end].to_vec();
+        let next_cursor = if end < entries.len() {
+            let new_token = self.insert_snapshot(Snapshot {
+                path: canonical,
+                display_path: display_path.clone(),
+                parent: parent.clone(),
+                entries,
+                created_at: Instant::now(),
+            });
+            Some(format!("{new_token}:{end}"))
+        } else {
+            None
+        };
+        LocalDirPage {
+            path: display_path,
+            parent,
+            entries: page,
+            next_cursor,
+            total,
+        }
+    }
+
     async fn list_first_page(&mut self, req: u32, raw_path: String) -> FsEvent {
         let scanned = tokio::task::spawn_blocking(move || scan_dir(&raw_path)).await;
         match scanned {
             Ok(Ok((canonical, display_path, parent, entries))) => {
-                let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
-                if entries.len() <= PAGE_SIZE {
-                    return FsEvent::DirPage {
-                        req,
-                        path: display_path,
-                        parent,
-                        entries,
-                        next_cursor: None,
-                        total,
-                        error: None,
-                        detail: None,
-                    };
-                }
-
-                let page = entries[..PAGE_SIZE].to_vec();
-                let token = self.insert_snapshot(Snapshot {
-                    path: canonical,
-                    display_path: display_path.clone(),
-                    parent: parent.clone(),
-                    entries,
-                    created_at: Instant::now(),
-                });
+                let page = self.build_first_page(canonical, display_path, parent, entries);
                 FsEvent::DirPage {
                     req,
-                    path: display_path,
-                    parent,
-                    entries: page,
-                    next_cursor: Some(format!("{token}:{PAGE_SIZE}")),
-                    total,
+                    path: page.path,
+                    parent: page.parent,
+                    entries: page.entries,
+                    next_cursor: page.next_cursor,
+                    total: page.total,
                     error: None,
                     detail: None,
                 }
@@ -129,24 +225,14 @@ impl ListingCache {
             };
         };
 
-        if let Some(snap) = self.snapshots.get(token) {
-            let total = u32::try_from(snap.entries.len()).unwrap_or(u32::MAX);
-            let start = offset.min(snap.entries.len());
-            let end = (start + PAGE_SIZE).min(snap.entries.len());
-            let page = snap.entries[start..end].to_vec();
-            let display_path = snap.display_path.clone();
-            let parent = snap.parent.clone();
-            let next_cursor = (end < snap.entries.len()).then(|| format!("{token}:{end}"));
-            if next_cursor.is_none() {
-                self.snapshots.remove(token);
-            }
+        if let Some(page) = self.page_from_snapshot(token, offset) {
             return FsEvent::DirPage {
                 req,
-                path: display_path,
-                parent,
-                entries: page,
-                next_cursor,
-                total,
+                path: page.path,
+                parent: page.parent,
+                entries: page.entries,
+                next_cursor: page.next_cursor,
+                total: page.total,
                 error: None,
                 detail: None,
             };
@@ -156,29 +242,15 @@ impl ListingCache {
         let scanned = tokio::task::spawn_blocking(move || scan_dir(&raw_path)).await;
         match scanned {
             Ok(Ok((canonical, display_path, parent, entries))) => {
-                let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
-                let start = offset.min(entries.len());
-                let end = (start + PAGE_SIZE).min(entries.len());
-                let page = entries[start..end].to_vec();
-                let next_cursor = if end < entries.len() {
-                    let new_token = self.insert_snapshot(Snapshot {
-                        path: canonical,
-                        display_path: display_path.clone(),
-                        parent: parent.clone(),
-                        entries,
-                        created_at: Instant::now(),
-                    });
-                    Some(format!("{new_token}:{end}"))
-                } else {
-                    None
-                };
+                let page =
+                    self.build_offset_page(canonical, display_path, parent, entries, offset);
                 FsEvent::DirPage {
                     req,
-                    path: display_path,
-                    parent,
-                    entries: page,
-                    next_cursor,
-                    total,
+                    path: page.path,
+                    parent: page.parent,
+                    entries: page.entries,
+                    next_cursor: page.next_cursor,
+                    total: page.total,
                     error: None,
                     detail: None,
                 }

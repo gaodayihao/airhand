@@ -126,6 +126,10 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         report: None,
         clipboard: Some(|| Box::new(clipboard::ClipSync::new())),
         session: session_guard(),
+        on_transfer_progress: Some(Arc::new(|ev, cancel| {
+            crate::transfer_hud::update(ev, Some(cancel));
+        })),
+        local_fs: Some(Arc::new(crate::host::file_manager::DesktopLocalFs::new())),
     };
     let socket = ws
         .with(|m| future::ready(Ok::<_, tungstenite::Error>(to_tungstenite(m))))

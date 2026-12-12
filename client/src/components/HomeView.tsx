@@ -13,6 +13,7 @@ import {
   fmtCode,
   forgetDevice,
   hostAction,
+  openFiles,
   openSession,
   openTerminal,
   renameDevice,
@@ -30,6 +31,7 @@ import {
   IconCheck,
   IconClose,
   IconCopy,
+  IconFolder,
   IconInfo,
   IconKey,
   IconPencil,
@@ -375,8 +377,14 @@ function ConnectCard() {
     void openTerminal(code, { pairing: pairingReady ? pairing : null });
   };
 
+  /** 只开双栏文件传输（不传画面，见 lib/files_session.ts） */
+  const connectFiles = () => {
+    if (!ready || busy || !online) return;
+    void openFiles(code, { pairing: pairingReady ? pairing : null });
+  };
+
   /** 回车：接着最近一次的连法（要配对码时输完配对码按回车） */
-  const enter = () => (draft.terminal ? connectTerminal() : connect());
+  const enter = () => (draft.files ? connectFiles() : draft.terminal ? connectTerminal() : connect());
 
   return (
     <section className="card connect-card" aria-labelledby="connect-title">
@@ -517,7 +525,7 @@ function ConnectCard() {
 
       <div className="card-actions">
         <button className="primary-btn large" disabled={!ready || busy || !online} onClick={connect}>
-          {busy && !draft.terminal && <span className="spinner" />}
+          {busy && !draft.terminal && !draft.files && <span className="spinner" />}
           <span>{busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}</span>
         </button>
         {busy ? (
@@ -525,11 +533,18 @@ function ConnectCard() {
             {t("connect.cancel")}
           </button>
         ) : (
-          // 只想跑命令行程序：不传画面，开一个终端
-          <button className="ghost-btn large" disabled={!ready || !online} title={t("connect.terminalTip")} onClick={connectTerminal}>
-            <IconTerminal size={17} />
-            <span>{t("connect.terminal")}</span>
-          </button>
+          <>
+            {/* 不传画面，直接开双栏文件传输 */}
+            <button className="ghost-btn large" disabled={!ready || !online} title={t("connect.filesTip")} onClick={connectFiles}>
+              <IconFolder size={17} />
+              <span>{t("connect.files")}</span>
+            </button>
+            {/* 只想跑命令行程序：不传画面，开一个终端 */}
+            <button className="ghost-btn large" disabled={!ready || !online} title={t("connect.terminalTip")} onClick={connectTerminal}>
+              <IconTerminal size={17} />
+              <span>{t("connect.terminal")}</span>
+            </button>
+          </>
         )}
       </div>
     </section>
@@ -627,6 +642,7 @@ function MyDevices() {
             disabled={disabled}
             editing={editing === d.code}
             onOpen={() => openDevice(d)}
+            onFiles={() => void openFiles(d.code)}
             onTerminal={() => void openTerminal(d.code)}
             onEdit={(on) => setEditing(on ? d.code : null)}
             onForget={() => {
@@ -647,6 +663,7 @@ function DeviceItem({
   disabled,
   editing,
   onOpen,
+  onFiles,
   onTerminal,
   onEdit,
   onForget,
@@ -657,6 +674,7 @@ function DeviceItem({
   disabled: boolean;
   editing: boolean;
   onOpen: () => void;
+  onFiles: () => void;
   onTerminal: () => void;
   onEdit: (on: boolean) => void;
   onForget: () => void;
@@ -717,6 +735,18 @@ function DeviceItem({
       </span>
       {!editing && (
         <span className="device-actions">
+          <button
+            className="icon-btn"
+            title={t("devices.files")}
+            aria-label={t("devices.files")}
+            disabled={disabled}
+            onClick={(e) => {
+              e.stopPropagation();
+              onFiles();
+            }}
+          >
+            <IconFolder size={14} />
+          </button>
           <button
             className="icon-btn"
             title={t("devices.terminal")}

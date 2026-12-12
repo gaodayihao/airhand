@@ -25,6 +25,7 @@ import {
 } from "../lib/store";
 import {
   IconClose,
+  IconFolder,
   IconGrid,
   IconPlus,
   IconSettings,
@@ -188,13 +189,15 @@ function SessionTab({
   useSession(s);
   const name = useSessionTitle(s);
   const terminal = s.kind === "terminal";
+  const files = s.kind === "files";
+  const kindLabel = terminal ? t("terminal.label") : files ? t("files.label") : "";
   return (
     <div
       role="tab"
       aria-selected={active}
       data-session={s.id}
-      className={`tab ${active ? "active" : ""} ${s.state} ${terminal ? "terminal" : ""}`}
-      title={`${name}${terminal ? ` · ${t("terminal.label")}` : ""} · ${fmtCode(s.code)}\n${sessionStateText(s)}`}
+      className={`tab ${active ? "active" : ""} ${s.state} ${terminal ? "terminal" : files ? "files" : ""}`}
+      title={`${name}${kindLabel ? ` · ${kindLabel}` : ""} · ${fmtCode(s.code)}\n${sessionStateText(s)}`}
       onPointerDown={(e) => onPress(e, s.id)}
       onMouseDown={keepFocus}
       onAuxClick={(e) => {
@@ -210,6 +213,8 @@ function SessionTab({
         ) : terminal ? (
           // 终端标签：用终端的图标，和同一台电脑的桌面标签区分开
           <IconTerminal size={15} className={`tab-term ${s.state}`} />
+        ) : files ? (
+          <IconFolder size={15} className={`tab-term ${s.state}`} />
         ) : (
           <span className={`avatar tiny ${s.state}`}>{name.slice(0, 1).toUpperCase()}</span>
         )}

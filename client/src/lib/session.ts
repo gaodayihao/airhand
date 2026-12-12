@@ -46,6 +46,7 @@ import {
   type WindowCanvasTargets,
 } from "./api";
 import { download as downloadFiles, LocalFiles } from "./files";
+import { FileManagerController } from "./file_manager";
 import * as media from "./media";
 import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
@@ -212,6 +213,11 @@ export class RemoteSession implements GamepadTarget {
   remoteFiles: { clip: number; items: FileEntry[] } | null = null;
   /** 正在把对方复制的文件取下来：已经取了多少、一共多少（字节） */
   download: { done: number; total: number } | null = null;
+  /** 控屏会话内嵌双栏文件管理器与后台传输队列 */
+  readonly fm = new FileManagerController();
+  /** 控屏会话工具栏“文件传输”面板是否打开 */
+  filesDrawerOpen = false;
+  private unsubFm: (() => void) | null = null;
   /** 音画同步统计（约每秒更新） */
   syncStats: AvSyncStats = { skewMs: null, videoDelayMs: 0, extraMs: 0 };
   retries = 0;
@@ -394,6 +400,7 @@ export class RemoteSession implements GamepadTarget {
     };
     // 本机的麦克风没了（拔掉了）：关掉，再打开时重新找
     this.mic.onEnded = () => this.micFailed("noDevice");
+    this.unsubFm = this.fm.subscribe(() => this.emit());
   }
 
   /**
@@ -570,6 +577,7 @@ export class RemoteSession implements GamepadTarget {
     if (audio) this.audio.enable();
     this.applySyncState();
     this.syncAudio();
+    this.fm?.attachSession(info.sid);
     this.emit();
     this.onConnected?.(this);
   }
@@ -620,6 +628,7 @@ export class RemoteSession implements GamepadTarget {
   private scheduleRetry(reason: Problem | null) {
     if (this.disposed) return;
     this.sid = null;
+    this.fm?.attachSession(null);
     this.syncAudio();
     this.syncMic();
     this.syncGamepads();
@@ -698,6 +707,9 @@ export class RemoteSession implements GamepadTarget {
     clearTimeout(this.retryTimer);
     this.hookUnsubs?.forEach((u) => u());
     this.hookUnsubs = [];
+    this.unsubFm?.();
+    this.unsubFm = null;
+    this.fm?.dispose();
     this.reportCanvasFocus("main", false);
     this.input.dispose();
     this.view.dispose();
@@ -818,6 +830,11 @@ export class RemoteSession implements GamepadTarget {
         return;
       case "lockState":
         return;
+      case "fileManager":
+        this.fm?.handleFsEvent(ev.event);
+        return;
+      case "transferProgress":
+        return;
       case "clipboardFiles":
         this.remoteFiles = { clip: ev.clip, items: ev.items };
         break;
@@ -865,6 +882,7 @@ export class RemoteSession implements GamepadTarget {
         } else {
           // 对方主动断开：不自动重连
           this.sid = null;
+          this.fm?.attachSession(null);
           this.syncAudio();
           this.syncMic();
           this.syncGamepads();
@@ -1976,6 +1994,15 @@ export class RemoteSession implements GamepadTarget {
   setMouseMode(mode: MouseMode) {
     this.input.setMode(mode);
     this.focus();
+  }
+
+  setFilesDrawerOpen(open: boolean) {
+    if (this.filesDrawerOpen === open) return;
+    this.filesDrawerOpen = open;
+    if (open && this.sid !== null) {
+      this.fm?.attachSession(this.sid);
+    }
+    this.emit();
   }
 
   focus() { this.input.focus(); }

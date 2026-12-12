@@ -219,6 +219,14 @@ pub(super) fn failed(inner: &Inner, fetch: u32, error: FileError) {
     }
 }
 
+pub(super) fn cancel_fetch(inner: &Arc<Inner>, fetch: u32) {
+    let slot = inner.remote.lock().unwrap().slots.remove(&fetch);
+    if let Some(s) = slot {
+        let _ = s.tx.try_send(Delivery::Cancelled);
+        inner.send(FileMsg::Cancel { fetch });
+    }
+}
+
 pub(super) fn cancel_job(inner: &Arc<Inner>, job_id: u64) {
     let cancelled: Vec<(u32, mpsc::Sender<Delivery>)> = {
         let mut r = inner.remote.lock().unwrap();

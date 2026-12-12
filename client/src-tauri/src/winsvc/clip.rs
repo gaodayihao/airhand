@@ -97,6 +97,12 @@ enum Msg {
     ReadCopied {
         req: u64,
     },
+    /// 实时文件传输进度推送给托盘渲染右下角悬浮卡片
+    HudProgress {
+        event: airhand_link::files::TransferProgressEvent,
+    },
+    /// 通知托盘隐藏右下角悬浮卡片（例如防窥遮罩开启时）
+    HudHide,
 
     // ── 托盘 → 被控端 ──
     /// 放进剪贴板了（放不了也说）
@@ -137,6 +143,12 @@ enum Msg {
     },
     RemoteClose {
         file: u64,
+    },
+    /// 托盘悬浮卡片点击取消按钮：请求被控端中止对应文件传输
+    HudCancel {
+        direction: airhand_proto::fs::TransferDirection,
+        fetch: u32,
+        job_id: Option<u64>,
     },
 
     // ── 两个方向的回答 ──
@@ -339,6 +351,20 @@ pub fn withdraw(key: u64) {
         conn.send(Msg::Withdraw { key }, Vec::new());
     }
     agent().offers.lock().unwrap().retain(|(k, _)| *k != key);
+}
+
+/// 服务模式被控端将实时传输进度转发到托盘渲染右下角悬浮卡片
+pub fn hud_progress(event: airhand_link::files::TransferProgressEvent) {
+    if let Some(conn) = tray() {
+        conn.send(Msg::HudProgress { event }, Vec::new());
+    }
+}
+
+/// 服务模式被控端通知托盘隐藏右下角悬浮卡片
+pub fn hud_hide() {
+    if let Some(conn) = tray() {
+        conn.send(Msg::HudHide, Vec::new());
+    }
 }
 
 /// 本机剪贴板里复制的文件：请托盘以登录的用户的身份读（见模块说明）。阻塞的。没有托盘时是 `None`
@@ -648,6 +674,13 @@ fn from_tray(conn: &Arc<Conn>, f: Frame) {
         Msg::RemoteClose { file } => {
             agent().files.lock().unwrap().remove(&file);
         }
+        Msg::HudCancel {
+            direction,
+            fetch,
+            job_id,
+        } => {
+            crate::transfer_hud::trigger_host_cancel(direction, fetch, job_id);
+        }
         other => debug!(?other, "unexpected clipboard pipe message from the tray"),
     }
 }
@@ -691,6 +724,24 @@ fn from_agent(conn: &Arc<Conn>, side: &Arc<TraySide>, f: Frame) {
             items,
         })),
         Msg::Withdraw { key } => clipfiles::withdraw_key(key),
+        Msg::HudProgress { event } => {
+            let conn = conn.clone();
+            let dir = event.direction;
+            let fetch = event.fetch;
+            let job_id = event.job_id;
+            let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                conn.send(
+                    Msg::HudCancel {
+                        direction: dir,
+                        fetch,
+                        job_id,
+                    },
+                    Vec::new(),
+                );
+            });
+            crate::transfer_hud::update(event, Some(cancel));
+        }
+        Msg::HudHide => crate::transfer_hud::hide(),
         Msg::ReadCopied { req } => {
             let conn = conn.clone();
             tokio::task::spawn_blocking(move || {

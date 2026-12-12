@@ -1051,6 +1051,41 @@ impl ControllerService {
         Ok(())
     }
 
+    /// 独立文件管理器发起受管文件上传公告（不写入系统剪贴板）。
+    pub fn offer_managed_files(
+        &self,
+        sid: u32,
+        provider: Arc<dyn Provider>,
+        job_id: u64,
+    ) -> Result<Option<u32>, Problem> {
+        let sessions = self.inner.sessions.lock().unwrap();
+        let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+        Ok(s.files.offer_managed(provider, job_id))
+    }
+
+    /// 独立文件管理器取出远端受管下载公告（按 `clip` 从受管槽位取）。
+    pub fn managed_remote_files(&self, sid: u32, clip: u32) -> Result<RemoteOffer, Problem> {
+        let sessions = self.inner.sessions.lock().unwrap();
+        let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+        s.files
+            .managed_offer(clip)
+            .ok_or_else(|| Problem::failed("managed file offer not found"))
+    }
+
+    /// 取消单次文件传输（剪贴板或独立文件管理器任务）
+    pub fn cancel_transfer(
+        &self,
+        sid: u32,
+        direction: airhand_proto::fs::TransferDirection,
+        fetch: u32,
+        job_id: Option<u64>,
+    ) -> Result<(), Problem> {
+        let sessions = self.inner.sessions.lock().unwrap();
+        let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+        s.files.cancel_transfer(direction, fetch, job_id);
+        Ok(())
+    }
+
     /// 被控端剪贴板里最新的文件（网页版、Android：界面收到 [`SessionEvent::ClipboardFiles`] 之后从这里取）。
     /// 编号不是 `clip` 的（已经被新的取代了）不给
     pub fn remote_files(&self, sid: u32, clip: u32) -> Result<RemoteOffer, Problem> {

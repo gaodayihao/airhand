@@ -25,6 +25,7 @@ import {
   IconController,
   IconExpand,
   IconFit,
+  IconFolder,
   IconGamepad,
   IconKeyboard,
   IconMic,
@@ -324,6 +325,22 @@ export function ControlCenter({
             </button>
           ))}
           <div className="dd-sep" />
+          <button
+            className="dd-item cc-item"
+            disabled={s.state !== "live"}
+            onMouseDown={(e) => e.preventDefault()}
+            onMouseEnter={() => onSub(null)}
+            onClick={() => {
+              onClose();
+              s.setFilesDrawerOpen(true);
+            }}
+          >
+            <span className="dd-main">
+              <IconFolder size={16} />
+              <span>{t("cc.files")}</span>
+              {s.fm.activeTransferCount > 0 && <span className="cc-dot on" />}
+            </span>
+          </button>
           <button
             className="dd-item cc-item"
             onMouseDown={(e) => e.preventDefault()}

@@ -294,6 +294,19 @@ impl Files {
         fetch::cancel_job(&self.0, job_id);
     }
 
+    /// 取消单次传输（优先按 `job_id` 取消受管任务；剪贴板传输 `job_id == None` 则按方向与 `fetch` 取消）
+    pub fn cancel_transfer(&self, direction: TransferDirection, fetch: u32, job_id: Option<u64>) {
+        if let Some(job_id) = job_id {
+            self.cancel_job(job_id);
+            return;
+        }
+        match direction {
+            TransferDirection::Send => serve::cancel(&self.0, fetch),
+            TransferDirection::Receive => fetch::cancel_fetch(&self.0, fetch),
+            TransferDirection::Unknown(_) => {}
+        }
+    }
+
     /// 值得告诉用户的事（只能取一次；控制端交给界面）
     pub fn notices(&self) -> mpsc::UnboundedReceiver<FileNotice> {
         let (tx, rx) = mpsc::unbounded_channel();
