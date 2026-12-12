@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 /// 控制端连直连时用的服务器名（和证书里的一样，不过谁也不看它：只认指纹）
 pub(crate) const SERVER_NAME: &str = "airhand";
 
-/// 直连的传输参数：和连中转的差不多（BBR、大窗口、2 秒内发现掉线），另外打洞时第一个包常常被对方的 NAT 丢掉
+/// 直连的传输参数：和连中转的差不多（聚合 BBR、大窗口、2 秒内发现掉线），另外打洞时第一个包常常被对方的 NAT 丢掉
 /// （对方还没往这边发过包）：起始 RTT 按 100 ms 算，重发得快一点。每条通道是一条单向流，没有双向流；
 /// 画面用帧流时每帧一条（见 `airhand_proto::session` 的"帧流"），同时开着的不超过在途的帧数
 pub(crate) fn transport() -> TransportConfig {
@@ -36,7 +36,7 @@ pub(crate) fn transport() -> TransportConfig {
     t.receive_window(VarInt::from_u32(64 * 1024 * 1024));
     t.send_window(64 * 1024 * 1024);
     t.datagram_send_buffer_size(crate::net::DATAGRAM_SEND_BUFFER);
-    t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+    t.congestion_controller_factory(Arc::new(crate::bbr::BatchedBbrConfig::default()));
     t
 }
 

@@ -571,8 +571,28 @@ struct ConsoleUi {
     svc: Arc<ControllerService>,
     sid: Arc<std::sync::atomic::AtomicU32>,
     on_transfer_progress: Option<TransferProgressCallback>,
+    active_transfer: Mutex<Option<crate::files::TransferProgressEvent>>,
     /// [`Setup::session`] 给的：会话（连接中的、连上了的）拿着界面，会话结束时界面和它一起放开
     _guard: Option<SessionGuard>,
+}
+
+impl ConsoleUi {
+    fn fail_active_transfer(&self) {
+        if let Some(mut ev) = self.active_transfer.lock().unwrap().take()
+            && let Some(cb) = &self.on_transfer_progress
+        {
+            ev.state = FsTransferState::Failed;
+            ev.speed_bps = 0;
+            ev.error = Some(FileError::Closed);
+            cb(ev, Arc::new(|| {}));
+        }
+    }
+}
+
+impl Drop for ConsoleUi {
+    fn drop(&mut self) {
+        self.fail_active_transfer();
+    }
 }
 
 impl SessionUi for ConsoleUi {
@@ -586,21 +606,36 @@ impl SessionUi for ConsoleUi {
     }
 
     fn event(&self, event: SessionEvent) -> Result<(), UiClosed> {
-        if let SessionEvent::TransferProgress(ref ev) = event
-            && let Some(cb) = &self.on_transfer_progress
-        {
-            let svc = self.svc.clone();
-            let sid_cell = self.sid.clone();
-            let direction = ev.direction;
-            let fetch = ev.fetch;
-            let job_id = ev.job_id;
-            let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-                let sid = sid_cell.load(std::sync::atomic::Ordering::Acquire);
-                if sid != 0 {
-                    let _ = svc.cancel_transfer(sid, direction, fetch, job_id);
+        match event {
+            SessionEvent::TransferProgress(ref ev) => {
+                {
+                    let mut active = self.active_transfer.lock().unwrap();
+                    if ev.state == FsTransferState::Active {
+                        *active = Some(ev.clone());
+                    } else if active
+                        .as_ref()
+                        .is_some_and(|a| a.clip == ev.clip && a.fetch == ev.fetch && a.job_id == ev.job_id)
+                    {
+                        *active = None;
+                    }
                 }
-            });
-            cb(ev.clone(), cancel);
+                if let Some(cb) = &self.on_transfer_progress {
+                    let svc = self.svc.clone();
+                    let sid_cell = self.sid.clone();
+                    let direction = ev.direction;
+                    let fetch = ev.fetch;
+                    let job_id = ev.job_id;
+                    let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                        let sid = sid_cell.load(std::sync::atomic::Ordering::Acquire);
+                        if sid != 0 {
+                            let _ = svc.cancel_transfer(sid, direction, fetch, job_id);
+                        }
+                    });
+                    cb(ev.clone(), cancel);
+                }
+            }
+            SessionEvent::Closed { .. } => self.fail_active_transfer(),
+            _ => {}
         }
         self.out.json(&Out::Event {
             ch: self.ch,
@@ -811,6 +846,7 @@ impl Console {
                         svc: svc.clone(),
                         sid: sid_cell.clone(),
                         on_transfer_progress,
+                        active_transfer: Mutex::default(),
                         _guard: guard,
                     });
                     let r = svc.connect(&code, opts, ui, frontend).await;
@@ -1694,7 +1730,7 @@ async fn run_local_download(
             .open(&part_path)
             .await
         {
-            Ok(f) => f,
+            Ok(f) => tokio::io::BufWriter::with_capacity(512 * 1024, f),
             Err(e) => {
                 cleanup_parts(&parts);
                 emit_local_progress(
@@ -2105,6 +2141,7 @@ mod tests {
             svc,
             sid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             on_transfer_progress: None,
+            active_transfer: Mutex::default(),
             _guard: None,
         };
         let mut packet = Vec::with_capacity(3 + airhand_proto::handshake::SEAL_OVERHEAD);

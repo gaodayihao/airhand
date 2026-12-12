@@ -27,6 +27,8 @@
 
 #[cfg(feature = "client")]
 mod audio;
+#[cfg(feature = "bbr")]
+pub mod bbr;
 #[cfg(feature = "client")]
 mod clock;
 #[cfg(feature = "console")]

@@ -21,6 +21,7 @@ mod local;
 pub mod pacer;
 mod serve;
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -105,10 +106,11 @@ pub(crate) struct Inner {
     pacer: FilePacer,
     progress: broadcast::Sender<TransferProgressEvent>,
     managed_offers: broadcast::Sender<RemoteOffer>,
+    on_activity: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     closed: watch::Sender<bool>,
 }
 
-/// 节流实时进度上报（每 >= 100 ms 上报一次，完成/失败/取消立即必报）与瞬时速率计算
+/// 节流实时进度上报（每 >= 200 ms 上报一次，完成/失败/取消立即必报）与 2 秒滑动窗口速率计算
 pub(super) struct ProgressTracker {
     clip: u32,
     fetch: u32,
@@ -118,10 +120,14 @@ pub(super) struct ProgressTracker {
     total_bytes: u64,
     started_at: Instant,
     last_emit: Option<Instant>,
-    last_bytes: u64,
+    samples: VecDeque<(Instant, u64)>,
     speed_bps: u64,
     finished: bool,
 }
+
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(200);
+const SPEED_WINDOW: Duration = Duration::from_secs(2);
+const MIN_SPEED_DT: f64 = 0.2;
 
 impl ProgressTracker {
     pub(super) fn new(
@@ -133,6 +139,31 @@ impl ProgressTracker {
         total_bytes: u64,
         initial_bytes: u64,
     ) -> Self {
+        Self::new_at(
+            clip,
+            fetch,
+            job_id,
+            direction,
+            file_name,
+            total_bytes,
+            initial_bytes,
+            Instant::now(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_at(
+        clip: u32,
+        fetch: u32,
+        job_id: Option<u64>,
+        direction: TransferDirection,
+        file_name: String,
+        total_bytes: u64,
+        initial_bytes: u64,
+        now: Instant,
+    ) -> Self {
+        let mut samples = VecDeque::with_capacity(16);
+        samples.push_back((now, initial_bytes));
         Self {
             clip,
             fetch,
@@ -140,41 +171,49 @@ impl ProgressTracker {
             direction,
             file_name,
             total_bytes,
-            started_at: Instant::now(),
+            started_at: now,
             last_emit: None,
-            last_bytes: initial_bytes,
+            samples,
             speed_bps: 0,
             finished: false,
         }
     }
 
     pub(super) fn update(&mut self, inner: &Inner, done_bytes: u64) {
-        if self.finished {
-            return;
+        if let Some(ev) = self.update_at(Instant::now(), done_bytes) {
+            inner.emit_progress(ev);
         }
-        let now = Instant::now();
+    }
+
+    pub(super) fn update_at(
+        &mut self,
+        now: Instant,
+        done_bytes: u64,
+    ) -> Option<TransferProgressEvent> {
+        if self.finished {
+            return None;
+        }
         let due = self
             .last_emit
-            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(100));
+            .is_none_or(|t| now.saturating_duration_since(t) >= PROGRESS_EMIT_INTERVAL);
         if !due {
-            return;
+            return None;
         }
-        let dt = self
-            .last_emit
-            .map_or_else(|| now.saturating_duration_since(self.started_at), |t| now.saturating_duration_since(t))
-            .as_secs_f64();
-        if dt > 0.0 {
-            let delta = done_bytes.saturating_sub(self.last_bytes) as f64;
-            let inst = delta / dt;
-            self.speed_bps = if self.speed_bps == 0 {
-                inst.round() as u64
-            } else {
-                (self.speed_bps as f64 * 0.5 + inst * 0.5).round() as u64
-            };
+        self.samples.push_back((now, done_bytes));
+        while self.samples.len() > 2
+            && now.saturating_duration_since(self.samples[1].0) >= SPEED_WINDOW
+        {
+            self.samples.pop_front();
+        }
+        if let Some(&(old_t, old_bytes)) = self.samples.front() {
+            let dt = now.saturating_duration_since(old_t).as_secs_f64();
+            if dt >= MIN_SPEED_DT {
+                let delta = done_bytes.saturating_sub(old_bytes) as f64;
+                self.speed_bps = (delta / dt).round() as u64;
+            }
         }
         self.last_emit = Some(now);
-        self.last_bytes = done_bytes;
-        inner.emit_progress(TransferProgressEvent {
+        Some(TransferProgressEvent {
             clip: self.clip,
             fetch: self.fetch,
             job_id: self.job_id,
@@ -185,7 +224,7 @@ impl ProgressTracker {
             speed_bps: self.speed_bps,
             state: FsTransferState::Active,
             error: None,
-        });
+        })
     }
 
     pub(super) fn finish(
@@ -238,6 +277,8 @@ impl Files {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let (progress, _) = broadcast::channel(128);
         let (managed_offers, _) = broadcast::channel(32);
+        let pacer = FilePacer::default();
+        pacer.set_paths(paths.clone());
         let inner = Arc::new(Inner {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             session_id,
@@ -250,9 +291,10 @@ impl Files {
             remote: Mutex::default(),
             pending: watch::Sender::new(None),
             notices: Mutex::default(),
-            pacer: FilePacer::default(),
+            pacer,
             progress,
             managed_offers,
+            on_activity: Mutex::default(),
             closed: watch::Sender::new(false),
         });
         let task = OwnedTask(tokio::spawn(fetch::accept(inner.clone(), files)));
@@ -262,6 +304,11 @@ impl Files {
     /// 注入视频排队观测回调，供 `FilePacer` 动态让路
     pub fn set_flow_probe(&self, probe: FlowProbe) {
         self.0.pacer.set_probe(probe);
+    }
+
+    /// 注册收到已认证文件帧时的活跃通知，防止大文件传输入队期间误判对端失联
+    pub fn set_activity_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *self.0.on_activity.lock().unwrap() = Some(hook);
     }
 
     /// 更新背景文件流限速档位
@@ -471,6 +518,13 @@ impl Inner {
 
     fn emit_progress(&self, ev: TransferProgressEvent) {
         let _ = self.progress.send(ev);
+    }
+
+    pub(super) fn note_activity(&self) {
+        let hook = self.on_activity.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     fn is_closed(&self) -> bool {

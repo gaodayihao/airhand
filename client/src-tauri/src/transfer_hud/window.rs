@@ -42,9 +42,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, PM_NOREMOVE, PeekMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassExW,
     SPI_GETWORKAREA, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetCursor,
     SetLayeredWindowAttributes, SetTimer, SetWindowPos, SystemParametersInfoW, TranslateMessage,
-    UnregisterClassW, WM_APP, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WM_USER, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    UnregisterClassW, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WM_USER,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -61,8 +61,10 @@ const WM_APP_STOP: u32 = WM_APP + 3;
 
 const TIMER_AUTO_HIDE: usize = 1;
 const TIMER_FADE: usize = 2;
+const TIMER_STALE: usize = 3;
 const COMPLETED_HOLD_MS: u32 = 2500;
 const FAILED_HOLD_MS: u32 = 5000;
+const STALE_ACTIVE_MS: u32 = 15_000;
 const FADE_INTERVAL_MS: u32 = 25;
 const FADE_STEP: u8 = 26;
 
@@ -177,6 +179,7 @@ struct HudState {
     event: Option<TransferProgressEvent>,
     on_cancel: Option<CancelFn>,
     cancels: HashMap<TransferKey, CancelFn>,
+    dismissed_key: Option<TransferKey>,
     close_rect: RECT,
     close_hovered: bool,
     tracking_leave: bool,
@@ -254,6 +257,7 @@ impl HudState {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_AUTO_HIDE);
             let _ = KillTimer(Some(self.hwnd), TIMER_FADE);
+            let _ = KillTimer(Some(self.hwnd), TIMER_STALE);
         }
         self.fading = false;
     }
@@ -277,6 +281,12 @@ impl HudState {
 
     fn apply_update(&mut self, event: TransferProgressEvent, on_cancel: Option<CancelFn>) {
         let key = TransferKey::from(&event);
+        if self.dismissed_key == Some(key) {
+            return;
+        }
+        if self.dismissed_key.is_some() {
+            self.dismissed_key = None;
+        }
         if let Some(cb) = on_cancel {
             self.cancels.insert(key, cb.clone());
             self.on_cancel = Some(cb);
@@ -298,6 +308,11 @@ impl HudState {
         self.apply_position_and_show(true);
 
         match state {
+            FsTransferState::Active => {
+                unsafe {
+                    SetTimer(Some(self.hwnd), TIMER_STALE, STALE_ACTIVE_MS, None);
+                }
+            }
             FsTransferState::Completed => {
                 unsafe {
                     SetTimer(Some(self.hwnd), TIMER_AUTO_HIDE, COMPLETED_HOLD_MS, None);
@@ -341,11 +356,47 @@ impl HudState {
             .as_ref()
             .is_some_and(|e| e.state == FsTransferState::Active);
         if is_active {
-            if let Some(cb) = self.on_cancel.clone() {
+            if let Some(cb) = self.on_cancel.take() {
                 cb();
             }
+            if let Some(ev) = self.event.as_mut() {
+                let key = TransferKey::from(&*ev);
+                self.dismissed_key = Some(key);
+                self.cancels.remove(&key);
+                ev.state = FsTransferState::Cancelled;
+                ev.speed_bps = 0;
+            }
+            self.stop_timers();
+            self.set_alpha(255);
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_AUTO_HIDE, COMPLETED_HOLD_MS, None);
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
         } else {
+            if let Some(ev) = self.event.as_ref() {
+                self.dismissed_key = Some(TransferKey::from(ev));
+            }
             self.hide_now();
+        }
+    }
+
+    fn mark_stale_failed(&mut self) {
+        let Some(ev) = self.event.as_mut() else {
+            return;
+        };
+        if ev.state != FsTransferState::Active {
+            return;
+        }
+        let key = TransferKey::from(&*ev);
+        self.cancels.remove(&key);
+        self.on_cancel = None;
+        ev.state = FsTransferState::Failed;
+        ev.speed_bps = 0;
+        self.stop_timers();
+        self.set_alpha(255);
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_AUTO_HIDE, FAILED_HOLD_MS, None);
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
 }
@@ -798,8 +849,17 @@ unsafe extern "system" fn wnd_proc(
                     match wparam.0 {
                         TIMER_AUTO_HIDE => st.start_fade(),
                         TIMER_FADE => st.step_fade(),
+                        TIMER_STALE => st.mark_stale_failed(),
                         _ => {}
                     }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            HUD_STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    st.hide_now();
                 }
             });
             LRESULT(0)
@@ -916,6 +976,7 @@ fn run_thread(pending: Arc<Mutex<Option<PendingCmd>>>, tid_tx: mpsc::Sender<u32>
             event: None,
             on_cancel: None,
             cancels: HashMap::new(),
+            dismissed_key: None,
             close_rect: RECT::default(),
             close_hovered: false,
             tracking_leave: false,

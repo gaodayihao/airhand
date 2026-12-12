@@ -14,6 +14,13 @@ import {
 import { t } from "./i18n";
 import { fsErrorText } from "./messages";
 
+export interface TransferResumeSpec {
+  direction: TransferDirection;
+  paths: string[];
+  destDir: string;
+  conflict: FsConflict;
+}
+
 export interface TransferJob {
   jobId: number;
   direction: TransferDirection;
@@ -28,6 +35,7 @@ export interface TransferJob {
   error?: FsError | null;
   detail?: string | null;
   updatedAt: number;
+  resumeSpec?: TransferResumeSpec;
 }
 
 type PendingEntry =
@@ -103,6 +111,7 @@ export class FileManagerController {
   private activeLocalNav = 0;
   private activeRemoteNav = 0;
   private localInitialized = false;
+  private pendingResume: Array<{ oldJobId: number } & TransferResumeSpec> = [];
 
   constructor() {
     this.unsubLocalProgress = api.onLocalFsProgress?.((ev) => this.onLocalProgress(ev)) ?? null;
@@ -134,6 +143,19 @@ export class FileManagerController {
     if (sid === null) {
       this.remoteLoading = false;
       this.remoteLoadingMore = false;
+      if (this.jobs.some((j) => j.state === "active")) {
+        const now = Date.now();
+        this.jobs = this.jobs.map((j) => {
+          if (j.state !== "active") return j;
+          if (j.resumeSpec) {
+            if (!this.pendingResume.some((p) => p.oldJobId === j.jobId)) {
+              this.pendingResume.push({ oldJobId: j.jobId, ...j.resumeSpec });
+            }
+            return { ...j, speedBps: 0, updatedAt: now };
+          }
+          return { ...j, state: "failed", error: "io", speedBps: 0, updatedAt: now };
+        });
+      }
       this.emit();
       return;
     }
@@ -142,11 +164,16 @@ export class FileManagerController {
     if (this.rateLimit !== "auto") {
       void api.fsSetRateLimit?.(sid, this.rateLimit).catch(() => {});
     }
+    if (this.pendingResume.length > 0) {
+      const toResume = this.pendingResume.splice(0);
+      void this.resumeInterruptedJobs(sid, toResume);
+    }
   }
 
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.pendingResume = [];
     this.unsubLocalProgress?.();
     this.unsubLocalProgress = null;
     this.rejectAllPending(new Error("disposed"));
@@ -485,15 +512,19 @@ export class FileManagerController {
     return pickDefaultRoot(this.remoteRoots)?.path ?? null;
   }
 
-  async uploadPaths(localPaths: string[], destDir = this.remotePath): Promise<number> {
+  async uploadPaths(
+    localPaths: string[],
+    destDir = this.remotePath,
+    conflict: FsConflict = this.conflict,
+  ): Promise<number> {
     if (this.sid === null) throw new Error(t("common.disconnected"));
     if (!destDir) throw new Error(t("files.noDestDir"));
     if (localPaths.length === 0) return 0;
 
     const sid = this.sid;
     // 先让被控端登记目标目录和冲突策略并等待确认，避免与 Bulk 通道上的受管 Offer 竞态
-    await this.sendOp((req) => ({ type: "prepareUpload", req, destDir, conflict: this.conflict }));
-    const { jobId, totalFiles, totalBytes } = await api.fsUploadFromLocal(sid, destDir, localPaths, this.conflict);
+    await this.sendOp((req) => ({ type: "prepareUpload", req, destDir, conflict }));
+    const { jobId, totalFiles, totalBytes } = await api.fsUploadFromLocal(sid, destDir, localPaths, conflict);
     const firstName = localPaths[0].split(/[\\/]/).filter(Boolean).pop() ?? localPaths[0];
     this.upsertJob({
       jobId,
@@ -507,11 +538,16 @@ export class FileManagerController {
       speedBps: 0,
       state: "active",
       updatedAt: Date.now(),
+      resumeSpec: { direction: "send", paths: [...localPaths], destDir, conflict },
     });
     return jobId;
   }
 
-  async downloadPaths(remotePaths: string[], destDir = this.localPath): Promise<number> {
+  async downloadPaths(
+    remotePaths: string[],
+    destDir = this.localPath,
+    conflict: FsConflict = this.conflict,
+  ): Promise<number> {
     if (this.sid === null) throw new Error(t("common.disconnected"));
     if (!destDir) throw new Error(t("files.noDestDir"));
     if (remotePaths.length === 0) return 0;
@@ -521,7 +557,7 @@ export class FileManagerController {
     if (prep.error) {
       throw new Error(fsErrorText(prep.error, prep.detail));
     }
-    const { jobId } = await api.fsDownloadToLocal(sid, prep.clip, destDir, this.conflict);
+    const { jobId } = await api.fsDownloadToLocal(sid, prep.clip, destDir, conflict);
     const firstName = remotePaths[0].split(/[\\/]/).filter(Boolean).pop() ?? remotePaths[0];
     this.upsertJob({
       jobId,
@@ -535,12 +571,102 @@ export class FileManagerController {
       speedBps: 0,
       state: "active",
       updatedAt: Date.now(),
+      resumeSpec: { direction: "receive", paths: [...remotePaths], destDir, conflict },
     });
     return jobId;
   }
 
+  private async resumeInterruptedJobs(
+    expectedSid: number,
+    list: Array<{ oldJobId: number } & TransferResumeSpec>,
+  ): Promise<void> {
+    for (let i = 0; i < list.length; i++) {
+      const spec = list[i];
+      if (this.disposed || this.sid !== expectedSid) {
+        for (let j = i; j < list.length; j++) {
+          const rest = list[j];
+          if (!this.pendingResume.some((p) => p.oldJobId === rest.oldJobId)) {
+            this.pendingResume.push(rest);
+          }
+        }
+        return;
+      }
+      const prevJob = this.jobs.find((j) => j.jobId === spec.oldJobId);
+      if (prevJob) {
+        this.jobs = this.jobs.filter((j) => j.jobId !== spec.oldJobId);
+        this.emit();
+      }
+      try {
+        if (spec.direction === "send") {
+          await this.uploadPaths(spec.paths, spec.destDir, spec.conflict);
+        } else {
+          await this.downloadPaths(spec.paths, spec.destDir, spec.conflict);
+        }
+      } catch (e) {
+        if (this.disposed) return;
+        const firstName = spec.paths[0]?.split(/[\\/]/).filter(Boolean).pop() ?? spec.paths[0] ?? "";
+        const displayName = spec.paths.length > 1 ? `${firstName} (+${spec.paths.length - 1})` : firstName;
+        if (this.sid !== expectedSid) {
+          this.upsertJob({
+            jobId: spec.oldJobId,
+            direction: spec.direction,
+            fileName: prevJob?.fileName || displayName,
+            destDir: spec.destDir,
+            doneFiles: prevJob?.doneFiles ?? 0,
+            totalFiles: prevJob?.totalFiles ?? 0,
+            doneBytes: prevJob?.doneBytes ?? 0,
+            totalBytes: prevJob?.totalBytes ?? 0,
+            speedBps: 0,
+            state: "active",
+            updatedAt: Date.now(),
+            resumeSpec: {
+              direction: spec.direction,
+              paths: spec.paths,
+              destDir: spec.destDir,
+              conflict: spec.conflict,
+            },
+          });
+          if (!this.pendingResume.some((p) => p.oldJobId === spec.oldJobId)) {
+            this.pendingResume.push(spec);
+          }
+        } else {
+          this.upsertJob({
+            jobId: spec.oldJobId,
+            direction: spec.direction,
+            fileName: prevJob?.fileName || displayName,
+            destDir: spec.destDir,
+            doneFiles: prevJob?.doneFiles ?? 0,
+            totalFiles: prevJob?.totalFiles ?? 0,
+            doneBytes: prevJob?.doneBytes ?? 0,
+            totalBytes: prevJob?.totalBytes ?? 0,
+            speedBps: 0,
+            state: "failed",
+            error: "io",
+            detail: extractCallError(e),
+            updatedAt: Date.now(),
+          });
+        }
+      }
+    }
+  }
+
   async cancelJob(jobId: number): Promise<void> {
-    if (this.sid === null) return;
+    this.pendingResume = this.pendingResume.filter((p) => p.oldJobId !== jobId);
+    if (this.sid === null) {
+      const idx = this.jobs.findIndex((j) => j.jobId === jobId);
+      if (idx >= 0 && this.jobs[idx].state === "active") {
+        const next = [...this.jobs];
+        next[idx] = {
+          ...next[idx],
+          state: "cancelled",
+          speedBps: 0,
+          updatedAt: Date.now(),
+        };
+        this.jobs = next;
+        this.emit();
+      }
+      return;
+    }
     await api.fsCancelJob(this.sid, jobId);
   }
 

@@ -615,3 +615,79 @@ async fn cancel_transfer_cancels_clipboard_receive_and_emits_cancelled() {
     .expect("expected Cancelled progress event");
     assert_eq!(cancelled_ev.job_id, None);
 }
+
+#[test]
+fn progress_tracker_uses_two_second_sliding_window_and_ignores_tiny_dt_bursts() {
+    let t0 = Instant::now();
+    let mut tracker = ProgressTracker::new_at(
+        1,
+        1,
+        None,
+        TransferDirection::Send,
+        "test.bin".into(),
+        60 * 1024 * 1024,
+        0,
+        t0,
+    );
+
+    // 刚起步 1 ms 内突发写入 512 KiB：dt < 200 ms，不应飙出几百 MB/s 假速率
+    let ev0 = tracker.update_at(t0 + Duration::from_millis(1), 512 * 1024).unwrap();
+    assert_eq!(ev0.speed_bps, 0);
+
+    // 突发后停顿再继续突发（总平均 ~1 MiB/s）：
+    // 每 500 ms 传 512 KiB，在 2 s 窗口内应稳定接近 1 MiB/s，而不是 3-4 MiB/s
+    let mut t = t0;
+    let mut done = 512 * 1024u64;
+    let mut last_speed = 0u64;
+    for _ in 0..8 {
+        t += Duration::from_millis(500);
+        done += 512 * 1024;
+        if let Some(ev) = tracker.update_at(t, done) {
+            last_speed = ev.speed_bps;
+        }
+    }
+    let one_mib = 1024 * 1024;
+    assert!(
+        (one_mib * 7 / 10..=one_mib * 13 / 10).contains(&last_speed),
+        "expected ~1 MiB/s under 2s window, got {last_speed}"
+    );
+}
+
+#[tokio::test]
+async fn activity_hook_fires_on_receive_and_multi_mib_loopback_completes_fast() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let dir = Temp::new("activity-hook");
+    let size = 8 * 1024 * 1024;
+    let data = content(size, 0x5A);
+    let path = dir.0.join("big.bin");
+    std::fs::write(&path, &data).unwrap();
+
+    let mut pair = pair(None).await;
+    let activity_ticks = Arc::new(AtomicU64::new(0));
+    let ticks_c = activity_ticks.clone();
+    pair.taker
+        .set_activity_hook(Arc::new(move || {
+            ticks_c.fetch_add(1, Ordering::Relaxed);
+        }));
+
+    pair.giver.offer(Arc::new(LocalFs::new(&[path])));
+    let offer = next_offer(&mut pair).await;
+    let item = &offer.items()[0];
+    let mut remote = offer.open(item.path.clone(), item.size, item.mtime);
+
+    let started = Instant::now();
+    let got = read_all(&mut remote).await.unwrap();
+    let elapsed = started.elapsed();
+
+    assert_eq!(got.len(), data.len());
+    assert_eq!(got, data);
+    assert!(
+        activity_ticks.load(Ordering::Relaxed) >= (size / airhand_proto::files::CHUNK) as u64,
+        "expected activity hook to fire per authenticated frame"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "8 MiB loopback transfer took too long: {elapsed:?}"
+    );
+}

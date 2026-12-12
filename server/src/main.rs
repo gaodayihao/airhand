@@ -83,8 +83,8 @@ pub fn transport_config() -> TransportConfig {
     // 多会话共享一条连接。限制声音及控制数据报的缓存，满时优先发新包。
     t.datagram_receive_buffer_size(Some(256 * 1024));
     t.datagram_send_buffer_size(256 * 1024);
-    // BBR：在有随机丢包的网络（Wi-Fi/跨境）上比 Cubic 更能维持吞吐，且排队延迟更低
-    t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+    // 批量聚合 BBR：保留 BBR 对随机丢包的强抗性与低排队延迟，同时修复 quinn-proto 单包 ACK 估算限速
+    t.congestion_controller_factory(Arc::new(airhand_link::bbr::BatchedBbrConfig::default()));
     t
 }
 

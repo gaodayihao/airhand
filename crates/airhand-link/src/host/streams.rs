@@ -473,6 +473,10 @@ impl HostStreams {
             HostPeer(Mutex::new(Some(out.clone()))),
             inbox.files,
         );
+        files.set_activity_hook(Arc::new({
+            let express = express.clone();
+            move || express.heard()
+        }));
         let direct = inc.direct.as_ref().map(|link| {
             OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
                 link: link.clone(),

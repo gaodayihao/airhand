@@ -363,6 +363,7 @@ class RemoteSession(
                     onConnected(h, ok)
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
+                    fileManager.onSessionLost(willRetry = end.second)
                     resetPrivacy()
                     resetGamepads()
                     isLocked.value = false
@@ -478,6 +479,7 @@ class RemoteSession(
         app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
         connectedOnce = true
         _phase.value = Phase.Live
+        fileManager.onSessionLive()
     }
 
     /** 读会话数据直到会话结束。返回 (原因, 是否重连)；用户关闭时返回 null */

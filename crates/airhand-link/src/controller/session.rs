@@ -513,6 +513,63 @@ impl Arrivals {
     }
 }
 
+pub(super) struct ControllerActivity {
+    interactive: bool,
+    state: std::sync::Mutex<ActivityState>,
+}
+
+struct ActivityState {
+    last_active: Option<Instant>,
+    min_rtt_ms: crate::flow::WindowMin,
+    queue_ms: f64,
+}
+
+impl ControllerActivity {
+    pub fn new(interactive: bool) -> Arc<Self> {
+        Arc::new(Self {
+            interactive,
+            state: std::sync::Mutex::new(ActivityState {
+                last_active: None,
+                min_rtt_ms: crate::flow::WindowMin::default(),
+                queue_ms: 0.0,
+            }),
+        })
+    }
+
+    pub fn note_activity(&self) {
+        if !self.interactive {
+            return;
+        }
+        self.state.lock().unwrap().last_active = Some(Instant::now());
+    }
+
+    pub fn note_rtt(&self, sample_ms: f64) {
+        if !self.interactive {
+            return;
+        }
+        let now = Instant::now();
+        let mut st = self.state.lock().unwrap();
+        st.min_rtt_ms.push(sample_ms, now);
+        let base = st.min_rtt_ms.get().unwrap_or(sample_ms);
+        st.queue_ms = (sample_ms - base).max(0.0);
+    }
+
+    pub fn snapshot(&self) -> crate::files::FlowSnapshot {
+        if !self.interactive {
+            return crate::files::FlowSnapshot::inactive();
+        }
+        let st = self.state.lock().unwrap();
+        let video_active = st
+            .last_active
+            .is_some_and(|t| Instant::now().saturating_duration_since(t) <= Duration::from_millis(500));
+        crate::files::FlowSnapshot {
+            interactive_session: true,
+            video_active,
+            max_queue_ms: st.queue_ms,
+        }
+    }
+}
+
 pub(super) struct SessionIo {
     /// 控制通道：发送的一半、加密（已经发过确认，计数接着往下数）
     pub control: (SendStream, Sealer),
@@ -537,6 +594,8 @@ pub(super) struct SessionIo {
     pub files: (Files, OwnedTask<()>),
     /// 被控端剪贴板里最新的文件（网页版、Android 从这里取）
     pub remote: Arc<std::sync::Mutex<Option<RemoteOffer>>>,
+    /// 供 `FilePacer` 实时观测控屏活跃状态与 Ping 排队时延
+    pub activity: Arc<ControllerActivity>,
 }
 
 /// 会话的直连任务（[`crate::direct::controller`]）：被控端发来的候选地址交给它
@@ -579,6 +638,7 @@ pub(super) async fn run(
         mic: (session_id, mut mic_rx, mut mic_sealer),
         files: (files, _files_task),
         remote,
+        activity,
     } = io;
     let mut file_notices = files.notices();
     let notices_ui = ui.clone();
@@ -635,6 +695,10 @@ pub(super) async fn run(
 
     // 统计数据由读循环写入、定时器读取（读循环本身绝不能被 select 取消，否则会破坏帧边界）
     let stats = std::sync::Arc::new(std::sync::Mutex::new(Stats::default()));
+    files.set_activity_hook(Arc::new({
+        let s = stats.clone();
+        move || s.lock().unwrap().last_msg = Instant::now()
+    }));
 
     let out = ui.clone();
     let st = stats.clone();
@@ -692,6 +756,7 @@ pub(super) async fn run(
                         s.direct = direct;
                     }
                     on_direct.store(direct, Ordering::Relaxed);
+                    activity.note_activity();
                     arrivals.lock().unwrap()[stream as usize].record(h.seq, arrived);
                     out.packet(p).map_err(|_| ui_closed())?;
                     continue;
@@ -727,6 +792,7 @@ pub(super) async fn run(
                 }
                 FromHost::Pong(t) => {
                     let sample = now_us().saturating_sub(t) as f32 / 1000.0;
+                    activity.note_rtt(sample as f64);
                     let rtt = {
                         let mut s = st.lock().unwrap();
                         s.last_msg = Instant::now();

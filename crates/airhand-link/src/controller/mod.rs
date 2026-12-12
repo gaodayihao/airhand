@@ -568,6 +568,8 @@ struct SessionHandle {
     held: Arc<Mutex<Option<VecDeque<ControllerMsg>>>>,
     /// 被控端剪贴板里最新的文件（网页版、Android 从这里取，见 [`ControllerService::remote_files`]）
     remote: Arc<Mutex<Option<RemoteOffer>>>,
+    /// 控制端活跃状态观测（供 `FilePacer` 在控屏上传时自动让路）
+    activity: Arc<session::ControllerActivity>,
 }
 
 /// 一个会话的麦克风
@@ -749,6 +751,11 @@ impl ControllerService {
             ControllerPeer(Mutex::new(Some((tx.clone(), bulk_tx.clone())))),
             file_streams,
         );
+        let activity = session::ControllerActivity::new(!opts.file_transfer && !opts.terminal);
+        {
+            let act = activity.clone();
+            files.set_flow_probe(Arc::new(move || act.snapshot()));
+        }
         let remote: Arc<Mutex<Option<RemoteOffer>>> = Arc::default();
         // Ping、画面确认：控制数据报，中转上发、直连通着时直连上也发
         let feedback = Arc::new(session::Feedback::new(link.datagrams));
@@ -794,6 +801,7 @@ impl ControllerService {
             mic: (grant.session_id, mic_rx, link.mic),
             files: (files.clone(), files_task),
             remote: remote.clone(),
+            activity: activity.clone(),
         };
         let registration = link.registration;
         let inner = self.inner.clone();
@@ -820,6 +828,7 @@ impl ControllerService {
                 files,
                 held: Arc::default(),
                 remote,
+                activity,
             },
         );
         info!(sid, code, host = %grant.host_name, %safety, "session established");
@@ -1005,6 +1014,7 @@ impl ControllerService {
     fn input(&self, sid: u32, msg: ControllerMsg) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+        s.activity.note_activity();
         let mut held = s.held.lock().unwrap();
         if let Some(q) = held.as_mut() {
             q.push_back(msg);

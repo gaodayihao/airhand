@@ -6,9 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use airhand_proto::SessionLane;
-use airhand_proto::files::{
-    FileEntry, FileError, FileMsg, MAX_FETCHES, WINDOW, WINDOW_RELAY, reset,
-};
+use airhand_proto::files::{FileEntry, FileError, FileMsg, MAX_FETCHES, WINDOW, reset};
 use bytes::Bytes;
 use quinn::{ReadError, RecvStream, VarInt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
@@ -432,9 +430,9 @@ impl RemoteFile {
 
     fn window(&self) -> u64 {
         if self.inner.paths.direct().is_some() {
-            WINDOW
+            4 * WINDOW
         } else {
-            WINDOW_RELAY
+            2 * WINDOW
         }
     }
 
@@ -472,8 +470,8 @@ impl RemoteFile {
                 }
                 let w = self.window();
                 let a = self.active.as_mut().expect("reading from it");
-                // 读走了一半的额度：再给一个窗口
-                if a.granted < self.size && a.granted - a.at < w / 2 {
+                // 读走 25% 额度后立即补充窗口，保持 75% 额度持续在途，避免高 RTT 链路等待额度断流
+                if a.granted < self.size && a.granted - a.at < w * 3 / 4 {
                     a.granted = (a.at + w).min(self.size);
                     self.inner.send(FileMsg::Credit {
                         fetch: a.fetch,
@@ -537,7 +535,7 @@ impl RemoteFile {
             return Err(FileError::Closed);
         }
         let w = self.window();
-        let (tx, rx) = mpsc::channel((WINDOW as usize).div_ceil(airhand_proto::files::CHUNK) + 4);
+        let (tx, rx) = mpsc::channel((w as usize).div_ceil(airhand_proto::files::CHUNK) + 4);
         let until = (self.pos + w).min(self.size);
         let fetch = {
             let mut r = self.inner.remote.lock().unwrap();
@@ -656,6 +654,7 @@ async fn receive(inner: Arc<Inner>, mut recv: RecvStream) {
                     debug!(fetch, "a clipboard file frame failed authentication");
                     break Delivery::Error(FileError::Io);
                 }
+                inner.note_activity();
                 got += frame.len() as u64;
                 if got > expected {
                     break Delivery::Error(FileError::Io);

@@ -225,7 +225,7 @@ pub fn transport_config() -> TransportConfig {
     t.send_window(64 * 1024 * 1024);
     // 限制声音和控制数据报的排队时延。
     t.datagram_send_buffer_size(DATAGRAM_SEND_BUFFER);
-    t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+    t.congestion_controller_factory(Arc::new(crate::bbr::BatchedBbrConfig::default()));
     t
 }
 

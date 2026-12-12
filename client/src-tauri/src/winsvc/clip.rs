@@ -34,6 +34,8 @@ const MAX_JSON: usize = 16 << 20;
 const MAX_DATA: usize = 2 << 20;
 /// 一次最多读这么多
 const READ_CHUNK: usize = 1 << 20;
+/// 命名管道预读批量大小，降低小块读写的跨进程 IPC 往返开销
+const PIPE_PREFETCH: usize = 512 * 1024;
 /// 等列目录的回答最多这么久（对方的目录可能很大、网络可能很慢）
 const LIST_WAIT: Duration = Duration::from_secs(120);
 /// 等一块数据最多这么久
@@ -462,6 +464,8 @@ impl Provider for TrayFs {
                     conn: self.conn.clone(),
                     file,
                     eof: false,
+                    buf: Vec::new(),
+                    buf_pos: 0,
                 }),
                 entry,
             )),
@@ -482,14 +486,30 @@ struct TrayReader {
     conn: Arc<Conn>,
     file: u64,
     eof: bool,
+    buf: Vec<u8>,
+    buf_pos: usize,
 }
 
 impl Read for TrayReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.eof || buf.is_empty() {
+        if buf.is_empty() {
             return Ok(0);
         }
-        let (file, len) = (self.file, buf.len().min(READ_CHUNK) as u32);
+        if self.buf_pos < self.buf.len() {
+            let n = (self.buf.len() - self.buf_pos).min(buf.len());
+            buf[..n].copy_from_slice(&self.buf[self.buf_pos..self.buf_pos + n]);
+            self.buf_pos += n;
+            return Ok(n);
+        }
+        if self.eof {
+            return Ok(0);
+        }
+        self.buf.clear();
+        self.buf_pos = 0;
+        let (file, len) = (
+            self.file,
+            buf.len().max(PIPE_PREFETCH).min(READ_CHUNK) as u32,
+        );
         let f = self
             .conn
             .call(|req| Msg::LocalRead { req, file, len }, READ_WAIT)
@@ -498,9 +518,16 @@ impl Read for TrayReader {
             Msg::Data {
                 error: None, eof, ..
             } => {
+                self.eof = eof;
+                if f.data.is_empty() {
+                    return Ok(0);
+                }
                 let n = f.data.len().min(buf.len());
                 buf[..n].copy_from_slice(&f.data[..n]);
-                self.eof = eof;
+                if n < f.data.len() {
+                    self.buf = f.data;
+                    self.buf_pos = n;
+                }
                 Ok(n)
             }
             Msg::Data {
@@ -910,6 +937,8 @@ impl Source for ProxySource {
             size,
             mtime,
             pos: 0,
+            buf: Vec::new(),
+            buf_pos: 0,
         })
     }
 
@@ -931,6 +960,8 @@ struct ProxyFile {
     size: u64,
     mtime: Option<u64>,
     pos: u64,
+    buf: Vec<u8>,
+    buf_pos: usize,
 }
 
 impl SourceFile for ProxyFile {
@@ -938,6 +969,20 @@ impl SourceFile for ProxyFile {
         if buf.is_empty() || self.pos >= self.size {
             return Ok(0);
         }
+        if self.buf_pos < self.buf.len() {
+            let n = (self.buf.len() - self.buf_pos).min(buf.len());
+            buf[..n].copy_from_slice(&self.buf[self.buf_pos..self.buf_pos + n]);
+            self.buf_pos += n;
+            self.pos += n as u64;
+            return Ok(n);
+        }
+        self.buf.clear();
+        self.buf_pos = 0;
+        let len = buf
+            .len()
+            .max(PIPE_PREFETCH)
+            .min(READ_CHUNK)
+            .min((self.size - self.pos) as usize) as u32;
         let f = self
             .conn
             .call(
@@ -949,7 +994,7 @@ impl SourceFile for ProxyFile {
                     size: self.size,
                     mtime: self.mtime,
                     offset: self.pos,
-                    len: buf.len().min(READ_CHUNK) as u32,
+                    len,
                 },
                 READ_WAIT,
             )
@@ -960,6 +1005,10 @@ impl SourceFile for ProxyFile {
                 let n = f.data.len().min(buf.len());
                 buf[..n].copy_from_slice(&f.data[..n]);
                 self.pos += n as u64;
+                if n < f.data.len() {
+                    self.buf = f.data;
+                    self.buf_pos = n;
+                }
                 Ok(n)
             }
             _ => Err(FileError::Closed),
@@ -967,7 +1016,12 @@ impl SourceFile for ProxyFile {
     }
 
     fn seek(&mut self, pos: u64) {
-        self.pos = pos.min(self.size);
+        let clamped = pos.min(self.size);
+        if clamped != self.pos {
+            self.buf.clear();
+            self.buf_pos = 0;
+            self.pos = clamped;
+        }
     }
 
     fn position(&self) -> u64 {
@@ -1107,5 +1161,78 @@ mod tests {
 
         *agent().conn.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn proxy_file_prefetches_sequential_reads_and_resets_buffer_on_seek() {
+        let (host_end, tray_end) = tokio::io::duplex(2 << 20);
+        let (htx, hrx) = mpsc::unbounded_channel();
+        let host = Conn::new(htx);
+        let (ttx, trx) = mpsc::unbounded_channel();
+        let tray = Conn::new(ttx);
+
+        let payload: Vec<u8> = (0..120_000u32).map(|i| (i % 251) as u8).collect();
+        let rpc_calls = Arc::new(AtomicU64::new(0));
+        let host_c = host.clone();
+        let payload_c = payload.clone();
+        let rpc_c = rpc_calls.clone();
+        tokio::spawn(pump(host_end, host, hrx, move |f| {
+            if let Msg::RemoteRead {
+                req, offset, len, ..
+            } = f.msg
+            {
+                rpc_c.fetch_add(1, Ordering::Relaxed);
+                let start = (offset as usize).min(payload_c.len());
+                let end = (start + len as usize).min(payload_c.len());
+                host_c.send(
+                    Msg::Data {
+                        req,
+                        error: None,
+                        eof: end >= payload_c.len(),
+                    },
+                    payload_c[start..end].to_vec(),
+                );
+            }
+        }));
+        tokio::spawn(pump(tray_end, tray.clone(), trx, |_| {}));
+
+        let mut pf = ProxyFile {
+            conn: tray,
+            key: 1,
+            file: 1,
+            path: vec!["blob.bin".into()],
+            size: payload.len() as u64,
+            mtime: None,
+            pos: 0,
+            buf: Vec::new(),
+            buf_pos: 0,
+        };
+
+        let out = tokio::task::spawn_blocking(move || {
+            let mut got = Vec::new();
+            let mut chunk = [0u8; 4096];
+            // 连续小块读取整个 120 KiB 文件，只应触发 1 次命名管道 RPC
+            loop {
+                let n = pf.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&chunk[..n]);
+            }
+            assert_eq!(got, payload);
+            assert_eq!(rpc_calls.load(Ordering::Relaxed), 1);
+
+            // 原地 seek 不丢缓冲，异位 seek 清空缓冲并重拉
+            pf.seek(1000);
+            let mut back = [0u8; 16];
+            let n = pf.read(&mut back).unwrap();
+            assert_eq!(n, 16);
+            assert_eq!(&back, &payload[1000..1016]);
+            assert_eq!(rpc_calls.load(Ordering::Relaxed), 2);
+            got.len()
+        })
+        .await
+        .unwrap();
+        assert_eq!(out, 120_000);
     }
 }

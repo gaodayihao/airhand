@@ -419,7 +419,8 @@ pub fn run_download_job(
         })
     };
 
-    for (remote_path, size, mtime, mut dest_file) in targets {
+    for (remote_path, size, mtime, dest_file) in targets {
+        let mut dest_file = std::io::BufWriter::with_capacity(512 * 1024, dest_file);
         let file_name = remote_path.last().cloned().unwrap_or_default();
         if *cancel.borrow() {
             emit(make_event(

@@ -13,7 +13,9 @@ default = ["client"]
 # 客户端的全部：QUIC 连接、端到端加密（Noise、SPAKE2）、会话、控制端和被控端。
 # 关掉它只剩 wire（从流里读写长度前缀帧）和 udp（收发缓冲区调大了的 UDP socket）：中转服务器就是这样用的（见 server/Cargo.toml），
 # 不用为了读写几帧把 Noise、SPAKE2 这些它用不到的库也编译进去
+bbr = ["dep:quinn", "dep:quinn-proto"]
 client = [
+    "bbr",
     "dep:anyhow",
     "dep:bytes",
     "dep:curve25519-dalek",
@@ -56,6 +58,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 # 直连时枚举活动网卡。两台只靠网线互连的电脑可能用 169.254/16。
 if-addrs = { version = "0.15", features = ["link-local"], optional = true }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
+quinn-proto = { version = "0.11", default-features = false, optional = true }
 rand = { version = "0.9", optional = true }
 # 被控端接受直连时用的自签名证书（每次运行生成一张；对面是谁由会话密钥证明，见 src/direct/tls.rs）
 rcgen = { version = "0.14", default-features = false, features = ["ring"], optional = true }

@@ -142,9 +142,21 @@ class FileManagerController(
     val isEmbedded: Boolean,
     defaultRateLimit: FsRateLimit = if (isEmbedded) FsRateLimit.AUTO else FsRateLimit.UNLIMITED,
 ) {
+    private sealed interface ResumeSpec {
+        data class Upload(
+            val entries: List<SafBridge.UploadEntry>,
+            val destDir: String,
+            val policy: String,
+        ) : ResumeSpec
+
+        data class Download(val paths: List<String>) : ResumeSpec
+    }
+
     private data class PendingUploadBatch(
+        val entries: List<SafBridge.UploadEntry>,
         val entriesJson: JSONArray,
         val destDir: String,
+        val policy: String,
         val totalFiles: Int,
         val totalBytes: Long,
         val firstName: String,
@@ -172,6 +184,8 @@ class FileManagerController(
     private val pendingUploads = ConcurrentHashMap<Int, PendingUploadBatch>()
     private val pendingDownloads = ConcurrentHashMap<Int, List<String>>()
     private val downloadDests = ConcurrentHashMap<Long, List<SafBridge.DownloadDest>>()
+    private val jobSpecs = ConcurrentHashMap<Long, ResumeSpec>()
+    private val pendingResume = java.util.concurrent.CopyOnWriteArrayList<Pair<Long, ResumeSpec>>()
 
     val roots = MutableStateFlow<List<FsRoot>>(emptyList())
     val currentPath = MutableStateFlow("")
@@ -203,11 +217,63 @@ class FileManagerController(
     }
 
     fun onSessionLive() {
-        setRateLimit(rateLimit.value)
-        if (roots.value.isEmpty()) {
-            refreshRoots()
-        } else if (currentPath.value.isNotBlank()) {
-            openDir(currentPath.value)
+        scope.launch {
+            setRateLimit(rateLimit.value)
+            if (roots.value.isEmpty()) {
+                refreshRoots()
+            } else if (currentPath.value.isNotBlank()) {
+                openDir(currentPath.value)
+            }
+            if (pendingResume.isNotEmpty()) {
+                val toResume = pendingResume.toList()
+                pendingResume.clear()
+                for ((oldJobId, spec) in toResume) {
+                    synchronized(jobs) {
+                        val list = jobs.value.filter { it.jobId != oldJobId }
+                        jobs.value = list
+                        recountActive()
+                    }
+                    jobSpecs.remove(oldJobId)
+                    when (spec) {
+                        is ResumeSpec.Upload -> uploadEntries(spec.entries, spec.destDir, spec.policy)
+                        is ResumeSpec.Download -> downloadPaths(spec.paths)
+                    }
+                }
+            }
+        }
+    }
+
+    fun onSessionLost(willRetry: Boolean) {
+        scope.launch {
+            loadingDir.value = false
+            loadingMore.value = false
+            pendingOps.clear()
+            pendingUploads.clear()
+            pendingDownloads.clear()
+            for ((_, dests) in downloadDests) {
+                for (d in dests) SafBridge.finalizeDownload(app, d, success = false)
+            }
+            downloadDests.clear()
+            synchronized(jobs) {
+                val list = jobs.value.map { j ->
+                    if (j.state.terminal) {
+                        j
+                    } else {
+                        val spec = if (willRetry) jobSpecs[j.jobId] else null
+                        if (spec != null) {
+                            if (pendingResume.none { it.first == j.jobId }) {
+                                pendingResume.add(j.jobId to spec)
+                            }
+                            j.copy(speedBps = 0L)
+                        } else {
+                            jobSpecs.remove(j.jobId)
+                            j.copy(state = TransferState.FAILED, speedBps = 0L, error = "closed")
+                        }
+                    }
+                }
+                jobs.value = list
+                recountActive()
+            }
         }
     }
 
@@ -298,9 +364,14 @@ class FileManagerController(
         }
     }
 
-    fun uploadEntries(entries: List<SafBridge.UploadEntry>) {
+    fun uploadEntries(
+        entries: List<SafBridge.UploadEntry>,
+        destOverride: String? = null,
+        policyOverride: String? = null,
+    ) {
         if (entries.isEmpty()) return
-        val dest = uploadDestDir.value.ifBlank { defaultUploadRootPath(roots.value) ?: currentPath.value }
+        val dest = destOverride?.takeIf { it.isNotBlank() }
+            ?: uploadDestDir.value.ifBlank { defaultUploadRootPath(roots.value) ?: currentPath.value }
         if (dest.isBlank()) {
             _notices.tryEmit("invalidPath")
             return
@@ -314,12 +385,14 @@ class FileManagerController(
         val req = nextReq.getAndIncrement()
         val arr = JSONArray()
         for (e in entries) arr.put(e.toJson())
-        val policy = conflict.value.wire
+        val policy = policyOverride ?: conflict.value.wire
         val totalBytes = entries.sumOf { it.size }
         val firstName = entries.first().relativePath.lastOrNull() ?: "upload"
         pendingUploads[req] = PendingUploadBatch(
+            entries = entries,
             entriesJson = arr,
             destDir = dest,
+            policy = policy,
             totalFiles = entries.size,
             totalBytes = totalBytes,
             firstName = firstName,
@@ -335,9 +408,17 @@ class FileManagerController(
     }
 
     fun cancelJob(jobId: Long) {
+        pendingResume.removeAll { it.first == jobId }
+        jobSpecs.remove(jobId)
         val h = handleProvider()
         val sid = sidProvider()
-        if (h == 0L || sid < 0) return
+        if (h == 0L || sid < 0) {
+            upsertJob(jobId) { existing ->
+                if (existing == null || existing.state.terminal) existing
+                else existing.copy(state = TransferState.CANCELLED, speedBps = 0L)
+            }
+            return
+        }
         scope.launch(Dispatchers.IO) {
             Native.ctlCall(h, Commands.fsCancelJob(sid, jobId).toString())
         }
@@ -349,6 +430,8 @@ class FileManagerController(
     }
 
     fun dispose() {
+        pendingResume.clear()
+        jobSpecs.clear()
         val h = handleProvider()
         val sid = sidProvider()
         for (j in jobs.value) {
@@ -441,6 +524,11 @@ class FileManagerController(
                             val okObj = r.optJSONObject("ok")
                             if (okObj != null) {
                                 val jobId = okObj.optLong("jobId")
+                                jobSpecs[jobId] = ResumeSpec.Upload(
+                                    entries = uploadBatch.entries,
+                                    destDir = uploadBatch.destDir,
+                                    policy = uploadBatch.policy,
+                                )
                                 upsertJob(jobId) { existing ->
                                     existing ?: TransferJob(
                                         jobId = jobId,
@@ -482,20 +570,21 @@ class FileManagerController(
 
             "downloadPrepared" -> {
                 val req = ev.optInt("req")
-                pendingDownloads.remove(req)
+                val paths = pendingDownloads.remove(req)
                 val err = ev.optStringOrNull("error")
                 if (err != null) {
                     _notices.tryEmit(ev.optStringOrNull("detail") ?: err)
                     return
                 }
                 val clip = ev.optInt("clip")
-                startManagedDownload(clip)
+                startManagedDownload(clip, paths)
             }
 
             "uploadProgress" -> {
                 val jobId = ev.optLong("jobId")
                 val state = TransferState.fromWire(ev.optStringOrNull("state"))
                 val err = ev.optStringOrNull("error")
+                if (state.terminal) jobSpecs.remove(jobId)
                 upsertJob(jobId) { existing ->
                     TransferJob(
                         jobId = jobId,
@@ -524,7 +613,7 @@ class FileManagerController(
         }
     }
 
-    private fun startManagedDownload(clip: Int) {
+    private fun startManagedDownload(clip: Int, paths: List<String>?) {
         val h = handleProvider()
         val sid = sidProvider()
         if (h == 0L || sid < 0) return
@@ -603,6 +692,9 @@ class FileManagerController(
             }
 
             downloadDests[jobId] = dests
+            if (!paths.isNullOrEmpty()) {
+                jobSpecs[jobId] = ResumeSpec.Download(paths)
+            }
             upsertJob(jobId) { existing ->
                 existing ?: TransferJob(
                     jobId = jobId,
@@ -637,6 +729,7 @@ class FileManagerController(
         val err = ev.optStringOrNull("error")
         var firstDest: SafBridge.DownloadDest? = null
         if (state.terminal) {
+            jobSpecs.remove(jobId)
             val dests = downloadDests.remove(jobId)
             if (dests != null) {
                 val success = state == TransferState.COMPLETED
@@ -822,6 +915,7 @@ class FileSession(
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
                     rttMs.value = null
+                    ui { manager.onSessionLost(willRetry = end.second) }
                     if (closed) break
                     if (!end.second) {
                         if (end.first.kind == "kicked" || end.first.kind == "codeChanged") {

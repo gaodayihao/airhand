@@ -89,10 +89,19 @@ pub(crate) fn watch_host_files(files: Files) -> tokio::task::JoinHandle<()> {
             }
         }
         let _guard = Guard(watch_id);
+        let mut last_active: Option<TransferProgressEvent> = None;
 
         loop {
             match rx.recv().await {
                 Ok(ev) => {
+                    if ev.state == FsTransferState::Active {
+                        last_active = Some(ev.clone());
+                    } else if last_active
+                        .as_ref()
+                        .is_some_and(|a| a.clip == ev.clip && a.fetch == ev.fetch && a.job_id == ev.job_id)
+                    {
+                        last_active = None;
+                    }
                     if is_privacy_suppressed() {
                         hide();
                         #[cfg(windows)]
@@ -117,6 +126,19 @@ pub(crate) fn watch_host_files(files: Files) -> tokio::task::JoinHandle<()> {
                 }
                 Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => break,
+            }
+        }
+        if let Some(mut ev) = last_active.take() {
+            ev.state = FsTransferState::Failed;
+            ev.speed_bps = 0;
+            ev.error = Some(airhand_proto::files::FileError::Closed);
+            if !is_privacy_suppressed() {
+                #[cfg(windows)]
+                if crate::winsvc::is_agent() {
+                    crate::winsvc::clip::hud_progress(ev);
+                    return;
+                }
+                update(ev, None);
             }
         }
     })

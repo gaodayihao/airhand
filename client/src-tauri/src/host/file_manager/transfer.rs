@@ -655,7 +655,7 @@ async fn run_upload_job(
             .open(&part_path)
             .await
         {
-            Ok(f) => f,
+            Ok(f) => tokio::io::BufWriter::with_capacity(512 * 1024, f),
             Err(e) => {
                 cleanup_parts(&parts);
                 emit_upload_progress(

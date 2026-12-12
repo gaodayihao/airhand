@@ -110,6 +110,7 @@ impl Flows {
             }
         }
         crate::files::FlowSnapshot {
+            interactive_session: true,
             video_active,
             max_queue_ms,
         }

@@ -557,12 +557,13 @@ async fn send_file(
             .wait_for(|u| *u > pos)
             .await
             .map_err(|_| Stop::Broken)?;
-        let n = (until - pos).min(CHUNK as u64).min(req.size - pos) as usize;
-        let (r, frame) = tokio::task::spawn_blocking(move || {
-            let mut frame = Vec::with_capacity(PREFIX + n + SEAL_OVERHEAD);
-            frame.resize(PREFIX + n, 0);
-            let r = reader.read_exact(&mut frame[PREFIX..]);
-            (r.map(|()| reader), frame)
+        let batch = (until - pos)
+            .min((CHUNK * 4) as u64)
+            .min(req.size - pos) as usize;
+        let (r, chunk_buf) = tokio::task::spawn_blocking(move || {
+            let mut buf = vec![0u8; batch];
+            let r = reader.read_exact(&mut buf);
+            (r.map(|()| reader), buf)
         })
         .await
         .map_err(|_| Stop::Failed(FileError::Io))?;
@@ -574,15 +575,19 @@ async fn send_file(
                 _ => FileError::Io,
             })
         })?;
-        let mut frame = frame;
-        sealer
-            .seal_frame(&mut frame)
-            .map_err(|_| Stop::Failed(FileError::Io))?;
-        inner.pacer.acquire(frame.len()).await;
-        write(s, Bytes::from(frame)).await?;
-        pos += n as u64;
-        *done_bytes = pos;
-        tracker.update(inner, pos);
+        for slice in chunk_buf.chunks(CHUNK) {
+            let mut frame = Vec::with_capacity(PREFIX + slice.len() + SEAL_OVERHEAD);
+            frame.resize(PREFIX, 0);
+            frame.extend_from_slice(slice);
+            sealer
+                .seal_frame(&mut frame)
+                .map_err(|_| Stop::Failed(FileError::Io))?;
+            inner.pacer.acquire(frame.len()).await;
+            write(s, Bytes::from(frame)).await?;
+            pos += slice.len() as u64;
+            *done_bytes = pos;
+            tracker.update(inner, pos);
+        }
     }
     s.finish().map_err(|_| Stop::Broken)?;
     Ok(())
