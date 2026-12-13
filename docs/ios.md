@@ -33,12 +33,14 @@ Two **input modes** (switch any time in the menu; the default is set in Settings
 |---|---|---|---|
 | One-finger slide | Move the pointer (slow = precise, fast = accelerated) | Drag with the left button | Every finger is passed through (if the remote takes multi-touch) |
 | Tap | Left click, tap twice = double-click | Click there | 〃 |
-| Long press | Right click | Right-click there | 〃 |
-| Tap, then hold and drag | Drag with the left button | — | 〃 |
+| Long press | Right-click on release | Right-click there | 〃 |
+| Hold, then slide | Drag with the left button (select text, move windows or files) | — | 〃 |
 | Two-finger tap | Right click | Right click | 〃 |
 | Two-finger drag | Scroll (natural, with inertia) | Scroll | 〃 |
 | Pinch | Zoom, the picture follows the pointer | Zoom / move the picture | 〃 |
 | Three-finger tap | Show / hide the keyboard | Same | 〃 (keyboard is in the menu) |
+
+To drag multiple files in trackpad mode, move the pointer over any selected file **without tapping first**. Hold for about 0.35 seconds, then slide. Lift your finger to drop the files. Devices with haptic feedback give a light tap when you can start dragging.
 
 Besides the resolution cap, the picture is never larger than what the screen actually shows: when the remote screen is larger than this iPhone's or iPad's (Original on a 4K computer, say), the host scales straight to the screen size and the picture is shown 1:1 instead of being scaled a second time (sharper text, and far fewer pixels to decode: viewing a 4K computer in landscape on an iPad mini takes about a third of the pixels per frame, so the device runs cooler and uses less power). Opening the keyboard doesn't change the resolution; after rotating or resizing the window on iPad, it changes once things settle.
 
