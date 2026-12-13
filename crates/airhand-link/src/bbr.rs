@@ -20,6 +20,7 @@ use quinn_proto::RttEstimator;
 
 const BASE_MTU: u64 = 1200;
 const INITIAL_CWND_PACKETS: u64 = 200;
+const MIN_CWND_PACKETS: u64 = 16;
 const MAX_CWND: u64 = 64 * 1024 * 1024;
 const PACING_GAIN: [f32; 8] = [1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
 const STARTUP_GROWTH_TARGET: f64 = 1.25;
@@ -27,7 +28,8 @@ const STARTUP_ROUNDS_NO_GROWTH: u8 = 3;
 const MIN_RTT_EXPIRY: Duration = Duration::from_secs(10);
 const PROBE_RTT_HOLD: Duration = Duration::from_millis(200);
 const PROBE_RTT_MAX_HOLD: Duration = Duration::from_millis(500);
-const MIN_SAMPLE_WINDOW: Duration = Duration::from_millis(10);
+const MIN_SAMPLE_WINDOW: Duration = Duration::from_millis(2);
+const IDLE_RESET: Duration = Duration::from_millis(200);
 
 /// 基于 RTT 窗口交付速率的 BBRv1 拥塞控制器工厂（保持原名称兼容配置入口）
 #[derive(Debug, Default, Clone)]
@@ -40,12 +42,13 @@ impl ControllerFactory for BatchedBbrConfig {
         Box::new(BbrController {
             current_mtu: mtu,
             init_cwnd,
-            min_cwnd: 4 * mtu,
+            min_cwnd: MIN_CWND_PACKETS * mtu,
             cwnd: init_cwnd,
             mode: Mode::Startup,
             max_bw: RoundMaxFilter::default(),
             sampler: DeliverySampler::default(),
             min_rtt: Duration::ZERO,
+            srtt: Duration::ZERO,
             min_rtt_stamp: now,
             probe_rtt_last: now,
             probe_rtt_entered_at: None,
@@ -61,6 +64,7 @@ impl ControllerFactory for BatchedBbrConfig {
             is_at_full_bw: false,
             bw_at_last_round: 0,
             rounds_without_growth: 0,
+            last_startup_check: None,
             bytes_acked_this_batch: 0,
             batch_app_limited: true,
         })
@@ -149,7 +153,16 @@ struct DeliverySampler {
 
 impl DeliverySampler {
     fn record(&mut self, now: Instant, bytes: u64) {
+        let prev_acked = self.total_acked;
         self.total_acked = self.total_acked.saturating_add(bytes);
+        if self
+            .samples
+            .back()
+            .is_some_and(|(t, _)| now.saturating_duration_since(*t) > IDLE_RESET)
+        {
+            self.samples.clear();
+            self.samples.push_back((now, prev_acked));
+        }
         if let Some((last_t, last_bytes)) = self.samples.back_mut()
             && *last_t == now
         {
@@ -204,6 +217,7 @@ struct BbrController {
     max_bw: RoundMaxFilter,
     sampler: DeliverySampler,
     min_rtt: Duration,
+    srtt: Duration,
     min_rtt_stamp: Instant,
     probe_rtt_last: Instant,
     probe_rtt_entered_at: Option<Instant>,
@@ -219,18 +233,31 @@ struct BbrController {
     is_at_full_bw: bool,
     bw_at_last_round: u64,
     rounds_without_growth: u8,
+    last_startup_check: Option<Instant>,
     bytes_acked_this_batch: u64,
     batch_app_limited: bool,
 }
 
 impl BbrController {
+    fn effective_rtt(&self, gain: f32) -> Duration {
+        if self.min_rtt.is_zero() {
+            return self.srtt;
+        }
+        if gain < 1.0 {
+            self.min_rtt.max(self.srtt / 2)
+        } else {
+            self.min_rtt.max(self.srtt.min(self.min_rtt * 4))
+        }
+    }
+
     fn target_cwnd(&self, gain: f32) -> u64 {
         let bw = self.max_bw.get();
-        if bw == 0 || self.min_rtt.is_zero() {
+        let rtt = self.effective_rtt(gain);
+        if bw == 0 || rtt.is_zero() {
             return self.init_cwnd;
         }
-        let bdp = (bw as f64) * self.min_rtt.as_secs_f64();
-        let target = (f64::from(gain) * bdp) as u64 + 4 * self.current_mtu;
+        let bdp = (bw as f64) * rtt.as_secs_f64();
+        let target = (f64::from(gain) * bdp) as u64 + 12 * self.current_mtu;
         target.clamp(self.min_cwnd, MAX_CWND)
     }
 
@@ -280,7 +307,7 @@ impl BbrController {
         }
     }
 
-    fn check_full_bw(&mut self, app_limited: bool) {
+    fn check_full_bw(&mut self, now: Instant, app_limited: bool) {
         if app_limited || self.is_at_full_bw {
             return;
         }
@@ -288,6 +315,13 @@ impl BbrController {
         if bw == 0 {
             return;
         }
+        if self
+            .last_startup_check
+            .is_some_and(|t| now.saturating_duration_since(t) < self.min_rtt.max(Duration::from_millis(10)))
+        {
+            return;
+        }
+        self.last_startup_check = Some(now);
         let target = (self.bw_at_last_round as f64 * STARTUP_GROWTH_TARGET) as u64;
         if bw >= target {
             self.bw_at_last_round = bw;
@@ -364,6 +398,7 @@ impl Controller for BbrController {
         self.bytes_acked_this_batch = self.bytes_acked_this_batch.saturating_add(bytes);
         self.batch_app_limited &= app_limited;
 
+        self.srtt = rtt.get();
         let rtt_min = rtt.min();
         if !rtt_min.is_zero() && (self.min_rtt.is_zero() || rtt_min < self.min_rtt) {
             self.min_rtt = rtt_min;
@@ -403,7 +438,21 @@ impl Controller for BbrController {
         );
 
         if is_round_start {
-            self.check_full_bw(batch_app_limited);
+            self.check_full_bw(now, batch_app_limited);
+        }
+
+        if self.mode == Mode::ProbeBw && !batch_app_limited {
+            let bw = self.max_bw.get();
+            if self.bw_at_last_round > 0 && bw >= (self.bw_at_last_round as f64 * 1.5) as u64 {
+                self.mode = Mode::Startup;
+                self.pacing_gain = 2.885;
+                self.is_at_full_bw = false;
+                self.rounds_without_growth = 0;
+                self.bw_at_last_round = bw;
+                self.last_startup_check = Some(now);
+            } else if self.bw_at_last_round == 0 && bw > 0 {
+                self.bw_at_last_round = bw;
+            }
         }
 
         if self.mode == Mode::Startup && self.is_at_full_bw {
@@ -458,13 +507,14 @@ impl Controller for BbrController {
             self.is_at_full_bw = false;
             self.bw_at_last_round = 0;
             self.rounds_without_growth = 0;
+            self.last_startup_check = None;
             self.max_bw.reset();
         }
     }
 
     fn on_mtu_update(&mut self, new_mtu: u16) {
         self.current_mtu = u64::from(new_mtu).max(512);
-        self.min_cwnd = 4 * self.current_mtu;
+        self.min_cwnd = MIN_CWND_PACKETS * self.current_mtu;
         self.init_cwnd = INITIAL_CWND_PACKETS * self.current_mtu;
         self.cwnd = self.cwnd.max(self.min_cwnd);
     }
@@ -583,6 +633,94 @@ mod tests {
         assert!(
             bps > 20_000_000.0,
             "expected BBR throughput > 20 Mbps over 40ms RTT with 1% loss, got {:.2} Mbps in {elapsed:?} (cwnd={cwnd})",
+            bps / 1_000_000.0
+        );
+    }
+
+    #[test]
+    fn bbr_does_not_spiral_down_on_wifi_jitter() {
+        let t0 = Instant::now();
+        let mut ctrl = BbrController {
+            current_mtu: 1200,
+            init_cwnd: 200 * 1200,
+            min_cwnd: MIN_CWND_PACKETS * 1200,
+            cwnd: 200 * 1200,
+            mode: Mode::ProbeBw,
+            max_bw: RoundMaxFilter::default(),
+            sampler: DeliverySampler::default(),
+            min_rtt: Duration::from_millis(2),
+            srtt: Duration::from_millis(15),
+            min_rtt_stamp: t0,
+            probe_rtt_last: t0,
+            probe_rtt_entered_at: None,
+            probe_rtt_done_at: None,
+            drain_entered_at: None,
+            cycle_idx: 2,
+            last_cycle_start: Some(t0),
+            pacing_gain: 1.0,
+            max_sent_pkt: 1000,
+            max_acked_pkt: 1000,
+            round_end_pkt: 1000,
+            round_count: 5,
+            is_at_full_bw: true,
+            bw_at_last_round: 20_000_000,
+            rounds_without_growth: 0,
+            last_startup_check: None,
+            bytes_acked_this_batch: 0,
+            batch_app_limited: true,
+        };
+        ctrl.max_bw.update_max(5, 20_000_000);
+        let target = ctrl.target_cwnd(2.0);
+        assert!(
+            target >= 100 * 1024,
+            "expected target_cwnd >= 100 KB under Wi-Fi jitter (min_rtt=2ms, srtt=15ms), got {target}"
+        );
+        ctrl.on_end_acks(t0 + Duration::from_millis(5), target, false, Some(1001));
+        assert!(
+            ctrl.window() >= 100 * 1024,
+            "expected window >= 100 KB after ProbeBw tick, got {}",
+            ctrl.window()
+        );
+    }
+
+    #[tokio::test]
+    async fn bbr_recovers_full_speed_after_idle_browsing() {
+        let (client, server, _relay) =
+            crate::tests::lossy_quic_pair(0.0, Duration::from_millis(10)).await;
+
+        let recv_task = tokio::spawn(async move {
+            // 先收几条间隔 100ms 的小消息（模拟目录浏览空闲期）
+            for _ in 0..3 {
+                let mut r = server.accept_uni().await.unwrap();
+                let _ = r.read_to_end(1024).await.unwrap();
+            }
+            let mut bulk = server.accept_uni().await.unwrap();
+            bulk.read_to_end(10 * 1024 * 1024 + 1024).await.unwrap().len()
+        });
+
+        for _ in 0..3 {
+            let mut s = client.open_uni().await.unwrap();
+            s.write_all(b"list-dir").await.unwrap();
+            s.finish().unwrap();
+            tokio::time::sleep(Duration::from_millis(110)).await;
+        }
+
+        const SIZE: usize = 10 * 1024 * 1024;
+        let started = Instant::now();
+        let mut send = client.open_uni().await.unwrap();
+        let chunk = vec![0xEFu8; 64 * 1024];
+        for _ in 0..(SIZE / chunk.len()) {
+            send.write_all(&chunk).await.unwrap();
+        }
+        send.finish().unwrap();
+        let got = recv_task.await.unwrap();
+        let elapsed = started.elapsed();
+
+        assert_eq!(got, SIZE);
+        let bps = (SIZE as f64 * 8.0) / elapsed.as_secs_f64();
+        assert!(
+            bps > 50_000_000.0,
+            "expected > 50 Mbps after idle browsing, got {:.2} Mbps in {elapsed:?}",
             bps / 1_000_000.0
         );
     }
