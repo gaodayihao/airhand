@@ -19,7 +19,7 @@ use quinn::congestion::{BbrConfig, Controller, ControllerFactory, ControllerMetr
 use quinn_proto::RttEstimator;
 
 const BASE_MTU: u64 = 1200;
-const INITIAL_CWND_PACKETS: u64 = 200;
+const INITIAL_CWND_PACKETS: u64 = 64;
 const MIN_CWND_PACKETS: u64 = 16;
 const MAX_CWND: u64 = 64 * 1024 * 1024;
 const PACING_GAIN: [f32; 8] = [1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
@@ -30,6 +30,7 @@ const PROBE_RTT_HOLD: Duration = Duration::from_millis(200);
 const PROBE_RTT_MAX_HOLD: Duration = Duration::from_millis(500);
 const MIN_SAMPLE_WINDOW: Duration = Duration::from_millis(2);
 const IDLE_RESET: Duration = Duration::from_millis(200);
+const INFLIGHT_HI_EXPIRY: Duration = Duration::from_secs(2);
 
 /// 基于 RTT 窗口交付速率的 BBRv1 拥塞控制器工厂（保持原名称兼容配置入口）
 #[derive(Debug, Default, Clone)]
@@ -67,6 +68,11 @@ impl ControllerFactory for BatchedBbrConfig {
             last_startup_check: None,
             bytes_acked_this_batch: 0,
             batch_app_limited: true,
+            bytes_acked_in_round: 0,
+            bytes_lost_in_round: 0,
+            loss_events_in_round: 0,
+            inflight_hi: None,
+            inflight_hi_stamp: None,
         })
     }
 }
@@ -236,6 +242,11 @@ struct BbrController {
     last_startup_check: Option<Instant>,
     bytes_acked_this_batch: u64,
     batch_app_limited: bool,
+    bytes_acked_in_round: u64,
+    bytes_lost_in_round: u64,
+    loss_events_in_round: u32,
+    inflight_hi: Option<u64>,
+    inflight_hi_stamp: Option<Instant>,
 }
 
 impl BbrController {
@@ -246,7 +257,7 @@ impl BbrController {
         if gain < 1.0 {
             self.min_rtt.max(self.srtt / 2)
         } else {
-            self.min_rtt.max(self.srtt.min(self.min_rtt * 4))
+            self.min_rtt.max(self.srtt.min(self.min_rtt * 3))
         }
     }
 
@@ -257,14 +268,14 @@ impl BbrController {
             return self.init_cwnd;
         }
         let bdp = (bw as f64) * rtt.as_secs_f64();
-        let target = (f64::from(gain) * bdp) as u64 + 12 * self.current_mtu;
+        let target = (f64::from(gain) * bdp) as u64 + 8 * self.current_mtu;
         target.clamp(self.min_cwnd, MAX_CWND)
     }
 
     fn cwnd_gain(&self) -> f32 {
         match self.mode {
-            Mode::Startup => 2.885,
-            Mode::Drain => 2.0,
+            Mode::Startup => 2.5,
+            Mode::Drain => 1.5,
             Mode::ProbeBw => {
                 if self.pacing_gain > 1.0 {
                     2.5
@@ -379,6 +390,25 @@ impl BbrController {
             }
         }
     }
+    fn record_ack(
+        &mut self,
+        now: Instant,
+        bytes: u64,
+        app_limited: bool,
+        srtt: Duration,
+        rtt_min: Duration,
+    ) {
+        self.sampler.record(now, bytes);
+        self.bytes_acked_this_batch = self.bytes_acked_this_batch.saturating_add(bytes);
+        self.batch_app_limited &= app_limited;
+
+        self.srtt = srtt;
+        if !rtt_min.is_zero() && (self.min_rtt.is_zero() || rtt_min < self.min_rtt) {
+            self.min_rtt = rtt_min;
+            self.min_rtt_stamp = now;
+            self.probe_rtt_last = now;
+        }
+    }
 }
 
 impl Controller for BbrController {
@@ -394,17 +424,7 @@ impl Controller for BbrController {
         app_limited: bool,
         rtt: &RttEstimator,
     ) {
-        self.sampler.record(now, bytes);
-        self.bytes_acked_this_batch = self.bytes_acked_this_batch.saturating_add(bytes);
-        self.batch_app_limited &= app_limited;
-
-        self.srtt = rtt.get();
-        let rtt_min = rtt.min();
-        if !rtt_min.is_zero() && (self.min_rtt.is_zero() || rtt_min < self.min_rtt) {
-            self.min_rtt = rtt_min;
-            self.min_rtt_stamp = now;
-            self.probe_rtt_last = now;
-        }
+        self.record_ack(now, bytes, app_limited, rtt.get(), rtt.min());
     }
 
     fn on_end_acks(
@@ -416,6 +436,7 @@ impl Controller for BbrController {
     ) {
         let bytes_acked = std::mem::take(&mut self.bytes_acked_this_batch);
         let batch_app_limited = std::mem::replace(&mut self.batch_app_limited, true) && app_limited;
+        self.bytes_acked_in_round = self.bytes_acked_in_round.saturating_add(bytes_acked);
 
         if let Some(pkt) = largest_packet_num_acked {
             self.max_acked_pkt = self.max_acked_pkt.max(pkt);
@@ -439,18 +460,65 @@ impl Controller for BbrController {
 
         if is_round_start {
             self.check_full_bw(now, batch_app_limited);
+            let total = self.bytes_acked_in_round.saturating_add(self.bytes_lost_in_round);
+            let heavy_loss = self.loss_events_in_round >= 4
+                && self.bytes_lost_in_round >= 6 * self.current_mtu
+                && total > 0
+                && self.bytes_lost_in_round.saturating_mul(12) > total;
+            if heavy_loss {
+                if self.mode == Mode::Startup {
+                    self.is_at_full_bw = true;
+                    self.mode = Mode::Drain;
+                    self.pacing_gain = 1.0 / 2.885;
+                    self.drain_entered_at = Some(now);
+                    let hi = self.cwnd.min(self.target_cwnd(1.5)).max(self.init_cwnd);
+                    self.inflight_hi = Some(hi);
+                    self.inflight_hi_stamp = Some(now);
+                    self.cwnd = hi;
+                } else if self.mode == Mode::ProbeBw {
+                    let floor = self.target_cwnd(1.25).max(self.init_cwnd);
+                    let reduced = (((self.cwnd as f64) * 0.75) as u64).max(floor);
+                    self.inflight_hi =
+                        Some(self.inflight_hi.map_or(reduced, |h| h.min(reduced).max(floor)));
+                    self.inflight_hi_stamp = Some(now);
+                    self.cwnd = reduced;
+                    if self.pacing_gain > 1.0 {
+                        self.cycle_idx = 1;
+                        self.pacing_gain = PACING_GAIN[1];
+                        self.last_cycle_start = Some(now);
+                    }
+                }
+            } else if self.bytes_lost_in_round == 0 {
+                if self
+                    .inflight_hi_stamp
+                    .is_some_and(|t| now.saturating_duration_since(t) >= INFLIGHT_HI_EXPIRY)
+                {
+                    self.inflight_hi = None;
+                    self.inflight_hi_stamp = None;
+                } else if self.mode == Mode::ProbeBw
+                    && self.pacing_gain > 1.0
+                    && let Some(hi) = &mut self.inflight_hi
+                {
+                    *hi = hi
+                        .saturating_add((*hi / 8).max(self.current_mtu))
+                        .min(MAX_CWND);
+                }
+            }
         }
 
         if self.mode == Mode::ProbeBw && !batch_app_limited {
             let bw = self.max_bw.get();
-            if self.bw_at_last_round > 0 && bw >= (self.bw_at_last_round as f64 * 1.5) as u64 {
+            if self.bw_at_last_round > 0
+                && bw >= (self.bw_at_last_round as f64 * 1.5) as u64
+                && self.bytes_lost_in_round == 0
+            {
                 self.mode = Mode::Startup;
                 self.pacing_gain = 2.885;
                 self.is_at_full_bw = false;
                 self.rounds_without_growth = 0;
                 self.bw_at_last_round = bw;
                 self.last_startup_check = Some(now);
-            } else if self.bw_at_last_round == 0 && bw > 0 {
+            } else if (is_round_start || self.bw_at_last_round == 0) && bw > 0 {
                 self.bw_at_last_round = bw;
             }
         }
@@ -477,10 +545,18 @@ impl Controller for BbrController {
 
         match self.mode {
             Mode::Startup => {
-                self.cwnd = self.cwnd.saturating_add(bytes_acked).min(MAX_CWND);
+                if batch_app_limited {
+                    let cap = self.target_cwnd(self.cwnd_gain()).max(self.init_cwnd);
+                    self.cwnd = self.cwnd.min(cap);
+                } else {
+                    self.cwnd = self.cwnd.saturating_add(bytes_acked).min(MAX_CWND);
+                }
             }
             Mode::Drain | Mode::ProbeBw => {
-                let target = self.target_cwnd(self.cwnd_gain());
+                let mut target = self.target_cwnd(self.cwnd_gain());
+                if let Some(hi) = self.inflight_hi {
+                    target = target.min(hi.max(self.min_cwnd));
+                }
                 if self.cwnd < target {
                     self.cwnd = self.cwnd.saturating_add(bytes_acked).min(target);
                 } else {
@@ -490,6 +566,11 @@ impl Controller for BbrController {
             Mode::ProbeRtt => {}
         }
         self.cwnd = self.cwnd.max(self.min_cwnd);
+        if is_round_start {
+            self.bytes_acked_in_round = 0;
+            self.bytes_lost_in_round = 0;
+            self.loss_events_in_round = 0;
+        }
     }
 
     fn on_congestion_event(
@@ -497,9 +578,9 @@ impl Controller for BbrController {
         _now: Instant,
         _sent: Instant,
         is_persistent_congestion: bool,
-        _lost_bytes: u64,
+        lost_bytes: u64,
     ) {
-        // BBR 不因偶发随机丢包削减 cwnd；仅在持续拥塞（连续 RTO）时回退并重新探索带宽
+        // BBR 不因偶发随机丢包削减 cwnd；仅在持续拥塞或整轮丢包率过高时退出 Startup / 温和收敛
         if is_persistent_congestion {
             self.cwnd = self.min_cwnd;
             self.mode = Mode::Startup;
@@ -509,7 +590,16 @@ impl Controller for BbrController {
             self.rounds_without_growth = 0;
             self.last_startup_check = None;
             self.max_bw.reset();
+            self.bytes_acked_in_round = 0;
+            self.bytes_lost_in_round = 0;
+            self.loss_events_in_round = 0;
+            self.inflight_hi = None;
+            self.inflight_hi_stamp = None;
+            return;
         }
+
+        self.bytes_lost_in_round = self.bytes_lost_in_round.saturating_add(lost_bytes);
+        self.loss_events_in_round = self.loss_events_in_round.saturating_add(1);
     }
 
     fn on_mtu_update(&mut self, new_mtu: u16) {
@@ -668,6 +758,11 @@ mod tests {
             last_startup_check: None,
             bytes_acked_this_batch: 0,
             batch_app_limited: true,
+            bytes_acked_in_round: 0,
+            bytes_lost_in_round: 0,
+            loss_events_in_round: 0,
+            inflight_hi: None,
+            inflight_hi_stamp: None,
         };
         ctrl.max_bw.update_max(5, 20_000_000);
         let target = ctrl.target_cwnd(2.0);
@@ -722,6 +817,89 @@ mod tests {
             bps > 50_000_000.0,
             "expected > 50 Mbps after idle browsing, got {:.2} Mbps in {elapsed:?}",
             bps / 1_000_000.0
+        );
+    }
+
+    #[test]
+    fn bbr_caps_cwnd_in_startup_when_app_limited() {
+        let t0 = Instant::now();
+        let mut ctrl = *Arc::new(BatchedBbrConfig::default())
+            .build(t0, 1452)
+            .into_any()
+            .downcast::<BbrController>()
+            .ok()
+            .unwrap();
+        let rtt = Duration::from_millis(22);
+
+        for step in 1..=10_000u64 {
+            let now = t0 + Duration::from_millis(step);
+            ctrl.on_sent(now, 1500, step);
+            ctrl.record_ack(now, 1500, true, rtt, rtt);
+            ctrl.on_end_acks(now, 32_768, true, Some(step));
+        }
+
+        assert!(
+            ctrl.window() < 1024 * 1024,
+            "expected Startup cwnd bounded < 1 MiB under app-limited 1.5 MB/s ACKs, got {}",
+            ctrl.window()
+        );
+    }
+
+    #[test]
+    fn bbr_exits_startup_and_reduces_cwnd_on_heavy_loss() {
+        let t0 = Instant::now();
+        let mut ctrl = *Arc::new(BatchedBbrConfig::default())
+            .build(t0, 1452)
+            .into_any()
+            .downcast::<BbrController>()
+            .ok()
+            .unwrap();
+        let rtt = Duration::from_millis(22);
+
+        // 先喂 30 ms 非 app_limited 确认建立 max_bw 与本轮已确认字节
+        for step in 1..=30u64 {
+            let now = t0 + Duration::from_millis(step);
+            ctrl.on_sent(now, 1452, step);
+            ctrl.record_ack(now, 1452, false, rtt, rtt);
+            ctrl.on_end_acks(now, 40_000, false, Some(step));
+        }
+        assert_eq!(ctrl.mode, Mode::Startup);
+
+        // 在同一轮内连续发生 4 次丢包事件，整轮结束时丢包率 > 8% 且 >= 6 包
+        let loss_at = t0 + Duration::from_millis(31);
+        for _ in 0..4 {
+            ctrl.on_congestion_event(loss_at, t0, false, 1452 * 3);
+        }
+        ctrl.on_sent(loss_at, 1452, 100);
+        ctrl.record_ack(loss_at, 1452, false, rtt, rtt);
+        ctrl.on_end_acks(loss_at, 120_000, false, Some(100));
+        assert_eq!(ctrl.mode, Mode::Drain);
+        assert!(ctrl.is_at_full_bw);
+        assert!(ctrl.inflight_hi.is_some());
+
+        // ProbeBw 下遭遇 >8% 整轮丢包也应温和削减 cwnd 并退出 >1.0 的探测增益相位
+        let mut t = t0 + Duration::from_millis(100);
+        ctrl.enter_probe_bw(t);
+        ctrl.cwnd = 600_000;
+        ctrl.bytes_acked_in_round = 30_000;
+        ctrl.bytes_lost_in_round = 0;
+        ctrl.loss_events_in_round = 0;
+        let before = ctrl.cwnd;
+        t += Duration::from_millis(5);
+        for _ in 0..4 {
+            ctrl.on_congestion_event(t, t0, false, 1452 * 2);
+        }
+        ctrl.on_sent(t, 1452, 200);
+        ctrl.record_ack(t, 1452, false, rtt, rtt);
+        ctrl.on_end_acks(t, 600_000, false, Some(200));
+        assert!(ctrl.cwnd < before, "expected cwnd reduction in ProbeBw");
+        assert!(ctrl.pacing_gain < 1.0);
+        let hi = ctrl.inflight_hi.expect("inflight_hi set on ProbeBw loss");
+        ctrl.on_end_acks(t + Duration::from_millis(5), 600_000, false, Some(201));
+        assert!(
+            ctrl.window() <= hi,
+            "expected window ({}) to stay bounded by inflight_hi ({hi})",
+            ctrl.window()
         );
     }
 }
