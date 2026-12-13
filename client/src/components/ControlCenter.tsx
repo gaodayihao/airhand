@@ -300,8 +300,9 @@ export function ControlCenter({
   useLayoutEffect(() => {
     const el = slot.current;
     if (!el || overlap) return;
-    const left = el.getBoundingClientRect().left;
-    if (left < 8) setOverlap(true);
+    const rect = el.getBoundingClientRect();
+    const viewW = (win ?? window).innerWidth;
+    if (rect.left < 8 || rect.right > viewW - 8) setOverlap(true);
   });
 
   return (

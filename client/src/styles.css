@@ -2448,11 +2448,11 @@ label.row-title {
 .toolbar.session-bar.floating-bar.side-bar,
 .popout-bar.floating-bar.side-bar {
   flex-flow: column nowrap;
-  width: 108px;
+  width: 112px;
   height: max-content;
   max-height: calc(100% - 24px);
-  padding: 6px;
-  gap: 5px;
+  padding: 8px 6px;
+  gap: 6px;
 }
 .side-bar .sb-spacer,
 .side-bar .popout-drag {
@@ -2460,12 +2460,34 @@ label.row-title {
 }
 .side-bar .display-tabs {
   flex-direction: column;
+  align-items: stretch;
   width: 100%;
+  overflow: visible;
+  gap: 4px;
+}
+.side-bar .display-tab {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  padding: 0 8px;
+  line-height: 26px;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.side-bar .signal-pill {
+  width: 100%;
+  justify-content: center;
+  padding: 0 6px;
 }
 .side-bar .popout-actions {
+  width: 100%;
   flex-wrap: wrap;
   justify-content: center;
+  gap: 4px;
   height: auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
 }
 .side-bar .addr {
   container-type: normal;
@@ -2501,13 +2523,45 @@ label.row-title {
   width: 100%;
   flex-wrap: wrap;
   justify-content: center;
+  align-items: center;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
+.side-bar .status-badges {
+  flex-basis: 100%;
+  justify-content: center;
+  margin-right: 0;
+  gap: 6px;
+  padding-bottom: 2px;
+}
+.side-bar .fullscreen-controls {
+  display: contents;
+}
 .side-bar .tb-btn.icon {
-  width: 40px;
-  height: 36px;
+  width: 44px;
+  height: 34px;
+}
+.side-bar .tb-right > .menu-anchor {
+  flex-basis: 100%;
+  width: 100%;
+  margin-top: 2px;
+}
+.side-bar .control-btn {
+  width: 100%;
+  height: 32px;
+  justify-content: center;
+  padding: 0 8px;
+  gap: 5px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.side-bar .control-btn .tb-dot {
+  position: static;
+  flex-shrink: 0;
 }
 .side-bar .tb-right .tb-btn:not(.icon) {
   max-width: 100%;
@@ -3387,6 +3441,10 @@ label.row-title {
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-lg);
   animation: pop 0.14s var(--ease);
+}
+.side-bar[data-edge="left"] .cc-sub:not(.overlap) {
+  left: calc(100% + 6px);
+  right: auto;
 }
 /* 窄窗口里左边放不下：盖在一级菜单上 */
 .cc-sub.overlap {
