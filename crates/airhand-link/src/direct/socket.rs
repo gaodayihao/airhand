@@ -13,7 +13,9 @@ use std::task::{Context, Poll, ready};
 
 use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, Runtime, UdpPoller};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
+
+use super::stun;
 
 /// 不是 QUIC 包。带随机标记也只有 20 字节，短于 QUIC 无状态重置的最小长度。
 const PUNCH: [u8; 4] = [0, b'a', b'h', b'p'];
@@ -60,20 +62,39 @@ impl Drop for Listening<'_> {
     }
 }
 
-/// 包了一层的 socket：除了打洞，什么都原样交给 quinn 自己的实现
+/// 包了一层的 socket：除了打洞和 STUN 探测，什么都原样交给 quinn 自己的实现
 #[derive(Debug)]
 struct PunchSocket {
     inner: Arc<dyn AsyncUdpSocket>,
     listeners: Mutex<HashMap<Token, Listener>>,
+    stun: Mutex<HashMap<stun::TxId, oneshot::Sender<SocketAddr>>>,
     /// 测试用：只往这个地址发，发给别处的悄悄丢掉（模拟直连断了）
     #[cfg(feature = "test-hooks")]
     only_to: Mutex<Option<SocketAddr>>,
 }
 
+/// 登记一次 STUN 事务的守护，丢掉时注销
+pub(super) struct StunGuard<'a> {
+    socket: &'a PunchSocket,
+    tx_id: stun::TxId,
+}
+
+impl StunGuard<'_> {
+    pub(super) fn tx_id(&self) -> stun::TxId {
+        self.tx_id
+    }
+}
+
+impl Drop for StunGuard<'_> {
+    fn drop(&mut self) {
+        self.socket.stun.lock().unwrap().remove(&self.tx_id);
+    }
+}
+
 impl PunchSocket {
     fn inspect(&self, buf: &[u8], meta: &RecvMeta) {
         // 通常只有一个数据报。GRO 可能把同一来源的多个包合在一起，最后一个还可能短一些。
-        if meta.len != TAGGED_LEN && meta.len <= meta.stride {
+        if meta.len < TAGGED_LEN {
             return;
         }
         for packet in buf[..meta.len].chunks(meta.stride.max(1)) {
@@ -82,6 +103,14 @@ impl PunchSocket {
                 if let Some(l) = self.listeners.lock().unwrap().get_mut(token) {
                     l.observe(meta.addr);
                 }
+            } else if packet.len() >= stun::HEADER_LEN
+                && packet[0] == 0x01
+                && packet[1] == 0x01
+                && packet[4..8] == stun::MAGIC_COOKIE
+                && let Some((tx_id, mapped)) = stun::parse_response(packet)
+                && let Some(tx) = self.stun.lock().unwrap().remove(&tx_id)
+            {
+                let _ = tx.send(mapped);
             }
         }
     }
@@ -160,22 +189,28 @@ impl Punch {
         }
     }
 
-    /// 往 `to` 发一个打洞包（打开本端 NAT 上通往它的映射）。发不出去就算了：过一会儿还会再发
-    pub(super) fn send(&self, to: SocketAddr, token: Option<Token>) {
+    /// 登记一次 STUN 请求的事务 ID，收到响应时通过 oneshot 返回公网地址
+    pub(super) fn register_stun(&self) -> (StunGuard<'_>, oneshot::Receiver<SocketAddr>) {
+        let tx_id: stun::TxId = rand::random();
+        let (tx, rx) = oneshot::channel();
+        self.0.stun.lock().unwrap().insert(tx_id, tx);
+        (
+            StunGuard {
+                socket: &self.0,
+                tx_id,
+            },
+            rx,
+        )
+    }
+
+    /// 往 `to` 发送原始 UDP 负载（自动处理双栈 IPv4 映射地址）
+    pub(super) fn send_raw(&self, to: SocketAddr, contents: &[u8]) {
         // 双栈的 socket 只认 IPv6 的地址（IPv4 写成映射地址），quinn 自己发的包也是这样
         let to = match (to, self.0.local_addr()) {
             (SocketAddr::V4(v4), Ok(SocketAddr::V6(_))) => {
                 SocketAddr::new(v4.ip().to_ipv6_mapped().into(), v4.port())
             }
             _ => to,
-        };
-        let mut tagged = [0; TAGGED_LEN];
-        let contents = if let Some(token) = token {
-            tagged[..PUNCH.len()].copy_from_slice(&PUNCH);
-            tagged[PUNCH.len()..].copy_from_slice(&token);
-            &tagged[..]
-        } else {
-            &PUNCH[..]
         };
         let _ = self.0.try_send(&Transmit {
             destination: to,
@@ -184,6 +219,19 @@ impl Punch {
             segment_size: None,
             src_ip: None,
         });
+    }
+
+    /// 往 `to` 发一个打洞包（打开本端 NAT 上通往它的映射）。发不出去就算了：过一会儿还会再发
+    pub(super) fn send(&self, to: SocketAddr, token: Option<Token>) {
+        let mut tagged = [0; TAGGED_LEN];
+        let contents = if let Some(token) = token {
+            tagged[..PUNCH.len()].copy_from_slice(&PUNCH);
+            tagged[PUNCH.len()..].copy_from_slice(&token);
+            &tagged[..]
+        } else {
+            &PUNCH[..]
+        };
+        self.send_raw(to, contents);
     }
 
     /// 测试用：这个 socket 只往 `addr` 发包（`None`：恢复正常），发给别处的悄悄丢掉。
@@ -212,6 +260,7 @@ pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
     let socket = Arc::new(PunchSocket {
         inner: runtime.wrap_udp_socket(socket)?,
         listeners: Mutex::default(),
+        stun: Mutex::default(),
         #[cfg(feature = "test-hooks")]
         only_to: Default::default(),
     });
@@ -263,5 +312,43 @@ mod tests {
         }
         assert_eq!(round.learned.try_recv().unwrap(), addr(5002));
         assert!(round.learned.is_empty());
+    }
+
+    #[tokio::test]
+    async fn stun_responses_are_routed_to_matching_transaction_and_cleaned_on_drop() {
+        let addr = SocketAddr::from(([192, 0, 2, 1], 3478));
+        let (_, punch, _) = bind(addr).unwrap();
+        let (guard, rx) = punch.register_stun();
+        let tx_id = guard.tx_id();
+        assert_eq!(punch.0.stun.lock().unwrap().len(), 1);
+
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(&[0x01, 0x01, 0x00, 0x0c]);
+        pkt.extend_from_slice(&stun::MAGIC_COOKIE);
+        pkt.extend_from_slice(&tx_id);
+        pkt.extend_from_slice(&[0x00, 0x20, 0x00, 0x08, 0x00, 0x01]);
+        let xport = 44556u16 ^ u16::from_be_bytes([stun::MAGIC_COOKIE[0], stun::MAGIC_COOKIE[1]]);
+        pkt.extend_from_slice(&xport.to_be_bytes());
+        for (b, m) in [182u8, 93, 40, 131].into_iter().zip(stun::MAGIC_COOKIE) {
+            pkt.push(b ^ m);
+        }
+
+        punch.0.inspect(
+            &pkt,
+            &RecvMeta {
+                addr,
+                len: pkt.len(),
+                stride: pkt.len(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(rx.await.unwrap(), "182.93.40.131:44556".parse().unwrap());
+        drop(guard);
+        assert!(punch.0.stun.lock().unwrap().is_empty());
+
+        let (dropped_guard, _rx2) = punch.register_stun();
+        assert_eq!(punch.0.stun.lock().unwrap().len(), 1);
+        drop(dropped_guard);
+        assert!(punch.0.stun.lock().unwrap().is_empty());
     }
 }

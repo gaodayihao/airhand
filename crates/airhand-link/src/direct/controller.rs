@@ -69,7 +69,7 @@ pub(crate) async fn run(s: Session) {
                 None => return,
             },
         };
-        let ours = candidates(&endpoint, paths.relay(), observed, offer.round).await;
+        let ours = candidates(&endpoint, paths.relay(), &punch, observed, offer.round).await;
         debug!(session_id, round = offer.round, ?ours, theirs = ?offer.addrs, "the host offers a direct path");
         let addrs = usable(&offer.addrs, &endpoint);
         let conn = {

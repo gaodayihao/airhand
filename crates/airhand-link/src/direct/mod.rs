@@ -22,6 +22,7 @@ pub mod host;
 mod interfaces;
 pub mod select;
 mod socket;
+mod stun;
 pub(crate) mod tls;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -42,15 +43,27 @@ const PUBLIC_V6: SocketAddr = SocketAddr::new(
     53,
 );
 
-/// 每轮交换的候选地址包含中转看到的地址、系统选出的出口地址，以及其他活动网卡上的地址。
-/// 中转观察到的保留 NAT 映射端口，所有本地地址用同一个 QUIC socket 的端口。
+/// 每轮交换的候选地址包含中转看到的地址、STUN 探测到的公网地址、系统选出的出口地址，以及其他活动网卡上的地址。
+/// 中转观察到的与 STUN 探测到的保留 NAT 映射端口，所有本地地址用同一个 QUIC socket 的端口。
 pub(crate) async fn candidates(
     endpoint: &Endpoint,
     relay: &Connection,
+    punch: &Punch,
     observed: SocketAddr,
     round: u32,
 ) -> Vec<SocketAddr> {
-    let mut out = vec![canonical(observed)];
+    let observed = canonical(observed);
+    let mut out = vec![observed];
+    if !observed.ip().is_loopback()
+        && let Some(stun_addr) = stun::discover(punch).await
+        && !out.contains(&stun_addr)
+    {
+        if is_non_global(observed.ip()) {
+            out.insert(0, stun_addr);
+        } else {
+            out.push(stun_addr);
+        }
+    }
     let Ok(local) = endpoint.local_addr() else {
         return out;
     };
@@ -81,6 +94,25 @@ fn route_ip(to: SocketAddr) -> Option<IpAddr> {
     s.connect(to).ok()?;
     let ip = s.local_addr().ok()?.ip();
     usable_ip(ip).then_some(ip)
+}
+
+/// 判断地址是否属于非公网全局单播（内网/环回/链路本地/CGNAT），用于决定是否把 STUN 公网地址放到候选首位
+fn is_non_global(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                // RFC 6598 运营商级 NAT（100.64.0.0/10）
+                || (ip.octets()[0] == 100 && (ip.octets()[1] & 0xC0) == 64)
+        }
+        IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || ip.is_unicast_link_local()
+                // RFC 4193 唯一本地地址（fc00::/7）
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+        }
+    }
 }
 
 /// 可用的单播地址。IPv6 链路本地地址需要接收端自己的网卡作用域，不能直接交换。
