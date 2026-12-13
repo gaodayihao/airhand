@@ -63,6 +63,10 @@ object Messages {
         "terminalUnavailable" -> R.string.problem_terminal_unavailable
         "fileTransferUnavailable" -> R.string.problem_file_transfer_unavailable
         "applicationUnavailable" -> R.string.problem_application_unavailable
+        "extensionUnavailable" -> R.string.problem_extension_unavailable
+        "deviceActionUnavailable" -> R.string.device_action_unavailable
+        "deviceActionFailed" -> R.string.device_action_failed
+        "deviceActionUnknown" -> R.string.device_action_unknown
         "hostEnded" -> R.string.problem_host_ended
         "hostUnresponsive" -> R.string.problem_host_unresponsive
         "kicked" -> R.string.problem_kicked

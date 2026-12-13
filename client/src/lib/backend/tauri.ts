@@ -5,7 +5,7 @@
 // 剪贴板由 Rust 同步这台电脑的。
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { currentMonitor, getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   Backend,
   DockRect,
@@ -35,6 +35,11 @@ function unlistenLater(p: Promise<UnlistenFn>): () => void {
 function windowFrame(): WindowFrame {
   const w = getCurrentWindow();
   return {
+    monitorSize: async () => {
+      const monitor = await currentMonitor();
+      return monitor && { width: monitor.size.width, height: monitor.size.height };
+    },
+    onMoved: (cb) => unlistenLater(w.onMoved(() => cb())),
     minimize: () => w.minimize(),
     toggleMaximize: () => w.toggleMaximize(),
     isMaximized: () => w.isMaximized(),
@@ -105,6 +110,7 @@ const keyboardHook: KeyboardHook = {
 /** 本机的被控端（见 src-tauri/src/status.rs 的 HostView、lib.rs 的 Action）：状态由 Rust 维护，托盘菜单里的操作也会发 host-changed */
 const host: LocalHost = {
   state: () => invoke<HostState>("host_state"),
+  virtualDisplayGpus: () => invoke<string[]>("virtual_display_gpus"),
   onChanged: (cb) => unlistenLater(listen<HostState>("host-changed", (e) => cb(e.payload))),
   run: (action) => invoke<void>("app_action", { action }),
 };

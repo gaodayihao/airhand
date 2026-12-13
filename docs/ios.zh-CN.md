@@ -20,7 +20,8 @@
 - **链接**：`airhand://connect/123456?pairing=654321` 点一下就连（`pairing` 可以不带）
 - **仅观看**：先点“仅观看”再输入或粘贴控制码，或点“我的设备”里的设备。可以看画面、听声音、调整画质和切换显示器，不发送输入，也不同步剪贴板。下次连接时仍然只看；需要操作时先点“远程控制”再连接
 - **终端**：点“终端”再输入控制码，或者点设备右边的终端图标，只开命令行，不传画面。实心按钮是输满控制码时采用的连接方式。快捷键栏、手势、复制见[远程终端](usage.zh-CN.md#远程终端)
-- 远程画面全屏显示，只有一个**可以拖动的小圆钮**（松手后贴到左 / 右边），点开是菜单：顶部是对方名称、编码格式、帧率、延迟、码率、直连还是中转、安全码；下面是键盘、声音、麦克风、操作方式、锁定鼠标、适应屏幕、旋转画面（iPhone）、发送文件、手势说明、回到首页、断开，以及快捷键、画质（预设、编码格式、音画同步）、剪贴板、显示器（多屏切换、[无线扩展屏](usage.zh-CN.md#无线扩展屏)）、防窥模式（对方是 Windows、Mac 时）、游戏按键这几页
+- **[扩展屏幕](usage.zh-CN.md#无线扩展屏)**：先选本机屏幕分辨率或自定义宽高，再输入控制码或点已保存的电脑。
+- 远程画面全屏显示，只有一个**可以拖动的小圆钮**（松手后贴到左 / 右边），点开是菜单：顶部是对方名称、编码格式、帧率、延迟、码率、直连还是中转、安全码；下面是键盘、声音、麦克风、操作方式、锁定鼠标、适应屏幕、旋转画面（iPhone）、发送文件、手势说明、回到首页、断开，以及快捷键、画质（预设、编码格式、音画同步）、剪贴板、显示器（多屏切换）、防窥模式（对方是 Windows、Mac 时）、游戏按键这几页
 - iPhone 上画面跟着对方横 / 竖（电脑一般是横屏），菜单里可以转；iPad 随意转
 
 ### 手势
@@ -103,10 +104,8 @@ iOS 不允许 App 自己安装新版本，发布的 IPA 也没有正式签名：
 - Xcode 27 或更新（带 iOS SDK；只能装在 Apple 芯片、macOS 26.6 或更新的 Mac 上；装好的应用仍然支持 iOS 17 及以上）
 - Rust（[rustup](https://rustup.rs)）和两个目标：`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`，或者下载它的发布包）：`ios/project.yml` 生成 Xcode 工程
-- Node.js：远程终端的页面用桌面控制台的 xterm.js（`client/node_modules`），先在 `client/` 里 `npm ci --omit=dev --ignore-scripts` 一次
 
 ```bash
-(cd client && npm ci --omit=dev --ignore-scripts)
 cd ios
 # 没有正式签名的 IPA（只做了 ad-hoc 签名，带着 App Group 等权限）：build/Airhand.ipa
 AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> scripts/build-ipa.sh
@@ -116,7 +115,7 @@ TEAM_ID=<团队 ID> EXPORT_METHOD=development AIRHAND_SERVER=... AIRHAND_SERVER_
 # EXPORT_METHOD 还可以是 ad-hoc（登记过的设备）、app-store-connect（TestFlight / App Store）、enterprise
 ```
 
-在 Xcode 里开发：`xcodegen generate` 之后打开 `ios/Airhand.xcodeproj`。编译时构建阶段会调用 `scripts/build-rust.sh` 按当前的 SDK 编译 Rust 核心（`ios/native`，静态库在 `ios/build/rust/<平台>/`），再用 `scripts/terminal-page.sh` 把终端的页面（`client/mobile-terminal` 加上 xterm.js）拷进 App。
+在 Xcode 里开发：`xcodegen generate` 之后打开 `ios/Airhand.xcodeproj`。构建阶段会调用 `scripts/build-rust.sh` 按当前的 SDK 编译包含原生终端模拟器的 Rust 核心（`ios/native`，静态库在 `ios/build/rust/<平台>/`）。
 
 ### 安装
 

@@ -1,9 +1,13 @@
 package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
+import app.airhand.android.core.ExtensionResolution
+import app.airhand.android.core.OsKind
 import app.airhand.android.core.PrivacyMode
 import app.airhand.android.core.PrivacyPresets
+import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
+import app.airhand.android.data.SavedDevice
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -99,12 +103,49 @@ object Media {
     }
 }
 
+/** 独立的一次性操作，不是桌面会话中的输入。列表以已知系统为准，实际能力由被控端检查。 */
+enum class DeviceAction(val wire: String) {
+    LOCK_SCREEN("lockScreen"), RESTART("restart"), SHUTDOWN("shutdown"), POWER_MENU("powerMenu");
+
+    companion object {
+        fun forHost(os: OsKind): List<DeviceAction> = when (os) {
+            OsKind.WINDOWS, OsKind.MAC, OsKind.LINUX -> listOf(LOCK_SCREEN, RESTART, SHUTDOWN)
+            OsKind.ANDROID -> listOf(LOCK_SCREEN, POWER_MENU)
+            OsKind.IOS, OsKind.UNKNOWN -> emptyList()
+        }
+
+        /** 只有收到明确回执才算提交。断线、旧版被控端不认识请求等情况不能当作成功。 */
+        fun problem(reply: JSONObject?): Problem? {
+            if (reply?.has("err") == true) {
+                val error = Problem.parse(reply.optJSONObject("err"))
+                return when (error.kind) {
+                    "failed", "hostEnded", "hostUnresponsive" -> Problem("deviceActionUnknown")
+                    else -> error
+                }
+            }
+            return when (reply?.optString("ok")) {
+                "accepted" -> null
+                "unavailable" -> Problem("deviceActionUnavailable")
+                "failed" -> Problem("deviceActionFailed")
+                else -> Problem("deviceActionUnknown")
+            }
+        }
+    }
+}
+
 /**
- * 发给 Rust 核心的命令（`Native.ctlCall`）：`connect` 加上和桌面版、网页版一样的会话命令
+ * 发给 Rust 核心的命令（`Native.ctlCall`）：`connect`、`deviceAction` 加上和桌面版、网页版一样的会话命令
  * （Rust 的 `airhand_link::controller::Command`，JSON 以 `cmd` 区分）。画面的确认走 `Native.ctlAck`，不经过 JSON。
  */
 object Commands {
     private fun cmd(name: String, sid: Int): JSONObject = JSONObject().put("cmd", name).put("sid", sid)
+
+    fun deviceAction(device: SavedDevice, action: DeviceAction): JSONObject = JSONObject()
+        .put("cmd", "deviceAction")
+        .put("code", device.code)
+        .put("hostKey", requireNotNull(device.hostKey))
+        .put("resume", Resume.toJson(device.resume))
+        .put("action", action.wire)
 
     /**
      * 控制码加上连接选项（Rust 的 `airhand_link::controller::ConnectOptions`，和桌面版、网页版一样）：
@@ -129,6 +170,7 @@ object Commands {
         terminal: Boolean = false,
         fileTransfer: Boolean = false,
         viewOnly: Boolean = false,
+        extension: ExtensionResolution? = null,
     ): JSONObject = options(
         resume, settings, hostKey, pairing, audio,
         privacyMode, privacyPreset, hostMute, restoreAudioOnEnd, lockOnEnd,
@@ -137,6 +179,7 @@ object Commands {
             if (terminal) put("terminal", true)
             if (fileTransfer) put("fileTransfer", true)
             if (viewOnly) put("viewOnly", true)
+            if (extension != null) put("extension", JSONObject().put("width", extension.width).put("height", extension.height))
         }
 
     /** 连接选项（`ConnectOptions`） */
@@ -190,8 +233,8 @@ object Commands {
     private fun size(cols: Int, rows: Int): JSONObject = JSONObject().put("cols", cols).put("rows", rows)
 
     /** 开第 `term` 个终端。`resume`：接回断线前的那个（对方给的凭证，收到了哪里） */
-    fun terminalOpen(sid: Int, term: Int, cols: Int, rows: Int, resume: Pair<String, Long>?): JSONObject =
-        cmd("terminalOpen", sid).put("term", term).put("size", size(cols, rows))
+    fun terminalOpen(sid: Int, term: Int, cols: Int, rows: Int, resume: Pair<String, Long>?, screen: Long? = null): JSONObject =
+        cmd(if (screen == null) "terminalOpen" else "openScreen", sid).put("screen", screen).put("term", term).put("size", size(cols, rows))
             .put("resume", resume?.let { JSONObject().put("token", it.first).put("offset", it.second) } ?: JSONObject.NULL)
 
     fun terminalInput(sid: Int, term: Int, data: String): JSONObject = cmd("terminalInput", sid).put("term", term).put("data", data)

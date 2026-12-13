@@ -1,7 +1,6 @@
 package app.airhand.android.ui.files
 
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +34,7 @@ import app.airhand.android.R
 import app.airhand.android.controller.FileSession
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
+import app.airhand.android.ui.AirhandActivity
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.theme.AirhandTheme
@@ -45,7 +45,7 @@ import app.airhand.android.ui.theme.AirhandTheme
  * 返回键或顶栏返回会保留后台传输连接（调用 SAF `OpenDocumentTree` / `OpenMultipleDocuments` 进入 `onStop`
  * 时绝不断开会话）；只有用户点击顶栏「断开」并确认，或 `onDestroy` 时才释放无画面会话（配置变更不释放）。
  */
-class FileManagerActivity : ComponentActivity() {
+class FileManagerActivity : AirhandActivity() {
     private val app get() = AirhandApp.instance
     private var session: FileSession? = null
 

@@ -40,7 +40,7 @@ final class RemoteSession {
     private(set) var displays: [DisplayInfo] = []
     private(set) var currentDisplay = 0
     private(set) var extensionState: ExtensionState?
-    @ObservationIgnored private var extensionWanted = false
+    let extensionSize: ExtensionResolution?
     private(set) var encoder: EncoderInfo?
     private(set) var stats: Stats?
     /// 被控端的提示，按类别（capture / audio / permissions / other）各保留一条
@@ -109,7 +109,6 @@ final class RemoteSession {
     @ObservationIgnored let sync = AvSync()
     @ObservationIgnored private(set) var decoder: VideoDecoder!
     @ObservationIgnored private var audio: AudioPlayer?
-    @ObservationIgnored private var audioToken: Int64 = 0
     @ObservationIgnored private let audioLock = NSLock()
     @ObservationIgnored private var mic: MicCapture?
     @ObservationIgnored private var sender: InputSender!
@@ -134,8 +133,10 @@ final class RemoteSession {
     @ObservationIgnored private var grantOs = ""
     @ObservationIgnored var onClipboardFiles: ((Int64, [JSON]) -> Void)?
 
-    init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?, viewOnly: Bool) {
+    init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?, viewOnly: Bool,
+         extensionSize: ExtensionResolution?) {
         requestedViewOnly = viewOnly
+        self.extensionSize = extensionSize
         self.app = app
         self.client = app.controller
         self.code = code
@@ -147,7 +148,8 @@ final class RemoteSession {
         hostOs = saved?.hostOs ?? ""
         audioOn = app.settings.audio
         avSyncOn = app.settings.avSync
-        let codec = VideoDecoder.decodable.first { Codec.priority.contains($0) } ?? .h264
+        // 握手和 Hello 后使用同一套偏好，避免先按 H.264 启动再马上重建编解码器。
+        let codec = Self.preferredCodec(local: VideoDecoder.decodable, preferred: Codec.fromWire(app.settings.codec))
         quality = Preset.of(app.settings.preset).quality(codec)
         windowPixels = Self.keyWindowPixels()
         decoder = VideoDecoder(sync: sync, requestKeyframe: { [weak self] in
@@ -220,7 +222,7 @@ final class RemoteSession {
             sentAudio = withAudio
             // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
             let cmd = Commands.connect(code: code, resume: resume, settings: settings, hostKey: hostKey, pairing: pairing, audio: withAudio,
-                                       privacy: privacy, viewOnly: requestedViewOnly)
+                                       privacy: privacy, viewOnly: requestedViewOnly, extensionSize: extensionSize)
             let r = Json.parse(Native.ctlCall(h, Json.string(cmd))) ?? ["err": ["kind": "failed", "detail": "bad reply"]]
             if closed {
                 if let ok = r.obj("ok"), let s = ok.int("sid") { _ = Native.ctlCall(h, Json.string(Commands.disconnect(UInt32(s)))) }
@@ -392,7 +394,7 @@ final class RemoteSession {
                 audioLock.lock()
                 let a = audio
                 audioLock.unlock()
-                a?.submit(AudioPacket(start: start, ptsUs: pts, data: b.subdata(in: hl..<b.count), arrivedNs: Clock.nowNs))
+                a?.submit(AudioPacket(start: start, ptsUs: pts, data: b.dropFirst(hl), arrivedNs: Clock.nowNs))
             default: break
             }
         }
@@ -485,21 +487,11 @@ final class RemoteSession {
                 if state != "ready" && state != "preparing" && self.micOn { self.setMic(false) }
             }
         case "extension":
-            guard !requestedViewOnly else { return }
+            guard extensionSize != nil else { return }
             let state = ExtensionState.fromWire(e.str("state"))
-            main {
-                let was = self.extensionState
-                self.extensionState = state
-                // 仅断线重连时、对方确认能用后重新申请。不在设备偏好里永久保存
-                if was == nil, self.extensionWanted, state == .off {
-                    self.setExtension(true)
-                } else {
-                    self.extensionWanted = state.active
-                }
-                if state == .failed, was != .failed { self.app?.show(L.t("extension_failed")) }
-            }
+            main { self.extensionState = state }
         case "privacy":
-            guard !requestedViewOnly else { return }
+            guard !requestedViewOnly, extensionSize == nil else { return }
             let state = PrivacyState.fromWire(e.str("state"))
             let detail = e.str("detail")
             main {
@@ -601,7 +593,7 @@ final class RemoteSession {
 
     /// 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并
     func input(_ events: [JSON], now: Bool = true) {
-        guard !viewOnly, phase == .live else { return }
+        guard !viewOnly, phase == .live, extensionSize == nil || extensionState == .on else { return }
         sender.send(events, now: now)
         if events.contains(where: { $0.str("type") == "releaseAll" }) { onReleaseAll?() }
     }
@@ -658,9 +650,12 @@ final class RemoteSession {
     var usableCodecs: [Codec] { Codec.priority.filter { (hello?.codecs ?? []).contains($0) && VideoDecoder.decodable.contains($0) } }
 
     private func pickCodec(_ host: [Codec]) -> Codec {
-        let usable = Codec.priority.filter { host.contains($0) && VideoDecoder.decodable.contains($0) }
-        if let p = Codec.fromWire(app?.settings.codec), usable.contains(p) { return p }
-        return usable.first ?? .h264
+        Self.preferredCodec(local: VideoDecoder.decodable, host: host, preferred: Codec.fromWire(app?.settings.codec))
+    }
+
+    static func preferredCodec(local: [Codec], host: [Codec] = Codec.priority, preferred: Codec?) -> Codec {
+        if let preferred, local.contains(preferred), host.contains(preferred) { return preferred }
+        return Codec.priority.first { local.contains($0) && host.contains($0) } ?? .h264
     }
 
     /// 选编码格式（nil = 自动）：记进设置，以后的会话也用它
@@ -675,13 +670,9 @@ final class RemoteSession {
         }
     }
 
-    func selectDisplay(_ index: Int) { command { Commands.display($0, index) } }
-
-    func setExtension(_ on: Bool) {
-        guard !viewOnly, extensionState?.usable == true, handle != 0, sid >= 0, !closed else { return }
-        extensionWanted = on
-        if on { extensionState = .starting }
-        command { Commands.extend($0, on) }
+    func selectDisplay(_ index: Int) {
+        guard extensionSize == nil else { return }
+        command { Commands.display($0, index) }
     }
 
     func setAudio(_ on: Bool) {
@@ -693,9 +684,8 @@ final class RemoteSession {
         avSyncOn = on
         app?.settings.avSync = on
         audioLock.lock()
-        let playing = audio != nil
+        sync.setEnabled(on && audio != nil)
         audioLock.unlock()
-        sync.setEnabled(on && playing)
         decoder.refreshTiming()
     }
 
@@ -704,21 +694,19 @@ final class RemoteSession {
         audioLock.lock()
         if audio == nil {
             let token = sync.reset()
-            audioToken = token
-            sync.setEnabled(avSyncOn)
-            audio = AudioPlayer(sync: sync, token: token) { [weak self] error in
-                guard let self else { return }
-                self.audioLock.lock()
-                if self.audioToken == token {
-                    self.audio = nil
-                    self.audioToken = self.sync.reset()
-                    self.sync.setEnabled(false)
-                }
-                self.audioLock.unlock()
-                self.decoder.refreshTiming()
-                self.main { self.audioError = error }
+            do {
+                audio = try AudioPlayer(sync: sync, token: token)
+                sync.setEnabled(avSyncOn)
+                main { self.audioError = nil }
+            } catch {
+                // 初始化失败不能同步回调再取 audioLock，否则连收画面的线程也会卡住。
+                sync.setEnabled(false)
+                audioLock.unlock()
+                decoder.refreshTiming()
+                main { self.audioError = String(describing: error) }
+                command { Commands.audio($0, false) }
+                return
             }
-            main { self.audioError = nil }
         }
         audioLock.unlock()
         if tell { command { Commands.audio($0, true) } }
@@ -727,12 +715,11 @@ final class RemoteSession {
     private func stopAudio() {
         command { Commands.audio($0, false) }
         audioLock.lock()
-        let a = audio
+        audio?.release()
         audio = nil
-        audioToken = sync.reset()
-        audioLock.unlock()
-        a?.release()
+        _ = sync.reset()
         sync.setEnabled(false)
+        audioLock.unlock()
         decoder.refreshTiming()
     }
 
@@ -787,7 +774,7 @@ final class RemoteSession {
     /// 打开 / 关闭对方的防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了。
     /// 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
     func setPrivacy(_ on: Bool) {
-        guard !viewOnly else { return }
+        guard !viewOnly, extensionSize == nil else { return }
         if let s = privacyState, !s.usable { return }
         privacyWanted = on
         guard privacyState != nil, handle != 0, sid >= 0, !closed else { return }

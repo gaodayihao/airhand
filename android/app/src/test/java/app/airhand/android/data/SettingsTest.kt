@@ -12,6 +12,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsTest {
+    @Test fun languageFollowsSystemUnlessExplicitlyChosen() {
+        assertEquals(AppLanguage.SYSTEM, Settings.parse(JSONObject()).language)
+        assertEquals(AppLanguage.SYSTEM, Settings.parse(JSONObject().put("language", "unknown")).language)
+        assertEquals(AppLanguage.ENGLISH, AppLanguage.of("en-US"))
+        assertEquals(AppLanguage.CHINESE, AppLanguage.of("zh"))
+        assertEquals(AppLanguage.CHINESE, AppLanguage.of("zh-CN"))
+        for (language in AppLanguage.entries) {
+            val saved = Settings(language = language).toJson()
+            assertEquals(language, Settings.parse(saved).language)
+            assertEquals(language != AppLanguage.SYSTEM, saved.has("language"))
+        }
+    }
+
     @Test fun customQualityPreservesPreferencesAndMigratesOldPresets() {
         val old = Settings.parse(JSONObject().put("preset", "native").put("codec", "AV1"))
         assertEquals(Preset.NATIVE.quality(Codec.AV1), old.quality())
@@ -38,6 +51,17 @@ class SettingsTest {
         assertFalse(Settings.parse(JSONObject()).preferViewOnly)
         val viewer = Settings(preferViewOnly = true)
         assertEquals(viewer, Settings.parse(viewer.toJson()))
+    }
+
+    @Test
+    fun tvDefaultsToAutoCropAndKeepsSavedModes() {
+        assertEquals(ScaleMode.AUTO, Settings().tvScale)
+        assertEquals(ScaleMode.AUTO, Settings.parse(JSONObject()).tvScale)
+        assertEquals(ScaleMode.AUTO, Settings.parse(JSONObject().put("tvScale", "unknown")).tvScale)
+        assertEquals(ScaleMode.FIT, Settings.parse(JSONObject().put("tvScale", "fit")).tvScale)
+        for (mode in ScaleMode.entries) {
+            assertEquals(mode, Settings.parse(Settings(tvScale = mode).toJson()).tvScale)
+        }
     }
 
     /** 拖动窗口时显示本地光标：默认关闭（保存的设置里没有这一项也是关闭），打开之后记得住 */

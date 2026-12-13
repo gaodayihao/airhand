@@ -20,7 +20,8 @@ The UI follows the system language (Chinese / English), dark theme.
 - **Links**: `airhand://connect/123456?pairing=654321` connects with one tap (`pairing` is optional)
 - **View only**: tap this before entering or pasting a code or tapping a saved device. Watch and listen, adjust quality or switch displays without sending input or syncing the clipboard. The app remembers your choice. To interact again, tap **Control** before connecting
 - **Terminal**: select this before entering a code, or tap the terminal icon next to a saved device to open a command line without streaming the screen. The filled button shows what a completed code opens. See [Remote terminal](usage.md#remote-terminal) for the key bar, gestures and copying
-- The remote screen is full-screen with a single **draggable round button** (snaps to the left / right edge). It opens the menu: the remote's name, codec, frame rate, latency, bitrate, direct or relayed path and safety code at the top; then keyboard, sound, microphone, input mode, lock mouse, fit screen, rotate (iPhone), send files, gestures, home, disconnect; and pages for shortcuts, quality (presets, codec, A/V sync), clipboard, displays (switch monitors or use a [wireless second display](usage.md#wireless-second-display)), privacy mode (when the remote is Windows or a Mac) and game controls
+- **[Extend display](usage.md#wireless-second-display)**: match this screen or enter a custom width and height before entering the code or tapping a saved computer.
+- The remote screen is full-screen with a single **draggable round button** (snaps to the left / right edge). It opens the menu: the remote's name, codec, frame rate, latency, bitrate, direct or relayed path and safety code at the top; then keyboard, sound, microphone, input mode, lock mouse, fit screen, rotate (iPhone), send files, gestures, home, disconnect; and pages for shortcuts, quality (presets, codec, A/V sync), clipboard, displays (switch monitors), privacy mode (when the remote is Windows or a Mac) and game controls
 - On iPhone the screen follows the remote's orientation (landscape for computers), and the menu can rotate it; iPad rotates freely
 
 ### Gestures
@@ -85,10 +86,9 @@ Settings, saved devices, the end-to-end identity, control code, pairing state an
 
 ## Building
 
-On a Mac with Xcode 27+ (which needs Apple silicon and macOS 26.6 or later; the app still runs on iOS 17+), Rust with `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`, [XcodeGen](https://github.com/yonaskolb/XcodeGen), and Node.js: the remote terminal's page uses the desktop console's xterm.js from `client/node_modules`, so run `npm ci --omit=dev --ignore-scripts` in `client/` once:
+On a Mac with Xcode 27+ (which needs Apple silicon and macOS 26.6 or later; the app still runs on iOS 17+), Rust with `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`, and [XcodeGen](https://github.com/yonaskolb/XcodeGen):
 
 ```bash
-(cd client && npm ci --omit=dev --ignore-scripts)
 cd ios
 # IPA without a real signature (ad-hoc signed, entitlements included): build/Airhand.ipa
 AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<fingerprint> scripts/build-ipa.sh
@@ -96,7 +96,7 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<fingerprint> scripts/bu
 TEAM_ID=<team id> EXPORT_METHOD=development AIRHAND_SERVER=... AIRHAND_SERVER_FP=... scripts/build-ipa.sh
 ```
 
-`EXPORT_METHOD` can also be `ad-hoc`, `app-store-connect` (TestFlight / App Store) or `enterprise`. For development, run `xcodegen generate` and open `ios/Airhand.xcodeproj`; a build phase compiles the Rust core (`ios/native`) for the current SDK with `scripts/build-rust.sh`, and another copies the terminal page (`client/mobile-terminal` plus xterm.js) into the app with `scripts/terminal-page.sh`.
+`EXPORT_METHOD` can also be `ad-hoc`, `app-store-connect` (TestFlight / App Store) or `enterprise`. For development, run `xcodegen generate` and open `ios/Airhand.xcodeproj`; a build phase compiles the Rust core (`ios/native`), including the native terminal emulator, for the current SDK with `scripts/build-rust.sh`.
 
 iOS only runs signed apps: use your developer account, Xcode with a free Apple ID (re-install every 7 days; if the App Group capability isn't available, remote control still works but sharing doesn't), or re-sign the unsigned IPA with tools like Sideloadly / AltStore (the app and its extension must share one App Group).
 

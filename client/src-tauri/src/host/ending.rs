@@ -347,14 +347,18 @@ pub fn set_lock_on_end(on: bool) {
     LOCK_ON_END.store(on, Ordering::Relaxed);
 }
 
-/// 锁屏（见模块说明）
+/// 锁屏（见模块说明；是否锁屏由调用方按会话/全局偏好决定）
 fn lock() {
-    // 跑测试的电脑不锁
+    let _ = lock_now();
+}
+
+/// 明确请求锁屏时不依赖“结束远程后锁屏”的偏好。测试不能锁运行测试的电脑。
+pub(super) fn lock_now() -> bool {
     if cfg!(test) {
-        return;
+        return false;
     }
     info!("locking the screen");
-    imp::lock();
+    imp::lock()
 }
 
 /// 本机按了紧急退出热键 `Ctrl+Alt+Shift+F12`（见 `virtual_display::block`）：马上退出防窥、恢复声音，
@@ -394,21 +398,22 @@ mod imp {
     /// 锁屏之后最多等锁屏界面这么久（再退出防窥）
     const SHOWN: Duration = Duration::from_secs(2);
 
-    pub fn lock() {
+    pub fn lock() -> bool {
         // 没人登录（登录界面）、已经锁着时会失败：本来就看不到桌面
         if let Err(e) = unsafe { LockWorkStation() } {
             info!("can't lock the screen: {e}");
-            return;
+            return false;
         }
         // 它只是发起锁屏（异步的）：等输入桌面换成安全桌面
         let deadline = Instant::now() + SHOWN;
         while !crate::host::desktop::input_is_secure() {
             if Instant::now() >= deadline {
                 info!("the lock screen didn't show up in time");
-                return;
+                return false;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        true
     }
 }
 
@@ -427,22 +432,23 @@ mod imp {
 
     /// 私有框架 login.framework 的 `SACLockScreenImmediate`：和菜单里的"锁定屏幕"一样，不要什么权限。
     /// 它只是发起锁屏：等会话信息里说锁上了（[`macos::screen_locked`]）
-    pub fn lock() {
+    pub fn lock() -> bool {
         if macos::screen_locked() == Some(true) {
-            return;
+            return true;
         }
         if !request() {
-            return;
+            return false;
         }
         let deadline = Instant::now() + SHOWN;
         while macos::screen_locked() != Some(true) {
             if Instant::now() >= deadline {
                 info!("the lock screen didn't show up in time");
-                return;
+                return false;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
         std::thread::sleep(DRAWN);
+        true
     }
 
     /// 发起锁屏，成没成
@@ -479,7 +485,7 @@ mod imp {
     use tracing::warn;
 
     /// 先请 logind 锁这个会话（桌面环境的锁屏程序响应它），不行（不在 logind 的会话里、没有 loginctl）再试 xdg-screensaver
-    pub fn lock() {
+    pub fn lock() -> bool {
         let ok = |program: &str, args: &[&str]| {
             Command::new(program)
                 .args(args)
@@ -493,7 +499,9 @@ mod imp {
             warn!(
                 "can't lock the screen: neither loginctl lock-session nor xdg-screensaver lock worked"
             );
+            return false;
         }
+        true
     }
 }
 

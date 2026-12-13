@@ -2,7 +2,6 @@ package app.airhand.android.ui
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
@@ -64,7 +63,7 @@ import kotlinx.coroutines.withContext
  *
  * 从电视的桌面打开（或者在电视上点了手机图标）时转到 [TvActivity]。
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : AirhandActivity() {
     private val tab = mutableIntStateOf(TAB_CONNECT)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -127,10 +126,9 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     // 远程终端也一样：连上了（或者等的电脑上线了）打开终端界面
     LaunchedEffect(terminal) {
         val s = terminal ?: return@LaunchedEffect
-        var opened = false
         s.phase.collect { p ->
-            if (p is RemoteSession.Phase.Live && !opened) {
-                opened = true
+            if (p is RemoteSession.Phase.Live && !s.presented && app.terminal.value === s) {
+                s.presented = true
                 ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
             }
         }

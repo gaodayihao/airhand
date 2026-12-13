@@ -11,6 +11,7 @@ mod cursor;
 pub(crate) mod cursor_suppress;
 #[cfg(windows)]
 pub(crate) mod desktop;
+mod device_action;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod dock;
 pub mod encoder;
@@ -209,13 +210,20 @@ impl HostService {
         // 不自动睡眠只有 macOS 有（菜单里只在知道现在的设置时显示）
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
         let remote_terminal = Some(terminal::allowed());
+        #[cfg(windows)]
+        let virtual_display_gpu =
+            virtual_display::available().then(virtual_display::gpu::preference);
+        #[cfg(not(windows))]
+        let virtual_display_gpu = None;
         hub.send_if_modified(|s| {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
-                || s.host.remote_terminal != remote_terminal;
+                || s.host.remote_terminal != remote_terminal
+                || s.host.virtual_display_gpu != virtual_display_gpu;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
             s.host.remote_terminal = remote_terminal;
+            s.host.virtual_display_gpu = virtual_display_gpu;
             changed
         });
         let gate = DesktopGate::load(hub.clone());

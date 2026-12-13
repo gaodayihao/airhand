@@ -10,7 +10,7 @@ use tracing::{info, warn};
 
 use super::block::Blocker;
 use super::plan::{Plan, Step, Wants};
-use super::{HUB, Mode, device, displays_changed as bump, fail, topology};
+use super::{HUB, Mode, device, displays_changed as bump, fail, gpu, topology};
 use crate::host::desktop;
 
 /// 有事的时候多久看一次（启用之后等它出来、改完设置之后看结果）
@@ -49,16 +49,18 @@ fn run() {
     let mut mode = Mode::default();
     // 这次启用之后已经把虚拟显示器换成了 `mode`
     let mut mode_set = false;
+    // 驱动只在启用时读配置。快速换分辨率重连时，上一块虚拟屏可能还没撤掉。
+    let mut configured = None;
     loop {
         let now = Instant::now();
-        let (wants, stopping) = {
+        let (wants, stopping, size) = {
             let w = HUB.wants.lock().unwrap();
             let wants = Wants {
                 privacy: w.privacy(now),
                 extend: w.extending(),
                 sessions: w.sessions(now),
             };
-            (wants, w.stopping)
+            (wants, w.stopping, w.extension_size)
         };
         // 要退出了：什么都不要了，恢复原样
         let wants = if stopping { Wants::default() } else { wants };
@@ -99,9 +101,26 @@ fn run() {
         {
             mode = m;
         }
-        let step = plan.step(wants, &facts, now);
-        // 扩展屏默认用 1080p，避免直接把 4K 主屏的分辨率搬到手机上
-        let target = if wants.extend { Mode::default() } else { mode };
+        let mut step = plan.step(wants, &facts, now);
+        // 老控制端仍用 1080p。防窥和补屏照旧跟随本机主屏。
+        let target = if wants.extend && facts.physical_active {
+            size.map_or_else(Mode::default, |s| Mode {
+                width: s.width,
+                height: s.height,
+                hz: 60,
+            })
+        } else {
+            mode
+        };
+        let reload = wants.extend
+            && size.is_some()
+            && facts.physical_active
+            && facts.enabled
+            && !plan.isolated
+            && configured != Some(target);
+        if reload {
+            step = plan.disable(now);
+        }
         let mut busy = true;
         match step {
             Step::Idle => {
@@ -128,13 +147,20 @@ fn run() {
                 }
             }
             Step::Enable => {
-                info!(?target, "enabling the virtual display");
-                if let Err(e) = device::write_settings(target) {
+                let gpu = gpu::render_gpu().unwrap_or_else(|e| {
+                    warn!(
+                        "can't select the virtual display GPU ({e:#}), using the driver's default"
+                    );
+                    gpu::DEFAULT.to_owned()
+                });
+                info!(?target, gpu, "enabling the virtual display");
+                if let Err(e) = device::write_settings(target, &gpu) {
                     warn!("{e:#}");
                 }
                 match device::set_enabled(true) {
                     Ok(()) => {
                         enabled_at = Some(now);
+                        configured = Some(target);
                         mode_set = false;
                         bump();
                     }
@@ -149,7 +175,7 @@ fn run() {
                 }
             }
             Step::Disable => {
-                if wants.extend {
+                if wants.extend && !reload {
                     // 本机屏已不在桌面，交回补屏逻辑，避免扩展反复启用设备
                     super::fail_extension();
                 }

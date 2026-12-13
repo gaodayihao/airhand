@@ -1,7 +1,7 @@
 // 弹出窗口里的界面（对方的一个显示器放在单独的窗口里，见 lib/popout.ts）：主窗口的 React 用 portal 渲染进那个窗口，
 // 事件、状态都和主窗口共用。无边框自定义顶栏（与主窗口第二行一致）：显示器标签（可按住拖回主窗口合并）、
-// 信号图标与时长（可点击弹出详情卡）、放回主窗口、全屏、以及窗口控制按钮。
-import { useCallback, useEffect, useRef, useState } from "react";
+// 信号图标与时长（可点击弹出详情卡）、放回主窗口、全屏、以及窗口控制按钮；全屏时从选定的边缘唤出。
+import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
 import { t, useT } from "../lib/i18n";
@@ -12,16 +12,14 @@ import type { RemoteSession } from "../lib/session";
 import { isDesktop, useSession, useSessionTitle, useStore } from "../lib/store";
 import { displayTabText } from "./DisplayTabBar";
 import {
-  IconExpand,
   IconPopIn,
-  IconShrink,
   IconWarn,
   IconWinClose,
   IconWinMaximize,
   IconWinMinimize,
   IconWinRestore,
 } from "./Icons";
-import { useToolbarReveal } from "./SessionView";
+import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { SignalButton } from "./SignalPopover";
 import { ApplicationStatus } from "./ApplicationPanel";
 
@@ -66,9 +64,6 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
   // 窗口标题（桌面版由 Rust 同步到系统标题栏）
   useEffect(() => p.setTitle(title), [p, title]);
   const fullscreen = p.fullscreen;
-  const bar = useRef<HTMLElement>(null);
-  const floating = fullscreen || s.application;
-  const revealed = useToolbarReveal(floating, bar, p.win);
   const [signalOpen, setSignalOpen] = useState(false);
   const closeSignal = useCallback(() => {
     setSignalOpen(false);
@@ -83,10 +78,11 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
 
   return (
     <>
-      {floating && <div className="hot-edge" />}
-      <header
-        ref={bar}
-        className={`popout-bar ${revealed ? "revealed" : ""} ${NATIVE_WINDOW_BUTTONS && !fullscreen ? "native-buttons" : ""}`}
+      <SessionToolbar
+        fullscreen={fullscreen}
+        popout
+        application={s.application}
+        className={NATIVE_WINDOW_BUTTONS && !fullscreen ? "native-buttons" : undefined}
       >
         <div
           className="display-tab active popout-tab"
@@ -113,6 +109,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           <button
             className="tb-btn icon"
             title={t("session.popIn")}
+            aria-label={t("session.popIn")}
             onMouseDown={keepFocus}
             onClick={() => {
               s.dockDisplay(display);
@@ -122,15 +119,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           >
             <IconPopIn size={17} />
           </button>
-          <button
-            className={`tb-btn icon ${fullscreen ? "on" : ""}`}
-            title={fullscreen ? t("session.exitFullscreen") : t("session.fullscreen")}
-            onMouseDown={keepFocus}
-            // 在这个窗口里的点击里进入全屏：浏览器只在用户操作里让网页全屏
-            onClick={() => void p.setFullscreen(!fullscreen, !s.viewOnly)}
-          >
-            {fullscreen ? <IconShrink size={17} /> : <IconExpand size={17} />}
-          </button>
+          <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen, !s.viewOnly)} />
           {api.popouts && !NATIVE_WINDOW_BUTTONS && !fullscreen && (
             <div className="win-buttons">
               <button
@@ -160,7 +149,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
             </div>
           )}
         </div>
-      </header>
+      </SessionToolbar>
       {!live && (
         <div className="stage-overlay">
           <div className="overlay-card">

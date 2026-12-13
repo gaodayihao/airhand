@@ -76,10 +76,11 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.ui.Messages
-import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.presetName
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.tv.TvQualityDialog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.roundToInt
 
 /**
@@ -120,8 +121,17 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
     }
     val root = remember { FocusRequester() }
 
-    LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
-    LaunchedEffect(settings.tvScale) { view.scaleMode = settings.tvScale }
+    // 转屏、换显示器、重连或重建 Surface 时，先恢复整帧，再从新画面识别黑边。
+    LaunchedEffect(view, video, current, phase, settings.tvScale) {
+        view.setTvScale(settings.tvScale)
+        video?.let { view.setVideoSize(it.first, it.second) }
+        if (settings.tvScale == ScaleMode.AUTO && phase == RemoteSession.Phase.Live && video != null) {
+            view.videoSurface.collectLatest { source ->
+                if (source == null) view.setTvScale(ScaleMode.AUTO)
+                else watchTvCrop(source) { view.setTvScale(ScaleMode.AUTO, it) }
+            }
+        }
+    }
     LaunchedEffect(phase, video) {
         if (phase == RemoteSession.Phase.Live && video != null) {
             hint = true
@@ -349,21 +359,13 @@ private fun TvMenu(
             showQuality = true
         }
         if (showQuality) {
-            AlertDialog(
-                onDismissRequest = { showQuality = false },
-                text = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        QualityControls(
-                            q = q,
-                            preferred = Codec.fromWire(settings.codec),
-                            available = if (hello != null) session.usableCodecs() else emptyList(),
-                            onQuality = session::setQuality,
-                            onCodec = session::setCodec,
-                            inSession = true,
-                        )
-                    }
-                },
-                confirmButton = { TextButton(onClick = { showQuality = false }) { Text(stringResource(R.string.close)) } },
+            TvQualityDialog(
+                q = q,
+                preferred = Codec.fromWire(settings.codec),
+                available = if (hello != null) session.usableCodecs() else emptyList(),
+                onQuality = session::setQuality,
+                onCodec = session::setCodec,
+                onDismiss = { showQuality = false },
             )
         }
         TvMenuItem(Icons.Outlined.AspectRatio, stringResource(R.string.tv_scale), scaleName(settings.tvScale)) {
@@ -398,6 +400,7 @@ private fun TvMenu(
 @Composable
 fun scaleName(m: ScaleMode): String = stringResource(
     when (m) {
+        ScaleMode.AUTO -> R.string.tv_scale_auto
         ScaleMode.FIT -> R.string.tv_scale_fit
         ScaleMode.FILL -> R.string.tv_scale_fill
         ScaleMode.STRETCH -> R.string.tv_scale_stretch

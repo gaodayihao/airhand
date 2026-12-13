@@ -15,11 +15,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use airhand_link::controller::{Command, ConnectOptions, ControllerService, Frontend, HostOnline};
+use airhand_link::controller::{
+    Command, ConnectOptions, ControllerService, Frontend, HostOnline, TerminalResume,
+};
 use airhand_link::net::{MemoryTrust, Report, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::{Identity, hex, unhex32};
 use airhand_link::{LinkConfig, Problem, ServerState};
 use airhand_proto::fs::{FileRateLimit, FsConflict, FsRequest};
+use airhand_proto::handshake::DeviceAction;
+use airhand_proto::signal::ResumeToken;
+use airhand_proto::terminal::TermSize;
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
@@ -127,6 +132,13 @@ pub enum Cmd {
         #[serde(flatten)]
         opts: ConnectOptions,
     },
+    /// 已保存设备的一次性请求。必须指定对方公钥，不能在这里配对。
+    DeviceAction {
+        code: String,
+        host_key: String,
+        resume: Option<ResumeToken>,
+        action: DeviceAction,
+    },
     /// 被控端复制的文件（会话事件 `clipboardFiles` 的 `clip`）：回复给 Kotlin 用的 `key`（见 crate::files）
     RemoteFiles { sid: u32, clip: u32 },
     /// 手机上分享给 Airhand 的文件（打开着的文件描述符）：公告给被控端，它粘贴时才来取（见 crate::files）
@@ -176,6 +188,14 @@ pub enum Cmd {
     FsSetRateLimit {
         sid: u32,
         limit: FileRateLimit,
+    },
+    /// Bind before sending Open: even the first prompt goes to the local emulator.
+    OpenScreen {
+        sid: u32,
+        term: u32,
+        screen: i64,
+        size: TermSize,
+        resume: Option<TerminalResume>,
     },
     /// 对会话的操作
     #[serde(untagged)]
@@ -247,6 +267,39 @@ impl Ctl {
         };
         let r = match cmd {
             Cmd::Connect { code, opts } => return self.connect(&code, opts),
+            Cmd::DeviceAction {
+                code,
+                host_key,
+                resume,
+                action,
+            } => {
+                return match rt().block_on(self.svc.device_action(&code, &host_key, resume, action))
+                {
+                    Ok(status) => json!({ "ok": status }).to_string(),
+                    Err(p) => err(p),
+                };
+            }
+            Cmd::OpenScreen {
+                sid,
+                term,
+                screen,
+                size,
+                resume,
+            } => {
+                let Some(screen) = crate::terminal::lookup(screen) else {
+                    return err(Problem::failed("terminal screen closed"));
+                };
+                let Some(queue) = self.sessions.lock().unwrap().get(&sid).cloned() else {
+                    return err(Problem::NoSession);
+                };
+                queue.bind(term, &screen);
+                self.svc.command(Command::TerminalOpen {
+                    sid,
+                    term,
+                    size,
+                    resume,
+                })
+            }
             Cmd::RemoteFiles { sid, clip } => {
                 return match self.svc.remote_files(sid, clip) {
                     Ok(o) => json!({ "ok": crate::files::register(o) }).to_string(),
@@ -300,6 +353,11 @@ impl Ctl {
                 req: FsRequest::SetRateLimit { limit },
             }),
             Cmd::Session(c) => {
+                if let Command::TerminalClose { sid, term } = c
+                    && let Some(q) = self.sessions.lock().unwrap().get(&sid)
+                {
+                    q.unbind(term);
+                }
                 if let Command::Disconnect { sid } = c {
                     if let Some(q) = self.sessions.lock().unwrap().remove(&sid) {
                         q.close();
@@ -531,6 +589,26 @@ mod tests {
         assert_eq!(opts.privacy_mode, airhand_proto::session::PrivacyMode::Overlay);
         assert_eq!(opts.privacy_preset, "black");
         assert!(opts.host_mute && opts.restore_audio_on_end && opts.lock_on_end);
+    }
+
+    #[test]
+    fn device_actions_are_typed_and_require_a_host_key() {
+        let mut cmd = json!({
+            "cmd": "deviceAction", "code": "123456", "hostKey": "ab".repeat(32), "action": "lockScreen",
+        });
+        assert!(matches!(
+            serde_json::from_value::<Cmd>(cmd.clone()).unwrap(),
+            Cmd::DeviceAction {
+                action: DeviceAction::LockScreen,
+                resume: None,
+                ..
+            }
+        ));
+        cmd["action"] = json!("unknown");
+        assert!(serde_json::from_value::<Cmd>(cmd.clone()).is_err());
+        cmd["action"] = json!("shutdown");
+        cmd["hostKey"] = json!(null);
+        assert!(serde_json::from_value::<Cmd>(cmd).is_err());
     }
 
     #[test]

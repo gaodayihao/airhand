@@ -540,7 +540,6 @@ test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都�
   h.event({ type: "clipboardFiles", clip: 1, items: [] });
   s.setMicEnabled(true);
   s.setPrivacy("overlay");
-  s.setExtension(true);
   s.setClipboardSync(true);
   assert.equal(s.offerFiles({}), false);
   assert.equal(s.remoteFiles, null);
@@ -595,6 +594,47 @@ test("开始时的画质和要不要声音在连接选项里（对方在握手�
   Object.assign(h2.session, { settings, audioEnabled: true, foreground: false });
   await h2.session.start();
   assert.equal(opts2.audio, false);
+});
+
+test("后台会话：握手和切换标签都按帧率同比降码率，弹出窗口和切回前台恢复原画质", async () => {
+  let initial: any;
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    initial = opts.settings;
+    return granted;
+  });
+  const s = h.session;
+  const settings = Object.freeze({ fps: 60, bitrateKbps: 12000, maxShort: 1080, adaptive: true, codec: "h264" });
+  const background = { ...settings, fps: 5, bitrateKbps: 1000 };
+  s.settings = settings;
+  s.input.releaseAll = () => {};
+  s.view.requestKeyframe = () => {};
+  s.setVisible(false);
+  await s.start();
+  assert.deepEqual(plain(initial), background);
+
+  s.setVisible(true);
+  s.setVisible(false);
+  const popout = fakePopout(1280, 720);
+  s.attachPopout("B", popout);
+  popout.close();
+  const sent = h.calls.filter((c) => c[0] === "settings").map((c) => plain(c[2]));
+  assert.deepEqual(sent, [settings, background, settings, background]);
+  assert.equal(s.settings, settings);
+});
+
+test("后台限速：按当前画质计算整数 kbps，不低于协议下限，不提高低帧率", () => {
+  const s = sessionHarness().session;
+  s.setVisible(false);
+  for (const [fps, bitrateKbps, wantFps, wantKbps] of [
+    [30, 4000, 5, 667],
+    [120, 500, 5, 100],
+    [5, 1200, 5, 1200],
+    [2, 500, 2, 500],
+  ]) {
+    const settings = { fps, bitrateKbps, maxShort: 720, adaptive: false, codec: "h265" };
+    s.updateSettings(settings);
+    assert.deepEqual(plain(s.effectiveSettings()), { ...settings, fps: wantFps, bitrateKbps: wantKbps });
+  }
 });
 
 test("游戏模式：连接选项里就让对方把光标画进画面；换了模式马上发新的画质；保存的画质里不带它", async () => {
@@ -915,46 +955,45 @@ test("麦克风：对方说了能接、开关打开、正在查看时才告诉�
   assert.equal(mics().length, sent);
 });
 
-test("无线扩展屏：不能覆盖防窥或把对方自动切换的画面又切回主屏；重连等对方说能用再申请", async () => {
-  const h = sessionHarness();
+test("扩展屏独立握手，保留分辨率，不能开启防窥或切回主屏", async () => {
+  const attempts: any[] = [];
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    attempts.push(plain(opts));
+    return { sid: 7, resume: [] };
+  });
   const s = h.session;
-  Object.assign(s, { releaseAll() {} });
-  const sent = () => h.calls.filter((c) => c[0] === "extend");
-  const first = s.start();
-  h.resolve();
-  await first;
-  s.setExtension(true);
+  const extension = { width: 2560, height: 1440 };
+  Object.assign(s, { mode: "extension", extension, releaseAll() {} });
+  await s.start();
   h.event({ type: "extension", state: "privacy" });
-  s.setExtension(true);
-  assert.deepEqual(sent(), []);
-  h.event({ type: "extension", state: "off" });
-  s.setExtension(true);
-  assert.deepEqual(sent(), [["extend", 7, true]]);
+  s.setPrivacy("overlay");
+  assert.equal(s.extensionState, "privacy");
+  h.event({ type: "extension", state: "starting" });
   assert.equal(s.extensionState, "starting");
   const displays = [
     { index: 0, name: "Main", width: 1920, height: 1080, primary: true },
-    { index: 1, name: "Virtual", width: 1920, height: 1080, primary: false },
+    { index: 1, name: "Virtual", ...extension, primary: false },
   ];
   s.wantName = "Main";
   h.event({ type: "displays", displays, current: 1, shown: [1] });
   h.event({ type: "extension", state: "on" });
+  s.selectDisplay(0);
+  s.setAllDisplays(true);
   s.updateView(true);
   assert.equal(s.currentDisplay, 1);
   assert.equal(s.cursorFor(s.input), "none");
-  assert.equal(h.calls.some((c) => c[0] === "view"), false);
+  assert.equal(s.canPopOut(0), false);
   s.sid = null;
-  const reconnect = s.start();
-  h.event({ type: "extension", state: "off" });
-  assert.equal(sent().length, 1);
-  h.resolve();
-  await reconnect;
-  assert.equal(sent().length, 2);
-  h.event({ type: "extension", state: "on" });
-  s.setExtension(false);
-  assert.deepEqual(sent().at(-1), ["extend", 7, false]);
-  h.event({ type: "extension", state: "off" });
-  assert.equal(s.extensionActive, false);
-  assert.deepEqual(h.calls.filter((c) => c[0] === "view").at(-1)[2], [{ display: 0, maxShort: 0 }]);
+  await s.start();
+  h.event({ type: "extension", state: "failed" });
+  assert.equal(s.extensionState, "failed");
+  assert.equal(attempts.length, 2);
+  for (const opts of attempts) {
+    assert.deepEqual(opts.extension, extension);
+    assert.deepEqual(opts.view, []);
+    assert.equal(opts.privacyMode, "off");
+  }
+  assert.equal(h.calls.some((c) => ["view", "privacy", "extend"].includes(c[0])), false);
 });
 
 test("防窥模式：按 autoPrivacy 握手；切换模式与预设；重连保留当前模式；失败后清除；紧急退出不重连", async () => {

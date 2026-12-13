@@ -45,6 +45,19 @@ internal object JsonFile {
     }
 }
 
+/** 与 res/xml/locales_config.xml 一致。空标签表示跟随系统，不是固定用系统当前的语言。 */
+enum class AppLanguage(val tag: String) {
+    SYSTEM(""), ENGLISH("en"), CHINESE("zh-CN");
+
+    companion object {
+        fun of(tag: String?) = when (tag?.substringBefore('-')) {
+            "en" -> ENGLISH
+            "zh" -> CHINESE
+            else -> SYSTEM
+        }
+    }
+}
+
 /** 操作方式：自动（电脑用触控板，手机用触屏）/ 触控板 / 触屏 / 原生触屏 */
 enum class TouchMode(val id: String) {
     AUTO("auto"), TRACKPAD("trackpad"), TOUCH("touch"), NATIVE_TOUCH("native_touch");
@@ -54,12 +67,12 @@ enum class TouchMode(val id: String) {
     }
 }
 
-/** 电视上画面怎样放进屏幕：完整显示（比例不同时有黑边）/ 铺满（保持比例，裁掉超出的部分）/ 拉伸（填满，不保持比例） */
+/** 电视上画面怎样放进屏幕：自动裁黑边 / 完整显示 / 铺满（保持比例，裁掉超出的部分）/ 拉伸 */
 enum class ScaleMode(val id: String) {
-    FIT("fit"), FILL("fill"), STRETCH("stretch");
+    AUTO("auto"), FIT("fit"), FILL("fill"), STRETCH("stretch");
 
     companion object {
-        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: FIT
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
     }
 }
 
@@ -82,6 +95,8 @@ data class Settings(
     val trustedFp: String = "",
     /** 告诉对方的本机名称，空字符串表示用系统里的设备名称 */
     val deviceName: String = "",
+    /** Android 12 及以下的界面语言；Android 13 起由系统保存。 */
+    val language: AppLanguage = AppLanguage.SYSTEM,
     val fps: Int = Preset.DEFAULT.fps,
     val kbps: Int = Preset.DEFAULT.kbps,
     val maxShort: Int = Preset.DEFAULT.maxShort,
@@ -94,7 +109,7 @@ data class Settings(
     /** 视频编码格式：空字符串表示自动（双方都支持的压缩率最高的格式），否则是 `Codec.wire` */
     val codec: String = "",
     /** 电视上画面的缩放方式 */
-    val tvScale: ScaleMode = ScaleMode.FIT,
+    val tvScale: ScaleMode = ScaleMode.AUTO,
     /** 控制手机时显示返回 / 主页 / 最近任务按钮 */
     val navKeys: Boolean = true,
     /** 远程画面上方显示状态信息（走的路、编码格式、帧率、分辨率、码率、解码器、解码耗时、延迟、抖动、卡顿帧） */
@@ -161,6 +176,7 @@ data class Settings(
     val menuHandleY: Float = 0f,
     /** 首页选择了仅观看，输入控制码和点设备都按这个方式连接。 */
     val preferViewOnly: Boolean = false,
+    val preferExtension: Boolean = false,
 ) {
     fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
         Quality(fps, kbps, maxShort, adaptive, effective)
@@ -181,6 +197,7 @@ data class Settings(
         .put("trustedServer", trustedServer)
         .put("trustedFp", trustedFp)
         .put("deviceName", deviceName)
+        .put("language", language.tag.ifEmpty { null })
         .put("preset", (Preset.match(quality()) ?: Preset.DEFAULT).id)
         .put("fps", fps)
         .put("bitrateKbps", kbps)
@@ -219,6 +236,7 @@ data class Settings(
         .put("menuHandleX", menuHandleX.toDouble())
         .put("menuHandleY", menuHandleY.toDouble())
         .put("preferViewOnly", preferViewOnly)
+        .put("preferExtension", preferExtension)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -230,7 +248,7 @@ data class Settings(
         /** 存着的双指滑动速度认到多少（屏幕密度 5 的上限）；这台能设到多少见 Gestures.maxScrollPercent */
         const val TOUCH_SCROLL_MAX = 1000
 
-        /** 远程终端的字号（和终端页面 client/mobile-terminal/terminal.js 的 FONT_MIN / FONT_MAX 一样） */
+        /** 远程终端的字号（dp） */
         const val TERMINAL_FONT_MIN = 8
         const val TERMINAL_FONT_MAX = 28
         const val TERMINAL_FONT_DEFAULT = 13
@@ -245,6 +263,7 @@ data class Settings(
                 trustedServer = o.optString("trustedServer", ""),
                 trustedFp = o.optString("trustedFp", ""),
                 deviceName = o.optString("deviceName", ""),
+                language = AppLanguage.of(o.optStringOrNull("language")),
                 fps = o.optInt("fps", preset.fps).takeIf { it in Quality.FPS } ?: preset.fps,
                 kbps = o.optInt("bitrateKbps", preset.kbps).takeIf { it in Quality.KBPS } ?: preset.kbps,
                 maxShort = o.optInt("maxShort", preset.maxShort).takeIf(Quality::validShort) ?: preset.maxShort,
@@ -285,6 +304,7 @@ data class Settings(
                 menuHandleY = o.optDouble("menuHandleY", d.menuHandleY.toDouble()).toFloat()
                     .takeIf { it.isFinite() && it in 0f..1f } ?: d.menuHandleY,
                 preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
+                preferExtension = o.optBoolean("preferExtension", d.preferExtension),
             )
         }
     }

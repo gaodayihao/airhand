@@ -11,7 +11,6 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -62,7 +61,9 @@ import app.airhand.android.controller.PadState
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.DisplayInfo
+import app.airhand.android.core.ExtensionState
 import app.airhand.android.core.OsKind
+import app.airhand.android.ui.AirhandActivity
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.theme.AirhandTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,7 +79,7 @@ import kotlinx.coroutines.launch
  *
  * 横屏还是竖屏跟着对方的画面走，手机上可以在菜单里换（见 [ScreenOrientation]）；电视一直横着。
  */
-class SessionActivity : ComponentActivity(), RemoteView.Host {
+class SessionActivity : AirhandActivity(), RemoteView.Host {
     private val app get() = AirhandApp.instance
     private var session: RemoteSession? = null
     private lateinit var view: RemoteView
@@ -357,6 +358,7 @@ fun SessionStatus(session: RemoteSession, big: Boolean, onExit: () -> Unit): Boo
     val phase by session.phase.collectAsState()
     val video by session.videoSize.collectAsState()
     val name by session.hostName.collectAsState()
+    val extension by session.extensionState.collectAsState()
     val who = name.ifBlank { Code.format(session.code) }
     LaunchedEffect(phase) { if (phase is RemoteSession.Phase.Closed) onExit() }
 
@@ -364,7 +366,20 @@ fun SessionStatus(session: RemoteSession, big: Boolean, onExit: () -> Unit): Boo
 
     val st: St? = when (val p = phase) {
         RemoteSession.Phase.Connecting -> St(true, ctx.getString(R.string.session_connecting, who), null, false, false, true)
-        RemoteSession.Phase.Live -> if (video == null) St(true, ctx.getString(R.string.session_waiting_video), null, false, false, false) else null
+        RemoteSession.Phase.Live -> when {
+            session.extension != null && extension != ExtensionState.ON -> {
+                val hint = when (extension) {
+                    null, ExtensionState.STARTING -> R.string.extension_starting
+                    ExtensionState.PRIVACY -> R.string.extension_privacy
+                    ExtensionState.UNAVAILABLE -> R.string.problem_extension_unavailable
+                    else -> R.string.extension_failed
+                }
+                val starting = hint == R.string.extension_starting
+                St(starting, ctx.getString(R.string.extension_mode), ctx.getString(hint), false, !starting, true)
+            }
+            video == null -> St(true, ctx.getString(R.string.session_waiting_video), null, false, false, false)
+            else -> null
+        }
         is RemoteSession.Phase.Reconnecting -> St(true, ctx.getString(R.string.session_reconnecting), Messages.problem(ctx, p.reason), false, false, true)
         is RemoteSession.Phase.WaitingHost -> St(true, ctx.getString(R.string.session_waiting_host, who), ctx.getString(R.string.session_waiting_host_detail), true, false, true)
         is RemoteSession.Phase.Ended -> St(false, ctx.getString(R.string.session_ended), Messages.problem(ctx, p.reason), true, true, true)

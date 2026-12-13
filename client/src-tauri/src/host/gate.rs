@@ -101,6 +101,7 @@ impl DesktopGate {
                 safety: Some(a.safety.clone()),
                 terminal: a.mode == airhand_proto::handshake::SessionMode::Terminal,
                 application: a.mode == airhand_proto::handshake::SessionMode::Application,
+                extension: matches!(a.mode, airhand_proto::handshake::SessionMode::Extension(_)),
                 view_only: a.mode == airhand_proto::handshake::SessionMode::ViewOnly,
             });
         });
@@ -128,6 +129,10 @@ impl Gate for DesktopGate {
     /// 无画面独立文件传输：默认允许，可通过 `config.toml` 的 `file_transfer` 开关控制
     fn file_transfer(&self) -> bool {
         super::file_manager::allowed()
+    }
+
+    fn extension(&self) -> bool {
+        super::virtual_display::available()
     }
 
     #[cfg(windows)]

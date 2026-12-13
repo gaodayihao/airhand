@@ -76,6 +76,16 @@
     <string name="device_delete_title">删除设备？</string>
     <string name="device_delete_text">从“我的设备”里删除“%1$s”。之后需要重新输入控制码才能连接。</string>
     <string name="device_deleted">已删除</string>
+    <string name="action_restart">重启</string>
+    <string name="action_shutdown">关机</string>
+    <string name="device_lock_confirm">确定锁定“%1$s”的屏幕？你可能需要在设备上解锁。</string>
+    <string name="device_restart_confirm">确定重启“%1$s”？连接会中断，未保存的工作可能会丢失。</string>
+    <string name="device_shutdown_confirm">确定关闭“%1$s”？未保存的工作可能会丢失，重新开机前无法连接。</string>
+    <string name="device_power_menu_confirm">在“%1$s”上显示系统电源菜单？这不会直接重启或关机。</string>
+    <string name="device_action_received">“%1$s”已收到%2$s请求</string>
+    <string name="device_action_unavailable">对方设备不支持此操作，或尚未开启远程操作权限。</string>
+    <string name="device_action_failed">对方系统未能执行此操作，请检查权限和设备状态。</string>
+    <string name="device_action_unknown">未收到操作确认。请检查对方设备的状态和 Airhand 版本，不会自动重试。</string>
 
     <!-- 共享本机 -->
     <string name="share_title">共享本机</string>
@@ -233,6 +243,9 @@
     <string name="touch_scroll_speed">双指滑动速度</string>
     <string name="touch_scroll_fling">双指滑动惯性</string>
     <string name="touch_scroll_fling_desc">双指松手后继续惯性滚动；关闭则松手即停</string>
+    <string name="settings_general">通用</string>
+    <string name="settings_language">语言 / Language</string>
+    <string name="language_system">跟随系统</string>
     <string name="settings_data">数据</string>
     <string name="clear_devices">清除已保存的设备</string>
     <string name="clear_devices_desc">共 %1$d 台</string>
@@ -306,10 +319,10 @@
 
     <!-- 远程终端（不传画面，见 TerminalSession / TerminalActivity） -->
     <string name="terminal">终端</string>
-    <string name="terminal_open">打开终端（不传画面）</string>
+    <string name="terminal_open">打开终端</string>
     <string name="terminal_computer_only">只有电脑支持终端</string>
     <string name="terminal_connect_hint">在对方电脑上运行命令行，不传输屏幕画面。</string>
-    <string name="terminal_active">终端 · 点按回到终端</string>
+    <string name="terminal_active">终端 × %1$d · 点按返回</string>
     <string name="terminal_opening">正在打开终端…</string>
     <string name="terminal_exited">终端里的程序已退出</string>
     <string name="terminal_exited_code">终端里的程序已退出（退出码 %1$d）</string>
@@ -318,7 +331,8 @@
     <string name="terminal_gap">……断开期间的输出太多，有一段没有留住……</string>
     <string name="terminal_new_shell">（原来的终端已经不在了，这是一个新的终端）</string>
     <string name="terminal_expired">原来的终端已经不在了（断开太久，或者对方重启过），正在打开一个新的……</string>
-    <string name="terminal_redrawn">（显示重新开始了，之前的输出不再显示）</string>
+    <string name="terminal_new_tab">新建终端</string>
+    <string name="terminal_rename">重命名标签</string>
     <string name="terminal_font_smaller">缩小字号</string>
     <string name="terminal_font_larger">放大字号</string>
     <string name="terminal_font_size">字号 %1$d</string>
@@ -332,13 +346,13 @@
     <string name="terminal_close">关闭终端</string>
     <string name="terminal_close_title">关闭终端？</string>
     <string name="terminal_close_text">“%1$s”上终端里正在运行的程序会随之结束。</string>
-    <string name="terminal_replace_title">关闭现在的终端？</string>
-    <string name="terminal_replace_text">同一时间只能开一个终端。“%1$s”上终端里正在运行的程序会随之结束。</string>
+    <string name="terminal_close_all">关闭全部终端</string>
+    <string name="terminal_close_all_text">将关闭“%1$s”上的 %2$d 个终端，正在运行的程序会随之结束。</string>
     <string name="terminal_auto_keyboard">进入终端时打开键盘</string>
     <string name="terminal_auto_keyboard_desc">终端就绪后自动弹出软键盘。</string>
     <string name="terminal_haptics">触感反馈</string>
     <string name="terminal_haptics_desc">点按快捷键、长按和终端响铃时振动。</string>
-    <string name="terminal_help">点屏幕直接输入，上下滑动看输出，双指缩放改字号，长按可查找和复制文字。\n\nCtrl、Alt 点一次用于下一个键，点两次锁定，再点取消。方向键可长按连发，Fn 打开更多按键。\n\n点铅笔在本机编辑草稿。「插入」只粘贴内容，「执行」还会发送回车。返回首页不会关闭终端。</string>
+    <string name="terminal_help">点 + 新建终端（每台电脑最多 8 个），点标签切换，长按标签改名。绿点表示有新输出。返回首页不会关闭终端。\n\n点屏幕直接输入，上下滑动看输出，双指缩放改字号，长按可查找和复制文字。\n\nCtrl、Alt 点一次用于下一个键，点两次锁定，再点取消。方向键可长按连发，Fn 打开更多按键。\n\n点铅笔在本机编辑草稿。「插入」只粘贴内容，「执行」还会发送回车。</string>
     <string name="terminal_edit">在本机编辑</string>
     <string name="terminal_draft">本机草稿 · 尚未发送</string>
     <string name="terminal_insert">插入</string>
@@ -396,13 +410,18 @@
     <string name="scroll_section_touch">屏幕双指滑动</string>
     <string name="menu_clipboard">剪贴板</string>
     <string name="menu_displays">显示器</string>
-    <string name="extension_toggle">无线扩展屏</string>
+    <string name="extension_mode">扩展屏幕</string>
+    <string name="extension_resolution">扩展屏分辨率</string>
+    <string name="extension_local">使用本机屏幕分辨率</string>
+    <string name="extension_custom">自定义</string>
+    <string name="extension_width">宽度 (px)</string>
+    <string name="extension_height">高度 (px)</string>
+    <string name="extension_invalid">请使用自定义分辨率，宽和高均为 320–8192 的整数，总像素不超过 8192 × 4320。</string>
     <string name="extension_off">把这台设备用作电脑的第二块屏幕，电脑原来的屏幕照常使用</string>
     <string name="extension_starting">正在添加独立显示器，画面会自动切换</string>
-    <string name="extension_on">可以从电脑把窗口拖到这里。在电脑的显示设置中调整屏幕位置。关闭后返回原画面</string>
-    <string name="extension_privacy">请先关闭防窥模式</string>
-    <string name="extension_failed">无线扩展屏未能启动。请确认电脑有亮着的主屏，并在显示设置中检查是否为扩展模式，然后重试</string>
-    <string name="extension_unavailable_mac">这台 Mac 无法创建虚拟显示器</string>
+    <string name="extension_privacy">扩展屏与防窥模式不能同时使用。请关闭防窥模式后重新连接。</string>
+    <string name="extension_failed">无法使用此分辨率的扩展屏。请确认电脑主屏已点亮，且其他扩展屏会话使用相同分辨率，然后重新连接。</string>
+    <string name="problem_extension_unavailable">对方无法创建扩展屏。请使用 Mac 或为所有用户安装了 Airhand 和虚拟显示器驱动的 Windows 电脑，并更新两端的 Airhand。</string>
     <string name="menu_fit">适应屏幕</string>
     <string name="menu_fit_desc">将放大后的画面恢复为适应屏幕大小</string>
     <string name="menu_to_landscape">切到横屏</string>
@@ -731,6 +750,10 @@
     <string name="tv_enter_code_hint">用遥控器的数字键或下面的键盘输入 6 位控制码</string>
     <string name="tv_recent">最近连接</string>
     <string name="tv_recent_empty">连接过的设备会显示在这里</string>
+    <string name="tv_edit_hint">按确认键编辑，改好后选择“保存”</string>
+    <string name="tv_done">完成</string>
+    <string name="tv_quality_preset">预设</string>
+    <string name="tv_quality_hint">方向键选择 · 确认键应用</string>
     <string name="tv_session_hint">按 确认键 打开菜单 · 返回键 断开</string>
     <string name="tv_sound">声音</string>
     <string name="tv_info">显示连接信息</string>
@@ -738,6 +761,7 @@
     <string name="codec_auto">自动</string>
     <string name="codec_auto_value">自动（%1$s）</string>
     <string name="tv_scale">画面缩放</string>
+    <string name="tv_scale_auto">自动裁黑边</string>
     <string name="tv_scale_fit">完整显示</string>
     <string name="tv_scale_fill">铺满（裁掉边缘）</string>
     <string name="tv_scale_stretch">拉伸全屏</string>

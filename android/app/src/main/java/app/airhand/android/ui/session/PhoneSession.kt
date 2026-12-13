@@ -259,7 +259,6 @@ fun PhoneSession(
         if (failedDecoder == null) dismissed = dismissed.filterNot { it.startsWith("decoder:") }.toSet()
     }
     LaunchedEffect(extension) {
-        if (extension != ExtensionState.FAILED) dismissed = dismissed - "extension"
         if (extension == ExtensionState.ON) view.fit()
     }
     val gm = gestureMode(mode, os, touch)
@@ -402,7 +401,6 @@ fun PhoneSession(
                     else ctx.getString(R.string.decoder_fallback, it.label, quality.codec.label)
                 },
                 (PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")).takeIf { privacy == PrivacyState.FAILED },
-                ("extension" to ctx.getString(R.string.extension_failed)).takeIf { extension == ExtensionState.FAILED },
             ).filter { it.first !in dismissed }
         if (editor == null) {
             Column(
@@ -580,7 +578,7 @@ fun PhoneSession(
                         )
                     }
                     Page.DISPLAYS -> SubPage(stringResource(R.string.menu_displays), { page = Page.MAIN }) {
-                        DisplayPage(session, os, onClose = { menu = false })
+                        Displays(session, onDone = { menu = false })
                     }
                     Page.CLIPBOARD -> SubPage(stringResource(R.string.menu_clipboard), { page = Page.MAIN }) {
                         ClipboardActions(session, onDone = { menu = false })
@@ -937,7 +935,6 @@ private fun MainMenu(
     val hostMuted by session.hostMuted.collectAsState()
     val displays by session.displays.collectAsState()
     val currentDisplay by session.currentDisplay.collectAsState()
-    val extension by session.extensionState.collectAsState()
     val activeFileJobs by session.fileManager.activeJobCount.collectAsState()
 
     Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -947,6 +944,7 @@ private fun MainMenu(
             Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val parts = listOfNotNull(
                 if (session.viewOnly) stringResource(R.string.view_only) else null,
+                if (session.extension != null) stringResource(R.string.extension_mode) else null,
                 encoder?.codec?.label,
                 (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
                 stats?.let { "${it.fps.roundToInt()} fps" },
@@ -973,7 +971,7 @@ private fun MainMenu(
         }
         IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
     }
-    if (displays.size > 1) {
+    if (displays.size > 1 && session.extension == null) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1037,15 +1035,17 @@ private fun MainMenu(
     ) {
         val cell = Modifier.weight(1f)
         Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell) { onPage(Page.VIDEO) }
-        if (displays.size > 1 || extension != null) {
-            Action(Icons.Outlined.Monitor, stringResource(R.string.menu_displays), cell, active = extension?.active == true) { onPage(Page.DISPLAYS) }
+        if (displays.size > 1 && session.extension == null) {
+            Action(Icons.Outlined.Monitor, stringResource(R.string.menu_displays), cell) { onPage(Page.DISPLAYS) }
         }
         if (!session.viewOnly) {
             Action(Icons.Outlined.ContentPaste, stringResource(R.string.menu_clipboard), cell) { onPage(Page.CLIPBOARD) }
             Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
             Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
             Action(Icons.Outlined.SportsEsports, gameKeysLabel(session.os), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
-            Action(Icons.Outlined.Security, stringResource(R.string.cat_security), cell, active = privacy?.active == true || hostMuted) { onPage(Page.SECURITY) }
+            if (session.extension == null) {
+                Action(Icons.Outlined.Security, stringResource(R.string.cat_security), cell, active = privacy?.active == true || hostMuted) { onPage(Page.SECURITY) }
+            }
             Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
         }
     }
@@ -1417,33 +1417,6 @@ private fun VideoCategoryPage(
         desc = stringResource(R.string.auto_rotate_desc),
         checked = settings.autoRotate,
     ) { v -> onUpdate { it.copy(autoRotate = v) } }
-}
-
-@Composable
-private fun DisplayPage(session: RemoteSession, os: OsKind, onClose: () -> Unit) {
-    val displays by session.displays.collectAsState()
-    val extension by session.extensionState.collectAsState()
-    if (displays.size > 1 || extension != null) {
-        extension?.let { state ->
-            val hint = when (state) {
-                ExtensionState.UNAVAILABLE -> if (os == OsKind.MAC) R.string.extension_unavailable_mac else R.string.privacy_unavailable
-                ExtensionState.OFF -> R.string.extension_off
-                ExtensionState.STARTING -> R.string.extension_starting
-                ExtensionState.ON -> R.string.extension_on
-                ExtensionState.PRIVACY -> R.string.extension_privacy
-                ExtensionState.FAILED -> R.string.extension_failed
-            }
-            ToggleRow(
-                title = stringResource(R.string.extension_toggle),
-                desc = stringResource(hint),
-                checked = state.active,
-                enabled = state.usable,
-                onChange = session::setExtension,
-            )
-        }
-        if (displays.size > 1 && extension?.active != true) Displays(session, onDone = onClose)
-    }
-
 }
 
 /** 鼠标与触控（锁定鼠标、本地光标、外接鼠标滚轮、屏幕双指滑动） */

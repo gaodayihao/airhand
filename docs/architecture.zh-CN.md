@@ -113,7 +113,8 @@ Windows Graphics Capture 按窗口采集，纹理交给原有 D3D11 编码管线
 - **断线重连**：会话断了（不是正常断开）被控端把终端留 30 分钟（`airhand_link::host::terminal::GRACE`），这期间一直读，只留最近的 1 MiB。控制端重连之后带着开好时给的凭证和收到了哪里再开，从那里接着发；凭证绑着控制端的公钥，别人拿不走。正常断开、本机用户断开所有控制端、关掉“允许远程终端”时马上结束
 - **伪终端**：macOS / Linux 是 `openpty` + 登录 shell（`setsid`、`TIOCSCTTY`）；Windows 是 ConPTY。服务里的被控端是 SYSTEM，ConPTY 的宿主和里面的程序又得是同一个用户：它以控制台会话里登录的用户的身份（`WTSQueryUserToken`、`CreateEnvironmentBlock`）运行助手 `airhand.exe --terminal`，只让它继承两个管道（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`），终端开在助手里，经它的标准输入输出收发（`client/src-tauri/src/host/terminal/helper.rs`）
 - 控制端服务把输出解成文字交给界面（一个 UTF-8 字符被拆在两条里时前半截留到下一条），同时告诉界面这些文字是几个字节，界面按字节确认。控制台的终端（`client/src/lib/terminal.ts`）和 xterm.js 一起按需加载
-- **手机上**（Android 的 `controller/TerminalSession.kt`、iOS 的 `Terminal/TerminalSession.swift`）：连接、重连、开终端、接回、确认和控制台一样，命令就是控制台的那几个（`terminalOpen` 等，经 `airhand-mobile` 的 `Ctl::call`）。显示用同一个 xterm.js：`client/mobile-terminal/` 是一个普通页面（不是模块，Android 的 WebView 从 `file:///android_asset` 打开模块脚本加载不了），构建时和 `client/node_modules` 里的 xterm.js 一起拷进 App（Android 的 `terminalAssets` 任务、iOS 的 `scripts/terminal-page.sh`），用 WebView / WKWebView 打开，和原生之间用 JSON 消息互相调用（见 `terminal.js` 开头）。页面属于会话、不属于界面：离开终端界面再回来内容还在；页面的进程被系统收回了就换一个新的，把没确认的都确认掉，再让程序重画一遍。键盘在原生那边（看不见的输入框，和远程画面一样处理输入法组字），打的字、快捷键栏上的键交给页面，按终端现在的模式（应用光标键）换成字节（`keys.js`）。弹出软键盘时终端**不改大小**：键盘盖在终端上，页面把光标所在的行挪到键盘上面。每开关一次键盘就改一次大小的话，claude 这类程序每次都整屏重画，Windows 的 ConPTY 在接回终端之后改大小还会和 xterm 对不上光标的位置。手势在页面里处理：一个手指滑是往回看（全屏的程序里是上下键，程序要鼠标时是滚轮事件），点一下弹出键盘，长按复制文字，两个手指捏改字号
+- **手机上的会话**（Android 的 `controller/TerminalSession.kt`、iOS 的 `Terminal/TerminalSession.swift`）：每台电脑一条连接，最多 8 个独立标签。标签持有本地屏幕、接回凭证和字节位置，重连时为每个还在运行的标签分配新的 `term`。`airhand-mobile` 的 `openScreen` 先绑定本地屏幕，再发协议原有的 `TerminalOpen`，无需升级被控端
+- **原生终端**（`crates/airhand-mobile/src/terminal`）：会话信箱合并相邻的小块输出，手机的轮询线程用 `alacritty_terminal` 解析，界面按解析完成的原始字节数确认，不传整段输出 JSON。后台标签照常解析和确认，不绘制；当前标签按需通过 JNI / C ABI 取变化行，Android 用 Canvas，iOS 用 Core Text。原生输入框处理组字，Rust 按终端模式编码按键、括号粘贴和滚轮事件。弹出软键盘时只平移画布让光标可见，不改变远端伪终端大小
 
 ### 协议的演进
 
@@ -239,7 +240,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 | 解码 | 控制端用 **WebCodecs** GPU 解码（`optimizeForLatency`），解完马上画到 `desynchronized` Canvas |
 | 显示 | 画面**只缩放一次**：控制端按画面在窗口里实际显示的设备像素大小请求分辨率（不超过用户选的上限），被控端一次缩到位，控制端按 1:1 显示并对齐到设备像素（见 `client/src/lib/fit.ts`）。浏览器再缩放一次（尤其是比例接近 1、或者落在半个像素上）会让文字发虚。<br>**画面增强**（可选，画质面板里，默认关）：画面要放大显示时（分辨率上限比窗口小），canvas 改成显示的大小，Worker 在一个共用的 WebGL2 OffscreenCanvas 上把 VideoFrame 用 Catmull-Rom 放大（限制在最近 4 个像素的范围内，不产生振铃），再按亮度做自适应锐化（思路同 AMD CAS，只改亮度：4:2:0 的色度锐化了只会放大色边），然后直接画到会话的 2D canvas 上；1:1 时只锐化，要缩小时不处理。1080p → 4K 每帧约 0.5 ms（RTX 4080 笔记本，和直接画差不多；先 `transferToImageBitmap` 再画要多约 2 ms）。最后一帧留着，显示区域变了、开关增强时画面静止也能马上重画。不支持 WebGL2 时退回 2D canvas 的高质量缩放（见 `client/src/lib/enhance.ts`）。<br>**Android 按屏幕要画面**：没放大时和桌面控制台一样，按远程画面视图的像素大小算短边上限（`VideoFit.viewMaxShort`），和画质设置取较严的，放在画质设置的 `maxShort` 里发（手机被控端不看 `view` 命令）；收到的画面比视图小不到 4% 时按 1:1 显示、平移对齐到整像素。键盘盖在画面上、不改视图大小；视图变了 400 ms 后才发。电视铺满 / 拉伸时不限<br>**Android 双指放大**：放大后按整个画面显示的大小向对方要更清楚的画面（720 / 1080 / 1440 / 2160 往上取，够到对方屏幕就是原始分辨率，还要本机解码器放得下；不比画质设置里的低，“原画”也只要放大后显示得出来的），手指停下 400 ms 后才发，缩回去之后恢复；分辨率变了、宽高比不变时保持放大的位置（见 `VideoFit.zoomMaxShort`） |
 | 光标 | 远端光标的**形状**同步到本地光标，移动在本地完成，**感觉不到延迟**（游戏模式下光标由被控端画进画面里，见上面的“鼠标”）。形状按槽位缓存（每个会话 32 个，由被控端决定哪个槽位放什么）：动画光标（例如忙碌时的转圈）反复用到的那几帧只在第一次发图像，之后控制流上只发槽位，界面也按槽位缓存生成好的光标 |
-| 后台会话 | 不在屏幕上的会话自动降到 5 fps |
+| 后台会话 | 桌面和网页控制台把不可见且没有弹出窗口的会话限制到最多 5 fps，同时按帧率比例调低码率上限（最低 100 kbps），避免恒定码率编码器在低帧率下发出很大的补帧。重新可见时恢复用户设置 |
 
 本机实测（RTX 4080 笔记本，4K 屏输出 1080p，每帧从交给编码器到拿到码流，中位数，`cargo run --release --example encode_bench`）：GPU 零拷贝 H.264 约 5 ms、HEVC 约 4.5 ms、AV1 约 3 ms；OpenH264 软件编码约 50 ms。
 

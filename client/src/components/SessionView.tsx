@@ -1,5 +1,4 @@
 import {
-  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -7,7 +6,7 @@ import {
   useState,
 } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { fmtCode, openSession, toggleFullscreen } from "../lib/actions";
+import { closeTab, fmtCode, openSession, toggleFullscreen } from "../lib/actions";
 import { api } from "../lib/api";
 import { t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
@@ -22,15 +21,15 @@ import {
   IconAppWindow,
   IconArrowLeft,
   IconChevron,
-  IconExpand,
+  IconExtension,
   IconEye,
   IconFolder,
   IconPopOut,
-  IconShrink,
   IconWarn,
 } from "./Icons";
 import { Dropdown } from "./Popover";
 import { SessionOverlay } from "./SessionOverlay";
+import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { SignalButton } from "./SignalPopover";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
@@ -59,61 +58,6 @@ type Menu = null | "signal" | "control" | "sessions";
 /** 第二行的按钮不抓走键盘焦点（同 TitleBar 的 keepFocus），否则远程画面失焦后键盘输入就断了 */
 const keepFocus = (e: { preventDefault(): void }) => e.preventDefault();
 
-/** 顶端热区的高度（和 .hot-edge 一致） */
-const HOT_EDGE = 6;
-/** 鼠标从这个高度以内移出网页，也算移到了顶端（例如 macOS 的菜单栏常驻、带刘海的屏幕，网页顶端上面还有一条） */
-const LEAVE_TOP = 48;
-/**
- * 工具栏周围这一圈内不收起：跨过热区和工具栏之间的空隙；macOS 上的网页版全屏时鼠标碰到顶端，
- * 系统菜单栏和浏览器的工具栏会滑下来盖住工具栏，鼠标往下移出它们时还在这一圈里
- * （桌面版全屏时菜单栏不出现，见 src-tauri/src/fullscreen.rs）
- */
-const KEEP_NEAR = 32;
-
-/**
- * 全屏时悬浮工具栏的显示 / 收起。不用 CSS :hover：macOS 的系统菜单栏盖住顶端时网页就不算悬停了，
- * 工具栏会马上收起。这里只在鼠标明确离开（在网页里移到了工具栏附近以外）时才收起。
- * `win`：工具栏在哪个窗口里（弹出窗口的工具栏也用它，见 PopoutView）
- */
-export function useToolbarReveal(active: boolean, toolbar: RefObject<HTMLElement | null>, win: Window = window) {
-  // 全屏中切换到别的连接时会重新挂载，这时鼠标还在工具栏上：先显示
-  const [revealed, setRevealed] = useState(active);
-  const shown = useRef(active);
-  useEffect(() => {
-    const set = (v: boolean) => {
-      shown.current = v;
-      setRevealed(v);
-    };
-    if (!active) {
-      set(false);
-      return;
-    }
-    const near = (x: number, y: number) => {
-      const r = toolbar.current?.getBoundingClientRect();
-      return !!r && x >= r.left - KEEP_NEAR && x <= r.right + KEEP_NEAR && y <= r.bottom + KEEP_NEAR;
-    };
-    const onPointer = (e: PointerEvent) => {
-      // 按着键拖动时（例如把远程的窗口拖到顶端）不弹出；触摸屏点一下顶端也能弹出
-      if (e.clientY <= HOT_EDGE && (e.buttons === 0 || e.type === "pointerdown")) set(true);
-      else if (shown.current && !near(e.clientX, e.clientY)) set(false);
-    };
-    const onLeave = (e: MouseEvent) => {
-      if (e.relatedTarget) return; // 还在网页里
-      set(e.clientY <= LEAVE_TOP && e.buttons === 0);
-    };
-    const doc = win.document;
-    win.addEventListener("pointermove", onPointer);
-    win.addEventListener("pointerdown", onPointer);
-    doc.addEventListener("mouseout", onLeave);
-    return () => {
-      win.removeEventListener("pointermove", onPointer);
-      win.removeEventListener("pointerdown", onPointer);
-      doc.removeEventListener("mouseout", onLeave);
-    };
-  }, [active, toolbar, win]);
-  return revealed;
-}
-
 export function SessionView({ s }: { s: RemoteSession }) {
   // 订阅语言切换（文案直接用导入的 t）
   useT();
@@ -131,7 +75,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const [dropping, setDropping] = useState(false);
   const toolbarRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  const revealed = useToolbarReveal(immersive, toolbarRef);
+  const [revealed, setRevealed] = useState(immersive);
   // 菜单关掉后键盘回到远程画面（例如按 Esc 关掉画质面板后接着打字）
   const closeMenu = useCallback(() => {
     setMenu(null);
@@ -220,7 +164,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   }, []);
 
   // 第一次锁定鼠标时（自动模式里被控端隐藏光标、进入游戏模式）提示怎么放开：
-  // 全屏时 Esc 发给了对方，指针也碰不到顶端叫出工具栏
+  // 全屏时 Esc 发给了对方，指针也碰不到屏幕边缘叫出工具栏
   const pointerLocked = s.pointerLocked;
   const lockHinted = useRef(false);
   useEffect(() => {
@@ -291,19 +235,19 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   return (
     <div className={`session-view ${immersive ? "immersive" : ""}`}>
-      {immersive && <div className="hot-edge" />}
-      <header ref={toolbarRef} className={`toolbar session-bar ${revealed ? "revealed" : ""}`}>
+      <SessionToolbar fullscreen={immersive} className="session-bar" headerRef={toolbarRef} onRevealChange={setRevealed}>
         {immersive && multi && (
           // 全屏时看不到标签栏：在这里切换到其它连接
           <div className="menu-anchor addr-switch">
             <button
               className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`}
               title={t("session.switchSession")}
+              aria-expanded={menu === "sessions"}
               onMouseDown={keepFocus}
               onClick={() => toggleMenu("sessions")}
             >
               <span className={`dot ${s.state}`} />
-              <span className="host">{title}</span>
+              <span className="host" title={title}>{title}</span>
               <IconChevron size={14} />
             </button>
             {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
@@ -311,6 +255,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
         )}
         {s.application ? (
           <div className="display-tab active">{s.appWindow?.title ?? t("connect.application")}</div>
+        ) : s.extension ? (
+          <div className="display-tab active">{t("connect.extension")} · {s.extension.width}×{s.extension.height}</div>
         ) : (
           <DisplayTabBar
             s={s}
@@ -328,6 +274,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <span className="badge" title={t("connect.viewOnlyTip")}>
               <IconEye size={16} />
               {t("connect.viewOnly")}
+            </span>
+          )}
+          {s.extension && (
+            <span className="badge" title={t("extension.on")}>
+              <IconExtension size={16} />
+              {t("connect.extension")} · {s.extension.width}×{s.extension.height}
             </span>
           )}
           {live && s.mode === "desktop" && s.hostPlatform === "windows" && (
@@ -389,14 +341,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <IconFolder size={17} />
             {s.fm.activeTransferCount > 0 && <span className="fm-tb-badge">{s.fm.activeTransferCount}</span>}
           </button>
-          <button
-            className={`tb-btn icon ${immersive ? "on" : ""}`}
-            title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
-            onMouseDown={keepFocus}
-            onClick={fullscreen}
-          >
-            {immersive ? <IconShrink size={17} /> : <IconExpand size={17} />}
-          </button>
+          <FullscreenControls fullscreen={immersive} target={s} onToggle={fullscreen} />
           <ControlCenter
             s={s}
             open={menu === "control"}
@@ -412,7 +357,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             immersive={immersive}
           />
         </div>
-      </header>
+      </SessionToolbar>
 
       <div
         ref={stageRef}
@@ -440,7 +385,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
         }}
       >
-        {!s.application ? <CanvasHost s={s} interactive={live} /> : live && (
+        {live && s.extension && s.extensionState !== "on" ? <ExtensionStatus s={s} />
+          : !s.application ? <CanvasHost s={s} interactive={live} /> : live && (
           !s.appWindow ? <ApplicationPicker s={s} /> : detachedApp ? <DetachedApplication s={s} /> : (
             <>
               <CanvasHost s={s} interactive={s.appInteractive} />
@@ -502,6 +448,21 @@ export function SessionView({ s }: { s: RemoteSession }) {
   );
 }
 
+function ExtensionStatus({ s }: { s: RemoteSession }) {
+  const state = s.extensionState;
+  const waiting = state === null || state === "starting";
+  const hint = waiting ? t("extension.starting") : state === "unavailable" ? t("problem.extensionUnavailable")
+    : state === "privacy" ? t("extension.privacy") : t("extension.failed");
+  return (
+    <div className="stage-overlay">
+      <div className="overlay-card" role="status">
+        {waiting ? <span className="spinner" /> : <IconWarn size={22} />}
+        <p>{hint}</p>
+        <button className="ghost-btn" onClick={() => closeTab(s.id)}>{t("common.disconnect")}</button>
+      </div>
+    </div>
+  );
+}
 
 /** 全屏时切换到其它连接（标签栏藏起来了），仍然保持全屏 */
 function SessionSwitcher({ current, onClose }: { current: RemoteSession; onClose: () => void }) {
@@ -532,6 +493,7 @@ function SwitcherItem({ s, active, onPick }: { s: Session; active: boolean; onPi
         <span className={`dot ${s.state}`} />
         <span className="ellipsis">{title}</span>
         {s.kind === "desktop" && s.viewOnly && <span className="badge">{t("connect.viewOnly")}</span>}
+        {s.kind === "desktop" && s.extension && <span className="badge">{t("connect.extension")}</span>}
       </span>
       <span className="muted small">{s.state === "live" ? fmtCode(s.code) : sessionStateText(s)}</span>
     </button>

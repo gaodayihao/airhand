@@ -833,7 +833,8 @@ impl Console {
                         if !opts.terminal
                             && !opts.file_transfer
                             && !opts.application
-                            && !opts.view_only =>
+                            && !opts.view_only
+                            && opts.extension.is_none() =>
                     {
                         Frontend::Desktop {
                             clipboard: new(),

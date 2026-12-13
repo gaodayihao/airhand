@@ -4,7 +4,6 @@
 import {
   type ReactNode,
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -237,12 +236,11 @@ export function ControlCenter({
   const mobileHost = s.hostPlatform === "android" || s.hostPlatform === "ios";
   const hasGamepad = s.gamepadState !== null && pads.length > 0;
   const rows: { key: ControlSub; icon: ReactNode; label: string; dot?: "on" | "warn" }[] = [];
-  if (!s.application && (s.displays.length > 1 || s.extensionState !== null)) {
+  if (!s.application && !s.extension && s.displays.length > 1) {
     rows.push({
       key: "displays",
       icon: <IconMonitor size={16} />,
       label: t("cc.displays"),
-      dot: s.extensionState === "failed" ? "warn" : s.extensionActive ? "on" : undefined,
     });
   }
   rows.push({ key: "quality", icon: <IconSliders size={16} />, label: t("session.quality") });
@@ -272,12 +270,14 @@ export function ControlCenter({
   }
   if (!s.viewOnly) {
     rows.push({ key: "tools", icon: <IconKeyboard size={16} />, label: t("cc.tools"), dot: s.clipboardSync ? "on" : undefined });
-    rows.push({
-      key: "security",
-      icon: privacyActive(s) ? <IconShield size={16} /> : <IconShieldOff size={16} />,
-      label: t("cc.security"),
-      dot: s.privacyState === "failed" ? "warn" : s.privacyState === "on" || s.hostMuted ? "on" : undefined,
-    });
+    if (!s.extension) {
+      rows.push({
+        key: "security",
+        icon: privacyActive(s) ? <IconShield size={16} /> : <IconShieldOff size={16} />,
+        label: t("cc.security"),
+        dot: s.privacyState === "failed" ? "warn" : s.privacyState === "on" || s.hostMuted ? "on" : undefined,
+      });
+    }
   }
 
   // 展开项被隐藏（例如显示器只剩一个了）：回到不展开
@@ -417,38 +417,12 @@ function SubPanel({
   }
 }
 
-/** 复用显示器菜单里的原生复选框样式，状态由对方确认 */
-function ExtensionToggle({ s }: { s: RemoteSession }) {
-  const id = useId();
-  const state = s.extensionState;
-  if (state === null) return null;
-  const hint = state === "unavailable" ? t(s.hostPlatform === "mac" ? "extension.unavailableMac" : "privacy.unavailable")
-    : state === "privacy" ? t("extension.privacy")
-    : !s.extensionUsable ? t("extension.popouts")
-    : t(`extension.${state}`);
-  return (
-    <label className={`dd-item toggle ${s.extensionUsable ? "" : "disabled"}`} htmlFor={id}>
-      <span>
-        <span id={`${id}-title`}>{t("extension.toggle")}</span>
-        <span id={`${id}-hint`} className="muted small block" aria-live="polite">{hint}</span>
-      </span>
-      <input
-        id={id} type="checkbox" {...{ switch: "" }} role="switch" className="switch"
-        aria-labelledby={`${id}-title`} aria-describedby={`${id}-hint`}
-        checked={s.extensionActive} disabled={!s.extensionUsable}
-        onChange={(e) => s.setExtension(e.target.checked)}
-      />
-    </label>
-  );
-}
-
 /** 显示器：点切换、放到单独窗口 / 放回来（网页版靠这里的按钮开窗口：浏览器只在点击里让开），同时查看全部屏幕 */
 function DisplaysPanel({ s, onClose, onToast }: { s: RemoteSession; onClose: () => void; onToast: (text: string) => void }) {
   const showingAll = s.allDisplays && s.shown.length > 1;
   return (
     <div className="cc-list display-menu">
-      {s.extensionState !== null && <ExtensionToggle s={s} />}
-      {!s.extensionActive && s.displays.length > 1 && s.displays.map((d) => {
+      {!s.extension && s.displays.length > 1 && s.displays.map((d) => {
         const popped = s.isPopped(d.index);
         const canPop = s.canPopOut(d.index);
         return (
@@ -493,7 +467,7 @@ function DisplaysPanel({ s, onClose, onToast }: { s: RemoteSession; onClose: () 
           </div>
         );
       })}
-      {!s.extensionActive && s.canShowAll && (
+      {!s.extension && s.canShowAll && (
         <>
           <div className="dd-sep" />
           <label className="dd-item toggle">

@@ -154,7 +154,8 @@
 //!
 //! # 无线扩展屏
 //!
-//! 支持的被控端在 Hello 后用 [`HostMsg::Extension`] 报告本会话的状态。控制端用 [`ControllerMsg::Extend`]
+//! 独立扩展屏会话在握手里指定分辨率，确认后再建屏，只有独立屏就绪才采集。支持的被控端在 Hello 后用
+//! [`HostMsg::Extension`] 报告本会话的状态。旧控制端在普通桌面会话里用 [`ControllerMsg::Extend`]
 //! 申请一块独立的桌面，开好后被控端自动切过去（照常发 [`HostMsg::Displays`]），把本机鼠标画进画面。
 //! 关闭时回到原来的视图，最后一个使用它的会话关闭或离开就撤屏。防窥优先，不能用扩展屏解除防窥。
 //!
@@ -319,6 +320,9 @@ pub enum HostMsg {
         #[n(0)]
         direct: bool,
     },
+    /// 设备操作会话的唯一回复，不发 Hello 或媒体。
+    #[n(21)]
+    DeviceAction(#[n(0)] DeviceActionStatus),
     /// 被控端当前桌面是否处于锁屏状态（仅 Windows 服务模式可用；UAC 弹窗不计入）。
     #[n(100)]
     LockState {
@@ -336,6 +340,15 @@ pub enum HostMsg {
     /// 独立文件管理器事件（见 [`crate::fs`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(102)]
     FileManager(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<FsEvent>),
+}
+
+open_enum! {
+    pub enum DeviceActionStatus {
+        /// 被控端已提交请求，不保证系统最终完成关机等操作。
+        Accepted = 0 => "accepted",
+        Unavailable = 1 => "unavailable",
+        Failed = 2 => "failed",
+    }
 }
 
 /// id 仅限本次会话和本次列举，不是系统窗口句柄。
@@ -540,6 +553,7 @@ impl HostMsg {
             HostMsg::CursorImage { .. } | HostMsg::Clipboard { .. } => SessionLane::Bulk,
             HostMsg::Files(None) | HostMsg::FileManager(None) => SessionLane::Control,
             HostMsg::Hello(_)
+            | HostMsg::DeviceAction(_)
             | HostMsg::Applications { .. }
             | HostMsg::Displays { .. }
             | HostMsg::Notice(_)
