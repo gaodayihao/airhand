@@ -110,6 +110,13 @@ fn commands() -> Vec<(Value, Command)> {
             json!({ "cmd": "display", "sid": 3, "index": 1 }),
             Command::Display { sid: 3, index: 1 },
         ),
+        (
+            json!({ "cmd": "application", "sid": 3, "window": 7 }),
+            Command::Application {
+                sid: 3,
+                window: Some(7),
+            },
+        ),
         // 多屏同时显示：第 i 项是第 i 路画面（Android 只看一个显示器，不用它）
         (
             json!({ "cmd": "view", "sid": 3, "streams": [{ "display": 1, "maxShort": 720 }, { "display": 0, "maxShort": 0 }] }),
@@ -146,6 +153,10 @@ fn commands() -> Vec<(Value, Command)> {
                 mode: PrivacyMode::Overlay,
                 preset: "black".into(),
             },
+        ),
+        (
+            json!({ "cmd": "extend", "sid": 3, "on": true }),
+            Command::Extend { sid: 3, on: true },
         ),
         (
             json!({ "cmd": "clipboard", "sid": 3, "text": "hi" }),
@@ -271,6 +282,8 @@ fn connect_options() -> (Value, ConnectOptions) {
             lock_on_end: true,
             terminal: false,
             file_transfer: false,
+            application: false,
+            view_only: false,
         },
     )
 }
@@ -479,6 +492,11 @@ fn json_shapes_roundtrip() {
     assert_eq!(
         serde_json::from_value::<ConnectOptions>(json).unwrap(),
         opts
+    );
+    assert!(
+        serde_json::from_value::<ConnectOptions>(json!({"viewOnly":true}))
+            .unwrap()
+            .view_only
     );
     // 都可以不带（第一次连、默认画质、不要声音）
     assert_eq!(

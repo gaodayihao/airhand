@@ -827,12 +827,19 @@ impl Console {
                         .reply(req.id, Err(Problem::failed("too many pending connections")));
                     return;
                 }
-                // 终端会话与无画面文件传输会话不同步剪贴板
+                // 只有普通远程桌面需要本机剪贴板（终端、应用、仅观看与独立文件传输会话不同步）。
                 let frontend = match self.clipboard {
-                    Some(new) if !opts.terminal && !opts.file_transfer => Frontend::Desktop {
-                        clipboard: new(),
-                        sync: clipboard,
-                    },
+                    Some(new)
+                        if !opts.terminal
+                            && !opts.file_transfer
+                            && !opts.application
+                            && !opts.view_only =>
+                    {
+                        Frontend::Desktop {
+                            clipboard: new(),
+                            sync: clipboard,
+                        }
+                    }
                     _ => Frontend::Browser,
                 };
                 let (svc, out) = (self.svc.clone(), self.out.clone());

@@ -23,6 +23,7 @@ import {
 } from "./Icons";
 import { useToolbarReveal } from "./SessionView";
 import { SignalButton } from "./SignalPopover";
+import { ApplicationStatus } from "./ApplicationPanel";
 
 const keepFocus = (e: { preventDefault(): void }) => e.preventDefault();
 
@@ -59,12 +60,15 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
   const host = useSessionTitle(s);
   const info = s.displays.find((d) => d.index === display);
   const tabLabel = info ? displayTabText(info) : t("session.display", { n: display + 1 });
-  const title = `${host} · ${tabLabel}`;
+  const title = s.appWindow
+    ? `${s.appWindow.title} · ${host} — Airhand`
+    : `${host} · ${tabLabel}${s.viewOnly ? ` · ${t("connect.viewOnly")}` : ""}`;
   // 窗口标题（桌面版由 Rust 同步到系统标题栏）
   useEffect(() => p.setTitle(title), [p, title]);
   const fullscreen = p.fullscreen;
   const bar = useRef<HTMLElement>(null);
-  const revealed = useToolbarReveal(fullscreen, bar, p.win);
+  const floating = fullscreen || s.application;
+  const revealed = useToolbarReveal(floating, bar, p.win);
   const [signalOpen, setSignalOpen] = useState(false);
   const closeSignal = useCallback(() => {
     setSignalOpen(false);
@@ -79,17 +83,17 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
 
   return (
     <>
-      {fullscreen && <div className="hot-edge" />}
+      {floating && <div className="hot-edge" />}
       <header
         ref={bar}
         className={`popout-bar ${revealed ? "revealed" : ""} ${NATIVE_WINDOW_BUTTONS && !fullscreen ? "native-buttons" : ""}`}
       >
         <div
           className="display-tab active popout-tab"
-          title={info?.primary ? t("tab.primaryTip", { w: info.width, h: info.height }) : info ? `${info.width}×${info.height}` : tabLabel}
+          title={s.appWindow ? title : info?.primary ? t("tab.primaryTip", { w: info.width, h: info.height }) : info ? `${info.width}×${info.height}` : tabLabel}
           onMouseDown={startDrag}
         >
-          {tabLabel}
+          {s.appWindow ? s.appWindow.title : tabLabel}
         </div>
         <SignalButton
           s={s}
@@ -123,7 +127,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
             title={fullscreen ? t("session.exitFullscreen") : t("session.fullscreen")}
             onMouseDown={keepFocus}
             // 在这个窗口里的点击里进入全屏：浏览器只在用户操作里让网页全屏
-            onClick={() => void p.setFullscreen(!fullscreen)}
+            onClick={() => void p.setFullscreen(!fullscreen, !s.viewOnly)}
           >
             {fullscreen ? <IconShrink size={17} /> : <IconExpand size={17} />}
           </button>
@@ -166,6 +170,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           </div>
         </div>
       )}
+      {live && s.application && <ApplicationStatus s={s} />}
       {live && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
     </>
   );

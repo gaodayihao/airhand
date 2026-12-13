@@ -107,7 +107,7 @@ function SignalCard({ s }: { s: RemoteSession }) {
             <Row label={t("signal.stall")} value={`${st.stallPct.toFixed(1)} %`} />
           </div>
           <div className="sc-group">
-            <Row label={t("signal.channel")} value={st.width > 0 ? (st.direct ? t("signal.direct") : t("signal.relayed")) : "—"} />
+            <Row label={t("signal.channel")} value={st.width > 0 && st.direct !== null ? (st.direct ? t("signal.direct") : t("signal.relayed")) : "—"} />
             <Row label={t("signal.safety")} value={fmtOpt(s.safety)} />
             <Row label={t("signal.hostOs")} value={fmtOpt(s.hostOs)} />
             <Row label={t("signal.hostVersion")} value={fmtOpt(s.hostVersion)} />

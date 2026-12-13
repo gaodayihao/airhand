@@ -45,7 +45,7 @@
 //! # 直连
 //!
 //! 会话开始之后被控端发来候选地址，控制端从连服务器的那个 endpoint 连过去（见 [`crate::direct`]）。
-//! 连上了对界面没有什么不同，只是更快；画面从直连来的时候 [`SessionEvent::Stats`] 的 `direct` 是 true。
+//! 直连接上不等于媒体走直连；只有被控端把画面、声音换过去时 [`SessionEvent::Stats`] 的 `direct` 才是 true。
 //!
 //! # 麦克风
 //!
@@ -216,6 +216,11 @@ pub enum Command {
         #[serde(default)]
         stream: u8,
     },
+    /// 应用会话：选择一个窗口，或停止采集并刷新列表。
+    Application {
+        sid: u32,
+        window: Option<u32>,
+    },
     /// 只看被控端的第 `index` 个显示器（这一路画面的大小只看画质设置）
     Display {
         sid: u32,
@@ -244,6 +249,11 @@ pub enum Command {
         mode: PrivacyMode,
         #[serde(default)]
         preset: String,
+    },
+    /// 让本机作为对方的无线扩展屏，直到关闭或会话结束
+    Extend {
+        sid: u32,
+        on: bool,
     },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
@@ -351,6 +361,11 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("streams", streams)
                 .finish(),
+            Self::Application { sid, window } => f
+                .debug_struct("Application")
+                .field("sid", sid)
+                .field("window", window)
+                .finish(),
             Self::Audio { sid, enabled } => f
                 .debug_struct("Audio")
                 .field("sid", sid)
@@ -366,6 +381,11 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("mode", mode)
                 .field("preset", preset)
+                .finish(),
+            Self::Extend { sid, on } => f
+                .debug_struct("Extend")
+                .field("sid", sid)
+                .field("on", on)
                 .finish(),
             Self::Clipboard { sid, text } => f
                 .debug_struct("Clipboard")
@@ -468,10 +488,12 @@ impl Command {
             | Command::Settings { sid, .. }
             | Command::Keyframe { sid, .. }
             | Command::Display { sid, .. }
+            | Command::Application { sid, .. }
             | Command::View { sid, .. }
             | Command::Audio { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
+            | Command::Extend { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -536,6 +558,11 @@ pub struct ConnectOptions {
     /// 无画面独立文件传输会话（见 `airhand_proto::fs`）：不采屏、不采音、不开隐私屏
     #[serde(default)]
     pub file_transfer: bool,
+    #[serde(default)]
+    pub application: bool,
+    /// 仅观看桌面：握手时确定，不能在会话中开启控制。
+    #[serde(default)]
+    pub view_only: bool,
 }
 
 #[derive(Clone)]
@@ -543,6 +570,7 @@ struct Live {
     conn: Connection,
     /// 连服务器的 endpoint：直连也从它发起（同一个 socket，见 [`crate::direct`]）
     endpoint: Endpoint,
+    punch: direct::Punch,
     /// 被控端的通道、数据报按会话交给会话
     router: Arc<Router>,
     tx: mpsc::Sender<ClientMsg>,
@@ -664,18 +692,32 @@ impl ControllerService {
             opts.settings,
             opts.audio,
             opts.view,
-            opts.privacy_mode.or_off(),
+            if opts.view_only {
+                PrivacyMode::Off
+            } else {
+                opts.privacy_mode.or_off()
+            },
         );
-        intro.privacy_preset = if opts.privacy_preset.is_empty() {
+        intro.privacy_preset = if opts.view_only || opts.privacy_preset.is_empty() {
             String::new()
         } else {
             sanitize_privacy_preset(&opts.privacy_preset).to_string()
         };
-        intro.host_mute = opts.host_mute;
-        intro.restore_audio_on_end = opts.restore_audio_on_end;
-        intro.lock_on_end = opts.lock_on_end;
-        intro.terminal = opts.terminal;
+        intro.host_mute = !opts.view_only && opts.host_mute;
+        intro.restore_audio_on_end = !opts.view_only && opts.restore_audio_on_end;
+        intro.lock_on_end = !opts.view_only && opts.lock_on_end;
         intro.file_transfer = opts.file_transfer;
+        use airhand_proto::handshake::SessionMode;
+        intro.mode = match (opts.terminal, opts.application, opts.view_only) {
+            (false, false, false) => SessionMode::Desktop,
+            (true, false, false) => SessionMode::Terminal,
+            (false, true, false) => SessionMode::Application,
+            (false, false, true) => SessionMode::ViewOnly,
+            _ => return Err(Problem::failed("conflicting session modes")),
+        };
+        if opts.file_transfer && intro.mode != SessionMode::Desktop {
+            return Err(Problem::failed("conflicting session modes"));
+        }
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
             me: &self.inner.identity,
@@ -764,6 +806,7 @@ impl ControllerService {
         let answer = tx.clone();
         let direct = direct::controller::run(direct::controller::Session {
             endpoint: live.endpoint.clone(),
+            punch: live.punch.clone(),
             session_id: grant.session_id,
             observed: grant.observed,
             paths: link.paths.clone(),
@@ -866,6 +909,9 @@ impl ControllerService {
                 return s.tx.send(ControllerMsg::RequestKeyframe { after, stream });
             }
             Command::Display { sid, index } => (sid, ControllerMsg::SelectDisplay { index }),
+            Command::Application { sid, window } => {
+                (sid, ControllerMsg::Application { id: window })
+            }
             Command::View { sid, mut streams } => {
                 streams.truncate(airhand_proto::MAX_STREAMS as usize);
                 (sid, ControllerMsg::View { streams })
@@ -878,6 +924,7 @@ impl ControllerService {
                     preset: sanitize_privacy_preset(&preset).to_string(),
                 },
             ),
+            Command::Extend { sid, on } => (sid, ControllerMsg::Extend { on }),
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
@@ -1224,6 +1271,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     *inner.live.lock().unwrap() = Some(Live {
         conn: sig.conn.clone(),
         endpoint: sig.endpoint.clone(),
+        punch: sig.punch.clone(),
         router,
         tx,
         pending: pending.clone(),

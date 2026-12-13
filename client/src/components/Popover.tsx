@@ -57,10 +57,21 @@ export function Popover({
       // 锚点用 getBoundingClientRect：全屏时悬浮工具栏是用 transform 放下来的
       const top = anchor.getBoundingClientRect().top + el.offsetTop;
       el.style.setProperty("--pop-max-h", `${Math.max(160, win.innerHeight - top - BOTTOM_MARGIN)}px`);
+      // 工具栏左侧的按钮也能打开宽面板。每次都从未偏移的位置测量，避免连续缩放时来回跳动。
+      el.style.removeProperty("--pop-shift");
+      const rect = el.getBoundingClientRect();
+      const shift = Math.max(8 - rect.left, Math.min(0, win.innerWidth - 8 - rect.right));
+      el.style.setProperty("--pop-shift", `${shift}px`);
     };
     fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(anchor);
+    observer.observe(el);
     win.addEventListener("resize", fit);
-    return () => win.removeEventListener("resize", fit);
+    return () => {
+      observer.disconnect();
+      win.removeEventListener("resize", fit);
+    };
   }, [win, embedded]);
   return (
     // 标签栏整个是窗口的拖动区域：弹出层里的空白处不能拖动窗口

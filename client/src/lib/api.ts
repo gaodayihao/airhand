@@ -56,6 +56,15 @@ export interface DisplayInfo {
   label?: string;
 }
 
+export interface AppWindow {
+  id: number;
+  title: string;
+  width: number;
+  height: number;
+}
+
+export type ApplicationState = "choose" | "closed" | "locked" | "active" | "inactive" | "minimized" | "failed";
+
 /**
  * 一路画面看哪个显示器（airhand_proto::session::StreamView，见那里的"多屏"）：`display` 是 DisplayInfo.index，
  * `maxShort` 是按这一路显示的大小要的短边上限（0 = 不限，和画质设置里的取较严的）
@@ -106,6 +115,7 @@ export type Problem =
   | { kind: "terminalUnavailable" }
   /** 要开独立文件传输，对方不提供或已被禁用：不自动重连 */
   | { kind: "fileTransferUnavailable" }
+  | { kind: "applicationUnavailable" }
   // 会话
   | { kind: "hostEnded" }
   | { kind: "hostUnresponsive" }
@@ -180,6 +190,8 @@ export interface HostController {
   safety: string | null;
   /** 开的是远程终端（不看画面） */
   terminal: boolean;
+  application: boolean;
+  viewOnly: boolean;
 }
 
 /**
@@ -375,6 +387,10 @@ export interface ConnectOptions {
   terminal?: boolean;
   /** 无画面独立文件传输会话（见 files_session.ts）：不传画面、不采音、不开隐私屏 */
   fileTransfer?: boolean;
+  /** 仅打开远端单个应用窗口 */
+  application?: boolean;
+  /** 仅观看模式（不发送鼠标、键盘、触摸、手柄、剪切板、防窥或声音控制） */
+  viewOnly?: boolean;
 }
 
 /** 独立文件管理器：根目录类型 */
@@ -567,6 +583,7 @@ export type MicState =
 export type PrivacyMode = "off" | "overlay" | "displayOff";
 
 export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed";
+export type ExtensionState = "unavailable" | "off" | "starting" | "on" | "privacy" | "failed";
 
 /**
  * 被控端能不能接本机的手柄（airhand_proto::session::GamepadSupport）：unsupported = 那个平台不支持（macOS），
@@ -611,6 +628,7 @@ export type SessionEvent =
       captureMethod?: string;
     }
   | { type: "displays"; displays: DisplayInfo[]; current: number; shown: number[] }
+  | { type: "applications"; state: ApplicationState; windows: AppWindow[]; firstSeq: number }
   | {
       type: "stats";
       fps: number;
@@ -623,7 +641,7 @@ export type SessionEvent =
       width: number;
       height: number;
       frames: number;
-      /** 画面是从直连来的（两台设备之间打通的路，不经过服务器） */
+      /** 被控端当前是否选用直连传输画面和声音，静止画面也会更新 */
       direct: boolean;
     }
   /** 第 stream 路画面的编码器 */
@@ -647,6 +665,7 @@ export type SessionEvent =
     }
   /** 被控端有没有静音着（会话开始时、控制端改了静音设置之后）；detail：做不到的原因（英文技术信息） */
   | { type: "securityState"; hostMuted: boolean; detail: string | null }
+  | { type: "extension"; state: ExtensionState }
   /** 被控端能不能接本机的手柄：会话开始时一次，之后有变化再来；对方不能接（手机、版本旧）时没有。detail：出错时的技术信息 */
   | { type: "gamepad"; state: GamepadSupport; detail: string | null }
   /** 游戏让第 pad 个手柄震动：大马达、小马达 0-255，照着震到下一次；都是 0 是停下 */
@@ -718,6 +737,7 @@ export type Command =
   | { cmd: "keyframe"; sid: number; stream?: number }
   /** 只看被控端的第 index 个显示器 */
   | { cmd: "display"; sid: number; index: number }
+  | { cmd: "application"; sid: number; window: number | null }
   /** 看被控端的哪几个显示器：第 i 项是第 i 路画面（多屏同时显示） */
   | { cmd: "view"; sid: number; streams: StreamView[] }
   /** 开启 / 关闭被控端的声音 */
@@ -728,6 +748,7 @@ export type Command =
   | { cmd: "privacy"; sid: number; mode: PrivacyMode; preset: string }
   /** 被控端静音运行 / 结束后恢复声音 / 结束后锁屏 */
   | { cmd: "securityConfig"; sid: number; hostMute: boolean; restoreAudioOnEnd: boolean; lockOnEnd: boolean }
+  | { cmd: "extend"; sid: number; on: boolean }
   /** 把这里复制的文本发给被控端（网页版：浏览器自己读剪贴板） */
   | { cmd: "clipboard"; sid: number; text: string }
   /** 打开 / 关闭剪贴板同步 */

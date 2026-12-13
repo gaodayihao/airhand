@@ -66,6 +66,8 @@ pub enum Problem {
     TerminalUnavailable,
     /// 要开无画面独立文件传输会话，对方未开启或不支持。不自动重连
     FileTransferUnavailable,
+    /// 被控端不能单独采集一个窗口。
+    ApplicationUnavailable,
 
     // ── 会话 ──
     /// 被控端结束了会话（会话流关闭）
@@ -128,6 +130,7 @@ impl Problem {
                 | Problem::PeerIncompatible { .. }
                 | Problem::TerminalUnavailable
                 | Problem::FileTransferUnavailable
+                | Problem::ApplicationUnavailable
         )
     }
 }
@@ -172,6 +175,9 @@ impl fmt::Display for Problem {
             }
             Problem::FileTransferUnavailable => {
                 f.write_str("the host doesn't offer independent file transfer")
+            }
+            Problem::ApplicationUnavailable => {
+                f.write_str("the host doesn't support remote applications")
             }
             Problem::HostEnded => f.write_str("the host ended the session"),
             Problem::HostUnresponsive => f.write_str("the host stopped responding"),

@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "airhand"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "airhand-dock",
  "airhand-link",
@@ -70,6 +70,7 @@ dependencies = [
  "fast_image_resize",
  "fuser",
  "futures-util",
+ "gio",
  "glib 0.18.5",
  "gstreamer",
  "gstreamer-app",
@@ -117,8 +118,8 @@ dependencies = [
 
 [[package]]
 name = "airhand-dock"
-version = "0.3.0"
-source = "git+https://github.com/sqlpxc/airhand-dock?tag=v0.3.0#a6bb19e598f4f2552cf90b6800549c5b8b6b81d5"
+version = "0.4.0"
+source = "git+https://github.com/sqlpxc/airhand-dock?tag=v0.4.0#73dd7b4220ce781d72c275546b7b7d058f5628a8"
 dependencies = [
  "libc",
  "log",
@@ -127,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-link"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "airhand-proto",
  "anyhow",
@@ -155,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-proto"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "minicbor",
  "serde",

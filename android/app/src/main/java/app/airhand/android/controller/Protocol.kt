@@ -128,6 +128,7 @@ object Commands {
         lockOnEnd: Boolean = false,
         terminal: Boolean = false,
         fileTransfer: Boolean = false,
+        viewOnly: Boolean = false,
     ): JSONObject = options(
         resume, settings, hostKey, pairing, audio,
         privacyMode, privacyPreset, hostMute, restoreAudioOnEnd, lockOnEnd,
@@ -135,6 +136,7 @@ object Commands {
         .apply {
             if (terminal) put("terminal", true)
             if (fileTransfer) put("fileTransfer", true)
+            if (viewOnly) put("viewOnly", true)
         }
 
     /** 连接选项（`ConnectOptions`） */
@@ -166,6 +168,7 @@ object Commands {
     fun settings(sid: Int, q: Quality): JSONObject = cmd("settings", sid).put("settings", q.toJson())
     fun keyframe(sid: Int): JSONObject = cmd("keyframe", sid)
     fun display(sid: Int, index: Int): JSONObject = cmd("display", sid).put("index", index)
+    fun extend(sid: Int, on: Boolean): JSONObject = cmd("extend", sid).put("on", on)
     fun audio(sid: Int, enabled: Boolean): JSONObject = cmd("audio", sid).put("enabled", enabled)
 
     /** 切换被控端防窥模式与隐私屏保预设（对方说过它的状态之后才有用，见 [RemoteSession.setPrivacy]） */

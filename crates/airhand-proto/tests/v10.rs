@@ -1,6 +1,6 @@
 //! 当前 v10 格式的固定字节样例，覆盖握手、流头、CBOR 消息和媒体包头。
 use airhand_proto::handshake::{
-    Confirm, ControllerIntro, HandshakeInit, HostVerdict, Pattern, Refusal,
+    Confirm, ControllerIntro, HandshakeInit, HostVerdict, Pattern, Refusal, SessionMode,
 };
 use airhand_proto::media::VideoHeader;
 use airhand_proto::minicbor::{Decode, Encode};
@@ -65,7 +65,7 @@ fn signal_and_handshake_layout() {
             settings: QualitySettings::default(),
             audio: true,
             view: vec![],
-            terminal: false,
+            mode: SessionMode::Desktop,
             privacy_mode: PrivacyMode::Off,
             privacy_preset: String::new(),
             host_mute: false,
@@ -84,7 +84,7 @@ fn signal_and_handshake_layout() {
             settings: QualitySettings::default(),
             audio: false,
             view: vec![],
-            terminal: true,
+            mode: SessionMode::Terminal,
             privacy_mode: PrivacyMode::Off,
             privacy_preset: String::new(),
             host_mute: false,
@@ -93,6 +93,42 @@ fn signal_and_handshake_layout() {
             file_transfer: false,
         },
         "8a01625043615785181e190fa0190438f500f480f6f50060",
+    );
+    golden(
+        ControllerIntro {
+            version: SESSION_VERSION,
+            name: "PC".into(),
+            os: "W".into(),
+            settings: QualitySettings::default(),
+            audio: false,
+            view: vec![],
+            mode: SessionMode::Application,
+            privacy_mode: PrivacyMode::Off,
+            privacy_preset: String::new(),
+            host_mute: false,
+            restore_audio_on_end: false,
+            lock_on_end: false,
+            file_transfer: false,
+        },
+        "8a01625043615785181e190fa0190438f500f480f6020060",
+    );
+    golden(
+        ControllerIntro {
+            version: SESSION_VERSION,
+            name: "PC".into(),
+            os: "W".into(),
+            settings: QualitySettings::default(),
+            audio: true,
+            view: vec![],
+            mode: SessionMode::ViewOnly,
+            privacy_mode: PrivacyMode::Off,
+            privacy_preset: String::new(),
+            host_mute: false,
+            restore_audio_on_end: false,
+            lock_on_end: false,
+            file_transfer: false,
+        },
+        "8a01625043615785181e190fa0190438f500f580f6030060",
     );
     // 防窥模式 + 安全配置：写满到 index 12
     golden(
@@ -103,7 +139,7 @@ fn signal_and_handshake_layout() {
             settings: QualitySettings::default(),
             audio: true,
             view: vec![],
-            terminal: false,
+            mode: SessionMode::Desktop,
             privacy_mode: PrivacyMode::Overlay,
             privacy_preset: "black".into(),
             host_mute: true,
@@ -122,7 +158,7 @@ fn signal_and_handshake_layout() {
             settings: QualitySettings::default(),
             audio: false,
             view: vec![],
-            terminal: false,
+            mode: SessionMode::Desktop,
             privacy_mode: PrivacyMode::Off,
             privacy_preset: String::new(),
             host_mute: false,
@@ -156,9 +192,16 @@ fn signal_and_handshake_layout() {
     golden(
         HostVerdict {
             version: SESSION_VERSION,
-            refused: Some(Refusal::FileTransferUnavailable),
+            refused: Some(Refusal::ApplicationUnavailable),
         },
         "820103",
+    );
+    golden(
+        HostVerdict {
+            version: SESSION_VERSION,
+            refused: Some(Refusal::FileTransferUnavailable),
+        },
+        "82011864",
     );
     golden(Confirm::default(), "a0");
 }
@@ -179,6 +222,7 @@ fn session_messages_layout() {
     );
     golden(HostMsg::Bye(ByeReason::Kicked), "82098100");
     golden(HostMsg::Bye(ByeReason::LocalEmergency), "82098105");
+    golden(HostMsg::MediaPath { direct: true }, "821481f5");
     golden(
         HostMsg::Terminal(Some(TermEvent::Output {
             id: 1,
@@ -306,7 +350,7 @@ fn session_messages_layout() {
             host_muted: true,
             detail: None,
         },
-        "821381f5",
+        "82186581f5",
     );
     golden(
         ControllerMsg::SecurityConfig {
@@ -314,7 +358,15 @@ fn session_messages_layout() {
             restore_audio_on_end: true,
             lock_on_end: false,
         },
-        "821083f5f5f4",
+        "82186583f5f5f4",
+    );
+    golden(ControllerMsg::Extend { on: true }, "820f81f5");
+    golden(ControllerMsg::Extend { on: false }, "820f81f4");
+    golden(
+        HostMsg::Extension {
+            state: ExtensionState::On,
+        },
+        "82128103",
     );
     golden(
         HostMsg::Gamepad {
@@ -469,6 +521,25 @@ fn multi_display_formats_keep_their_wire_encoding() {
     assert_eq!(
         hex(&framing::to_vec(&mv)),
         "8201820081820083fa3f000000fa3e80000001"
+    );
+}
+
+#[test]
+fn application_session_messages() {
+    golden(ControllerMsg::Application { id: None }, "821080");
+    golden(ControllerMsg::Application { id: Some(7) }, "82108107");
+    golden(
+        HostMsg::Applications {
+            state: ApplicationState::Active,
+            windows: vec![AppWindow {
+                id: 7,
+                title: "Test".into(),
+                width: 800,
+                height: 600,
+            }],
+            first_seq: 12,
+        },
+        "8213830381840764546573741903201902580c",
     );
 }
 

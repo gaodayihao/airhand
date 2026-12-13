@@ -99,6 +99,10 @@ pub struct Controller {
     /// 开的是远程终端（不看画面，见 `host::terminal`）
     #[serde(default)]
     pub terminal: bool,
+    #[serde(default)]
+    pub application: bool,
+    #[serde(default)]
+    pub view_only: bool,
 }
 
 pub type StatusHub = Arc<watch::Sender<AppStatus>>;
@@ -140,7 +144,7 @@ pub struct HostView {
     pub windows_to_go: bool,
     /// Windows：仅为当前用户安装（不能控制锁屏和 UAC）
     pub user_install: bool,
-    /// macOS：可以在设置里卸载（是从 App 运行的）
+    /// macOS：可以在设置或托盘菜单里卸载（是从 App 运行的）
     pub can_uninstall: bool,
 }
 
@@ -152,6 +156,8 @@ pub struct ControllerView {
     pub ip: String,
     pub safety: Option<String>,
     pub terminal: bool,
+    pub application: bool,
+    pub view_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -217,6 +223,8 @@ impl HostView {
                     ip: c.peer.ip.to_string(),
                     safety: c.safety.clone(),
                     terminal: c.terminal,
+                    application: c.application,
+                    view_only: c.view_only,
                 })
                 .collect(),
             autostart: autostart(st),
@@ -329,7 +337,7 @@ fn user_install(_: &AppStatus) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn can_uninstall() -> bool {
+pub(crate) fn can_uninstall() -> bool {
     crate::login_item::bundle().is_some()
 }
 

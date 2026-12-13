@@ -129,14 +129,17 @@ impl Platform for FileSession {
         }
     }
 
-    async fn event(&mut self, event: Self::Event) -> Result<()> {
+    async fn event(
+        &mut self,
+        event: Self::Event,
+    ) -> Result<Option<airhand_proto::session::ByeReason>> {
         match event {
             FileSessionEvent::Disabled => {
                 bail!("standalone file transfer was turned off on this computer")
             }
             FileSessionEvent::ManagedOffer(offer) => {
                 self.file_manager.handle_managed_offer(offer);
-                Ok(())
+                Ok(None)
             }
         }
     }

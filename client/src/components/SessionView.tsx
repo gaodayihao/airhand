@@ -7,18 +7,30 @@ import {
   useState,
 } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
+import { fmtCode, openSession, toggleFullscreen } from "../lib/actions";
 import { api } from "../lib/api";
 import { t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
-import { noticeText, problemText, sessionStateText } from "../lib/messages";
+import { noticeText, sessionStateText } from "../lib/messages";
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
+import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
 import { type ControlSub, ControlCenter, StatusBadges } from "./ControlCenter";
 import { DisplayTabBar } from "./DisplayTabBar";
 import { FileManagerView } from "./FileManagerView";
-import { IconChevron, IconExpand, IconFolder, IconRefresh, IconShrink, IconWarn } from "./Icons";
+import {
+  IconAppWindow,
+  IconArrowLeft,
+  IconChevron,
+  IconExpand,
+  IconEye,
+  IconFolder,
+  IconPopOut,
+  IconShrink,
+  IconWarn,
+} from "./Icons";
 import { Dropdown } from "./Popover";
+import { SessionOverlay } from "./SessionOverlay";
 import { SignalButton } from "./SignalPopover";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
@@ -29,6 +41,7 @@ export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: 
     const el = ref.current!;
     s.attach(el);
     s.setInteractive(interactive);
+    s.screen.tabIndex = interactive ? 0 : -1;
     if (interactive) s.focus();
     return () => {
       s.setInteractive(false);
@@ -116,14 +129,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const [toast, setToast] = useState<string | null>(null);
   /** 正在往画面上拖文件 */
   const [dropping, setDropping] = useState(false);
-  // 对方要求配对码、或者对方的身份变了（要重新配对）时输入的配对码
-  const [pairing, setPairing] = useState("");
-  const needsPairing =
-    s.state === "closed" &&
-    (s.closedReason?.kind === "pairingRequired" ||
-      s.closedReason?.kind === "pairingFailed" ||
-      s.closedReason?.kind === "pairingUnavailable" ||
-      s.closedReason?.kind === "hostKeyChanged");
   const toolbarRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const revealed = useToolbarReveal(immersive, toolbarRef);
@@ -279,6 +284,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
   };
 
   const live = s.state === "live";
+  const detachedApp = s.application && s.isPopped(0);
+  useEffect(() => {
+    if (s.appPopupBlocked) setToast(t("apps.blocked"));
+  }, [s.appPopupBlocked]);
 
   return (
     <div className={`session-view ${immersive ? "immersive" : ""}`}>
@@ -300,17 +309,65 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
           </div>
         )}
-        <DisplayTabBar
-          s={s}
-          title={title}
-          canDrag={api.kind === "desktop"}
-          dockHover={dockHover}
-          onFocus={() => s.focus()}
-          onPopOutFailed={() => setToast(t("session.popOutFailed"))}
-        />
+        {s.application ? (
+          <div className="display-tab active">{s.appWindow?.title ?? t("connect.application")}</div>
+        ) : (
+          <DisplayTabBar
+            s={s}
+            title={title}
+            canDrag={api.kind === "desktop"}
+            dockHover={dockHover}
+            onFocus={() => s.focus()}
+            onPopOutFailed={() => setToast(t("session.popOutFailed"))}
+          />
+        )}
         <SignalButton s={s} open={menu === "signal"} onToggle={() => toggleMenu("signal")} onClose={closeMenu} />
         <div className="sb-spacer" />
         <div className="tb-right">
+          {s.viewOnly && (
+            <span className="badge" title={t("connect.viewOnlyTip")}>
+              <IconEye size={16} />
+              {t("connect.viewOnly")}
+            </span>
+          )}
+          {live && s.mode === "desktop" && s.hostPlatform === "windows" && (
+            <button
+              className="tb-btn icon"
+              title={t("apps.alongside")}
+              aria-label={t("apps.alongside")}
+              onMouseDown={keepFocus}
+              onClick={() => void openSession(s.code, s.settings, { mode: "application" })}
+            >
+              <IconAppWindow size={18} />
+            </button>
+          )}
+          {live && s.appWindow && (
+            <>
+              <button
+                className="tb-btn"
+                title={t("apps.switch")}
+                aria-label={t("apps.switch")}
+                onMouseDown={keepFocus}
+                onClick={() => s.listApplications()}
+              >
+                <IconArrowLeft size={17} />
+                <span>{t("apps.switch")}</span>
+              </button>
+              {!detachedApp && (
+                <button
+                  className="tb-btn icon"
+                  title={t("session.popOut")}
+                  aria-label={t("session.popOut")}
+                  onMouseDown={keepFocus}
+                  onClick={() => {
+                    if (!s.popOut(0)) setToast(t("apps.blocked"));
+                  }}
+                >
+                  <IconPopOut size={17} />
+                </button>
+              )}
+            </>
+          )}
           <StatusBadges
             s={s}
             onOpen={(sub) => {
@@ -364,6 +421,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
         onDragOver={(e) => {
           if (api.kind !== "web" || !live || !e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
+          if (!s.clipboardSync) {
+            e.dataTransfer.dropEffect = "none";
+            return;
+          }
           e.dataTransfer.dropEffect = "copy";
           if (!dropping) setDropping(true);
         }}
@@ -374,81 +435,28 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (api.kind !== "web" || !live) return;
           e.preventDefault();
           setDropping(false);
+          if (!s.clipboardSync) return;
           const files = LocalFiles.fromDataTransfer(e.dataTransfer);
           if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
         }}
       >
-        <CanvasHost s={s} interactive={s.state === "live"} />
+        {!s.application ? <CanvasHost s={s} interactive={live} /> : live && (
+          !s.appWindow ? <ApplicationPicker s={s} /> : detachedApp ? <DetachedApplication s={s} /> : (
+            <>
+              <CanvasHost s={s} interactive={s.appInteractive} />
+              <ApplicationStatus s={s} />
+            </>
+          )
+        )}
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
 
-        {s.state !== "live" && (
-          <div className="stage-overlay">
-            {s.state === "closed" ? (
-              <div className="overlay-card">
-                <IconWarn size={28} />
-                <div className="overlay-title">{s.retries > 0 ? t("session.reconnectFailed") : t("session.lost")}</div>
-                <div className="muted">{s.closedReason ? problemText(s.closedReason) : t("session.ended")}</div>
-                {needsPairing && (
-                  <input
-                    className="pairing-input"
-                    value={pairing}
-                    inputMode="numeric"
-                    autoComplete="off"
-                    placeholder="000 000"
-                    aria-label={t("connect.pairing")}
-                    autoFocus
-                    onChange={(e) => setPairing(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && pairing.length === 6) s.pairWith(pairing);
-                    }}
-                  />
-                )}
-                <div className="overlay-actions">
-                  {needsPairing ? (
-                    <button className="primary-btn small" disabled={pairing.length !== 6} onClick={() => s.pairWith(pairing)}>
-                      <IconRefresh size={16} />
-                      {t("session.pairAndReconnect")}
-                    </button>
-                  ) : (
-                    <button className="primary-btn small" onClick={() => s.reconnect()}>
-                      <IconRefresh size={16} />
-                      {t("session.reconnect")}
-                    </button>
-                  )}
-                  <button className="ghost-btn" onClick={() => closeTab(s.id)}>
-                    {t("session.close")}
-                  </button>
-                </div>
-              </div>
-            ) : s.state === "waiting" ? (
-              <div className="overlay-card">
-                <span className="spinner large" />
-                <div className="overlay-title">{t("session.waiting")}</div>
-                <div className="muted small">{t("session.waitingHint")}</div>
-                <div className="overlay-actions">
-                  <button className="ghost-btn" onClick={() => closeTab(s.id)}>
-                    {t("session.close")}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="overlay-card">
-                <span className="spinner large" />
-                <div className="overlay-title">
-                  {s.state === "reconnecting" ? t("session.reconnecting") : t("session.connecting")}
-                </div>
-                {s.closedReason && <div className="muted small">{problemText(s.closedReason)}</div>}
-                {s.retries > 0 && <div className="muted small">{t("session.attempt", { n: s.retries })}</div>}
-              </div>
-            )}
-          </div>
-        )}
+        {!live && <SessionOverlay key={s.state} s={s} />}
 
         {s.notice && (
-          <div className="notice" onClick={() => s.dismissNotice()}>
+          <button className="notice" onClick={() => { s.dismissNotice(); s.focus(); }}>
             <IconWarn size={16} />
-            <span>{noticeText(s.notice)}</span>
-          </div>
+            <span>{noticeText(s.notice, s.hostPlatform)}</span>
+          </button>
         )}
         {live && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
         {s.remoteFiles && (
@@ -475,7 +483,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </button>
           </div>
         )}
-        {toast && <div className="toast">{toast}</div>}
+        {toast && <div className="toast" role="status">{toast}</div>}
       </div>
       {s.filesDrawerOpen && (
         <div className="fm-overlay">
@@ -523,6 +531,7 @@ function SwitcherItem({ s, active, onPick }: { s: Session; active: boolean; onPi
       <span className="dd-main">
         <span className={`dot ${s.state}`} />
         <span className="ellipsis">{title}</span>
+        {s.kind === "desktop" && s.viewOnly && <span className="badge">{t("connect.viewOnly")}</span>}
       </span>
       <span className="muted small">{s.state === "live" ? fmtCode(s.code) : sessionStateText(s)}</span>
     </button>

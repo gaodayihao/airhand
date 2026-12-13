@@ -13,7 +13,7 @@ use airhand_link::host::{
     Acks, Admitted, Encoded, Outbox, Platform, Request, SendError, Senders, Start, serve,
 };
 use airhand_proto::SessionLane;
-use airhand_proto::session::{HostHello, HostMsg, InputEvent, Notice};
+use airhand_proto::session::{ByeReason, HostHello, HostMsg, InputEvent, Notice};
 use anyhow::{Result, bail};
 use bytes::Bytes;
 use serde_json::json;
@@ -34,7 +34,8 @@ pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
         audio::QUEUE,
         move |admitted, senders| {
             // 控制端确认了握手才在列表里显示它、提醒本机用户（Platform::confirmed）
-            let mut phone = Phone::new(sh, id, senders);
+            let view_only = admitted.mode == airhand_proto::handshake::SessionMode::ViewOnly;
+            let mut phone = Phone::new(sh, id, senders, view_only);
             phone.publish = Some((ip, admitted.clone()));
             phone
         },
@@ -46,6 +47,7 @@ pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
 pub(crate) struct Phone {
     shared: Arc<Shared>,
     id: u64,
+    view_only: bool,
     out: Outbox,
     video: mpsc::Sender<Bytes>,
     audio: mpsc::Sender<Bytes>,
@@ -56,7 +58,7 @@ pub(crate) struct Phone {
 }
 
 impl Phone {
-    pub(crate) fn new(shared: Arc<Shared>, id: u64, senders: Senders) -> Self {
+    pub(crate) fn new(shared: Arc<Shared>, id: u64, senders: Senders, view_only: bool) -> Self {
         // 剪贴板里的文件（控制端也支持时）：手机分享给 Airhand 的文件公告给这个会话的控制端（见 crate::files）
         if let Some(f) = &senders.files {
             shared.files.lock().unwrap().insert(id, f.clone());
@@ -64,6 +66,7 @@ impl Phone {
         Self {
             shared,
             id,
+            view_only,
             out: senders.out,
             // 手机只有一块屏幕：只有第 0 路画面
             video: senders
@@ -84,8 +87,11 @@ impl Drop for Phone {
         self.shared.files.lock().unwrap().remove(&self.id);
         self.shared.video.remove(self.id);
         self.shared.audio.unsubscribe(self.id);
-        self.shared
-            .event(json!({ "type": "input", "events": [InputEvent::ReleaseAll] }));
+        // 观看者没有按下任何键，退出时也不能打断别的会话的手势。
+        if !self.view_only {
+            self.shared
+                .event(json!({ "type": "input", "events": [InputEvent::ReleaseAll] }));
+        }
     }
 }
 
@@ -152,15 +158,22 @@ impl Platform for Phone {
                 current_display: 0,
                 codecs: info.codecs.clone(),
                 platform: info.platform,
-                touch: info.touch,
-                actions: info.actions.clone(),
+                touch: !self.view_only && info.touch,
+                actions: if self.view_only {
+                    vec![]
+                } else {
+                    info.actions.clone()
+                },
                 // 只有一块屏幕：一路画面
                 shown: vec![0],
                 streams: 1,
                 capture_method: None,
             }))?;
             // iOS 本来就只能看（系统不允许注入触摸），不是缺了什么权限
-            if !info.input && info.platform != airhand_proto::session::Platform::Ios {
+            if !self.view_only
+                && !info.input
+                && info.platform != airhand_proto::session::Platform::Ios
+            {
                 self.out
                     .send(&HostMsg::Notice(Some(Notice::MissingPermissions {
                         screen: false,
@@ -194,7 +207,7 @@ impl Platform for Phone {
             Request::Keyframe(Some((0, after))) => sh.video.request_keyframe(self.id, Some(after)),
             Request::Keyframe(None) => sh.video.request_keyframe(self.id, None),
             // 手机只有一块屏幕、一路画面
-            Request::Keyframe(Some(_)) | Request::View(_) => {}
+            Request::Keyframe(Some(_)) | Request::View(_) | Request::Application(_) => {}
             Request::Clipboard(text) => sh.event(json!({ "type": "clipboard", "text": text })),
             // 控制端复制了文件：交给 Kotlin 放进手机的剪贴板（content URI，别的应用读的时候才取，见 crate::files）
             Request::ClipboardFiles(offer) => {
@@ -208,8 +221,8 @@ impl Platform for Phone {
             Request::Audio(false) => sh.audio.unsubscribe(self.id),
             // 手机不接控制端的麦克风：没有 Platform::mic，也不发 HostMsg::Mic，控制端不会显示麦克风
             Request::Mic(_) => {}
-            // 手机没有防窥模式：不发 HostMsg::Privacy，控制端不会显示这个开关
-            Request::Privacy { .. } | Request::SecurityConfig { .. } => {}
+            // 手机被控端没有防窥模式、安全配置和扩展屏：不发状态，控制端不会显示开关
+            Request::Privacy { .. } | Request::SecurityConfig { .. } | Request::Extend(_) => {}
             // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
             Request::Terminal(_) => {}
             // 手机端不做 Windows 锁屏一键登录
@@ -227,10 +240,14 @@ impl Platform for Phone {
         }
     }
 
-    async fn event(&mut self, event: Self::Event) -> Result<()> {
+    async fn event(&mut self, event: Self::Event) -> Result<Option<ByeReason>> {
         match event {
             Ok(msg) => {
                 let lane = msg.lane();
+                // 手机的广播中只有剪贴板走大块通道。
+                if self.view_only && lane == SessionLane::Bulk {
+                    return Ok(None);
+                }
                 match self.out.send_encoded(msg) {
                     Ok(()) => {}
                     // 剪贴板：网络慢、前面排满了就丢掉这一次
@@ -246,7 +263,7 @@ impl Platform for Phone {
             // 发送端在 Shared 里，会话拿着 Shared：不会发生
             Err(broadcast::error::RecvError::Closed) => bail!("the broadcast channel closed"),
         }
-        Ok(())
+        Ok(None)
     }
 
     fn video_stalled(&self) -> bool {
@@ -288,6 +305,7 @@ mod tests {
                     audio: audio_tx,
                     files: None,
                 },
+                false,
             );
             phone
                 .start(Start {
@@ -337,9 +355,9 @@ mod tests {
         assert!(video_off && audio_off && released);
     }
 
-    /// 控制端确认了握手才出现在列表里（Kotlin 这时提醒本机用户），带着安全码，刚配对的标出来
+    /// 仅观看也要正常通知本机用户，但不转发剪贴板，退出时也不释放其他控制端的输入。
     #[tokio::test]
-    async fn confirmed_controllers_are_listed() {
+    async fn confirmed_viewers_are_listed_without_clipboard_or_input() {
         let cfg: HostConfig = serde_json::from_value(json!({
             "server": "127.0.0.1:1", "fingerprint": "", "name": "test", "os": "test",
             "version": "test", "reclaim": null, "displays": [], "codecs": ["h264"],
@@ -349,7 +367,7 @@ mod tests {
         let host = Host::start(cfg).unwrap();
         let (video_tx, _video_rx) = mpsc::channel(video::QUEUE);
         let (audio_tx, _audio_rx) = mpsc::channel(audio::QUEUE);
-        let (out, _control, _bulk) = queue::channel();
+        let (out, _control, mut bulk) = queue::channel();
         let mut phone = Phone::new(
             host.shared.clone(),
             9,
@@ -359,6 +377,7 @@ mod tests {
                 audio: audio_tx,
                 files: None,
             },
+            true,
         );
         phone.publish = Some((
             "10.0.0.2".parse().unwrap(),
@@ -376,7 +395,7 @@ mod tests {
                 host_mute: false,
                 restore_audio_on_end: false,
                 lock_on_end: false,
-                terminal: false,
+                mode: airhand_proto::handshake::SessionMode::ViewOnly,
                 file_transfer: false,
             },
         ));
@@ -391,10 +410,22 @@ mod tests {
         let got = lists(&host);
         assert_eq!(
             got[0]["list"],
-            json!([{ "id": "9", "key": "00".repeat(32), "name": "PC", "ip": "10.0.0.2", "safety": "482-913", "justPaired": true }])
+            json!([{ "id": "9", "key": "00".repeat(32), "name": "PC", "ip": "10.0.0.2", "safety": "482-913", "justPaired": true, "viewOnly": true }])
         );
         // 只发布一次
         phone.confirmed();
         assert!(lists(&host).is_empty());
+        phone
+            .event(Ok(Outbox::encode(&HostMsg::Clipboard {
+                text: "hi".into(),
+            })))
+            .await
+            .unwrap();
+        assert!(bulk.try_recv().is_none());
+        drop(phone);
+        while let Some(event) = host.poll_event(Duration::ZERO) {
+            let v: serde_json::Value = serde_json::from_str(&event).unwrap();
+            assert_ne!(v["type"], "input");
+        }
     }
 }

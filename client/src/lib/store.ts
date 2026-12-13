@@ -9,7 +9,7 @@ import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import { DEFAULT_PRIVACY_PRESET, parsePreferredMode, parsePrivacyPreset, type PrivacyPresetId } from "./privacy";
 import type { FileSession } from "./files_session";
-import type { RemoteSession } from "./session";
+import type { DesktopMode, RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
 
 /** 一个标签里的连接：桌面（画面）、终端（terminal.ts）或者独立文件传输（files_session.ts） */
@@ -26,14 +26,12 @@ export type SettingsSection = "general" | "host" | "server" | "updates" | "about
 
 /** 主页上"连接"里正在输入的内容（切到别的标签再回来时还在） */
 export interface Draft {
-  digits: string[];
+  code: string;
   preset: PresetId;
-  /** 配对码（对方要求配对时才显示这一栏，见 ConnectView） */
+  /** 只与当前控制码关联，不写入设备记录。 */
   pairing: string;
-  /** 最近一次连的是终端（要配对码时按回车接着开终端） */
-  terminal: boolean;
-  /** 最近一次连的是文件管理器（要配对码时按回车接着开文件管理器） */
-  files: boolean;
+  /** 当前选择的连接方式。 */
+  mode: DesktopMode | "terminal" | "files";
   busy: boolean;
   /** 保存类型而不是文字：切换语言后错误提示也跟着变 */
   error: Problem | null;
@@ -43,9 +41,12 @@ export interface Draft {
 export interface Recent {
   code: string;
   name: string;
-  kind: "desktop" | "terminal" | "files";
   settings: QualitySettings | null;
+  mode: Draft["mode"];
 }
+
+const sessionMode = (s: Session): Draft["mode"] =>
+  s.kind === "terminal" ? "terminal" : s.kind === "files" ? "files" : s.mode;
 
 /**
  * 等用户确认的操作：关闭窗口会断开所有会话；更换控制码、忘掉配对过的设备、退出 Airhand 都收不回来
@@ -232,11 +233,10 @@ function persistSecurity() {
 }
 
 export const emptyDraft = (): Draft => ({
-  digits: Array(6).fill(""),
+  code: "",
   preset: DEFAULT_PRESET,
   pairing: "",
-  terminal: false,
-  files: false,
+  mode: "desktop",
   busy: false,
   error: null,
 });
@@ -449,13 +449,13 @@ export const store = {
     const ok = back === "grid" ? showGrid(state) : state.sessions.some((s) => s.id === back);
     set({ view: ok ? back : "home" });
   },
-  /** 连上了：切到这个会话的标签，主页上的连接清空（画质的选择留着） */
+  /** 连上了：清空控制码，保留画质。连续打开仅观看会话时不能自动切回控制。 */
   add: (s: Session) =>
     set({
       sessions: [...state.sessions, s],
       view: s.id,
-      draft: { ...emptyDraft(), preset: state.draft.preset },
-      recent: state.recent.filter((r) => r.code !== s.code || r.kind !== s.kind),
+      draft: { ...emptyDraft(), preset: state.draft.preset, mode: isDesktop(s) && s.viewOnly ? "viewOnly" : "desktop" },
+      recent: state.recent.filter((r) => r.code !== s.code || r.mode !== sessionMode(s)),
     }),
   /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */
   remove: (id: string) => {
@@ -465,9 +465,10 @@ export const store = {
     s.dispose();
     const sessions = state.sessions.filter((x) => x.id !== id);
     const settings = isDesktop(s) ? s.settings : null;
+    const mode = sessionMode(s);
     const recent: Recent[] = [
-      { code: s.code, name: s.hostName, kind: s.kind, settings },
-      ...state.recent.filter((r) => r.code !== s.code || r.kind !== s.kind),
+      { code: s.code, name: s.hostName, settings, mode },
+      ...state.recent.filter((r) => r.code !== s.code || r.mode !== mode),
     ].slice(0, MAX_RECENT);
     let { view } = state;
     if (view === id || (view === "grid" && !sessions.some(isDesktop))) {
