@@ -748,6 +748,8 @@ const en: Record<MsgKey, Msg> = {
   "files.col.size": "Size",
   "files.col.mtime": "Modified",
   "files.col.type": "Type",
+  "files.sortByName": "Sort by name",
+  "files.sortByMtime": "Sort by modified time",
   "files.kind.dir": "Folder",
   "files.kind.file": "File",
   "files.kind.link": "Link",

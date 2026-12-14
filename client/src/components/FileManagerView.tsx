@@ -18,17 +18,23 @@ import {
   type FsRoot,
 } from "../lib/api";
 import { joinFsPath, type FileManagerController } from "../lib/file_manager";
+import {
+  formatMtime,
+  sortFsEntries,
+  type FileSort,
+  type FileSortField,
+} from "../lib/file_picker_utils";
 import type { FileSession } from "../lib/files_session";
-import { getLang, t, useT } from "../lib/i18n";
+import { t, useT } from "../lib/i18n";
 import { formatBytes, formatSpeed, problemText } from "../lib/messages";
 import { useSession, useSessionTitle } from "../lib/store";
+import { FileEntryIcon } from "./FileIcon";
 import {
   IconArrowLeft,
   IconArrowUp,
   IconChevron,
   IconClose,
   IconDownload,
-  IconFile,
   IconFolder,
   IconFolderPlus,
   IconHardDrive,
@@ -79,19 +85,6 @@ function splitBreadcrumbs(path: string): { label: string; full: string }[] {
     out.push({ label: seg, full: cur });
   }
   return out;
-}
-
-function formatMtime(ms?: number | null): string {
-  if (!ms) return "—";
-  const d = new Date(ms);
-  const locale = getLang() === "zh" ? "zh-CN" : "en-US";
-  return d.toLocaleString(locale, {
-    year: "2-digit",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 }
 
 function formatEta(done: number, total: number, speedBps: number): string {
@@ -331,14 +324,14 @@ export function FileManagerView({
   };
 
   const query = fm.search.trim().toLowerCase();
-  const localFiltered = useMemo(
-    () => (query ? fm.localEntries.filter((e) => e.name.toLowerCase().includes(query)) : fm.localEntries),
-    [fm.localEntries, query],
-  );
-  const remoteFiltered = useMemo(
-    () => (query ? fm.remoteEntries.filter((e) => e.name.toLowerCase().includes(query)) : fm.remoteEntries),
-    [fm.remoteEntries, query],
-  );
+  const localFiltered = useMemo(() => {
+    const base = query ? fm.localEntries.filter((e) => e.name.toLowerCase().includes(query)) : fm.localEntries;
+    return sortFsEntries(base, fm.localSort);
+  }, [fm.localEntries, fm.localSort, query]);
+  const remoteFiltered = useMemo(() => {
+    const base = query ? fm.remoteEntries.filter((e) => e.name.toLowerCase().includes(query)) : fm.remoteEntries;
+    return sortFsEntries(base, fm.remoteSort);
+  }, [fm.remoteEntries, fm.remoteSort, query]);
 
   const activeJobs = fm.activeTransferCount;
 
@@ -420,6 +413,7 @@ export function FileManagerView({
           loadingMore={fm.localLoadingMore}
           error={fm.localError}
           selected={fm.localSelected}
+          sort={fm.localSort}
           canBack={fm.localHistory.length > 0}
           dropActive={dragTarget === "local"}
           dropHint={t("files.dropDownload")}
@@ -432,6 +426,7 @@ export function FileManagerView({
           onLoadMore={() => void fm.loadMoreLocal()}
           onSelect={(name, multi) => fm.toggleLocalSelect(name, multi)}
           onSelectAll={() => (fm.localSelected.size === localFiltered.length ? fm.clearLocalSelection() : fm.selectAllLocal())}
+          onSort={(field) => fm.toggleLocalSort(field)}
           onTransfer={uploadSelected}
           onMkdir={() => openMkdir("local")}
           onRename={() => openRename("local")}
@@ -475,6 +470,7 @@ export function FileManagerView({
           loadingMore={fm.remoteLoadingMore}
           error={fm.remoteError}
           selected={fm.remoteSelected}
+          sort={fm.remoteSort}
           canBack={fm.remoteHistory.length > 0}
           dropActive={dragTarget === "remote" || nativeOverRemote}
           dropHint={t("files.dropUpload")}
@@ -489,6 +485,7 @@ export function FileManagerView({
           onSelectAll={() =>
             fm.remoteSelected.size === remoteFiltered.length ? fm.clearRemoteSelection() : fm.selectAllRemote()
           }
+          onSort={(field) => fm.toggleRemoteSort(field)}
           onTransfer={downloadSelected}
           onMkdir={() => openMkdir("remote")}
           onRename={() => openRename("remote")}
@@ -698,6 +695,7 @@ interface FilePaneProps {
   loadingMore: boolean;
   error: string | null;
   selected: Set<string>;
+  sort: FileSort;
   canBack: boolean;
   dropActive: boolean;
   dropHint: string;
@@ -710,6 +708,7 @@ interface FilePaneProps {
   onLoadMore: () => void;
   onSelect: (name: string, multi: boolean) => void;
   onSelectAll: () => void;
+  onSort: (field: FileSortField) => void;
   onTransfer: () => void;
   onMkdir: () => void;
   onRename: () => void;
@@ -735,6 +734,7 @@ function FilePane({
   loadingMore,
   error,
   selected,
+  sort,
   canBack,
   dropActive,
   dropHint,
@@ -747,6 +747,7 @@ function FilePane({
   onLoadMore,
   onSelect,
   onSelectAll,
+  onSort,
   onTransfer,
   onMkdir,
   onRename,
@@ -909,9 +910,36 @@ function FilePane({
                   <th className="fm-col-chk">
                     <input type="checkbox" checked={allChecked} onChange={onSelectAll} />
                   </th>
-                  <th>{t("files.col.name")}</th>
+                  <th aria-sort={sort.field === "name" ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+                    <button
+                      type="button"
+                      className={`fm-sort-btn ${sort.field === "name" ? "active" : ""}`}
+                      title={t("files.sortByName")}
+                      onClick={() => onSort("name")}
+                    >
+                      <span>{t("files.col.name")}</span>
+                      <span className="fm-sort-indicator" aria-hidden>
+                        {sort.field === "name" ? (sort.dir === "asc" ? "▲" : "▼") : "⇅"}
+                      </span>
+                    </button>
+                  </th>
                   <th className="fm-col-size">{t("files.col.size")}</th>
-                  <th className="fm-col-mtime">{t("files.col.mtime")}</th>
+                  <th
+                    className="fm-col-mtime"
+                    aria-sort={sort.field === "mtime" ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}
+                  >
+                    <button
+                      type="button"
+                      className={`fm-sort-btn ${sort.field === "mtime" ? "active" : ""}`}
+                      title={t("files.sortByMtime")}
+                      onClick={() => onSort("mtime")}
+                    >
+                      <span>{t("files.col.mtime")}</span>
+                      <span className="fm-sort-indicator" aria-hidden>
+                        {sort.field === "mtime" ? (sort.dir === "asc" ? "▲" : "▼") : "⇅"}
+                      </span>
+                    </button>
+                  </th>
                   <th className="fm-col-type">{t("files.col.type")}</th>
                 </tr>
               </thead>
@@ -948,7 +976,7 @@ function FilePane({
                       </td>
                       <td className="fm-col-name">
                         <span className="fm-entry-name">
-                          {entry.kind === "dir" ? <IconFolder size={15} /> : <IconFile size={15} />}
+                          <FileEntryIcon entry={entry} size={16} />
                           <span className="ellipsis">{entry.name}</span>
                         </span>
                       </td>

@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -104,8 +103,6 @@ import app.airhand.android.ui.EditTextDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 private enum class RemoteBrowseMode { DOWNLOAD, PICK_UPLOAD_DIR }
@@ -138,6 +135,7 @@ fun FileManagerScreen(
     var browseMode by remember { mutableStateOf<RemoteBrowseMode?>(null) }
     var inRootsList by remember { mutableStateOf(true) }
     var selectedRemote by remember { mutableStateOf(setOf<String>()) }
+    var sort by remember { mutableStateOf(FileSort()) }
     var settingsOpen by remember { mutableStateOf(false) }
     var newFolderDialog by remember { mutableStateOf(false) }
 
@@ -430,6 +428,8 @@ fun FileManagerScreen(
             loadingMore = loadingMore,
             error = remoteError,
             selected = selectedRemote,
+            sort = sort,
+            onToggleSort = { field -> sort = nextFileSort(sort, field) },
             onBack = ::handleBrowseBack,
             onExitToHub = { browseMode = null },
             onRefreshRoots = { controller.refreshRoots() },
@@ -645,6 +645,8 @@ private fun RemoteBrowserView(
     loadingMore: Boolean,
     error: String?,
     selected: Set<String>,
+    sort: FileSort,
+    onToggleSort: (FileSortField) -> Unit,
     onBack: () -> Unit,
     onExitToHub: () -> Unit,
     onRefreshRoots: () -> Unit,
@@ -658,12 +660,13 @@ private fun RemoteBrowserView(
     onConfirmPickDir: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val sortedEntries = remember(entries, sort) { sortFsEntries(entries, sort) }
     val listState = rememberLazyListState()
-    val nearEnd by remember(entries, nextCursor) {
+    val nearEnd by remember(sortedEntries, nextCursor) {
         derivedStateOf {
-            if (nextCursor == null || entries.isEmpty()) return@derivedStateOf false
+            if (nextCursor == null || sortedEntries.isEmpty()) return@derivedStateOf false
             val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            last >= entries.size - 16
+            last >= sortedEntries.size - 16
         }
     }
     LaunchedEffect(nearEnd) {
@@ -854,76 +857,102 @@ private fun RemoteBrowserView(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.align(Alignment.Center),
                     )
-                    else -> LazyColumn(
-                        state = listState,
-                        modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+                    else -> Column(
+                        Modifier.widthIn(max = 760.dp).fillMaxSize(),
                     ) {
-                        items(entries, key = { it.name }) { entry ->
-                            val checked = entry.name in selected
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        if (entry.isDir) {
-                                            onOpenDir(entry)
-                                        } else if (mode == RemoteBrowseMode.DOWNLOAD) {
-                                            onToggleSelect(entry.name)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SortChip(
+                                label = stringResource(R.string.files_sort_name),
+                                selected = sort.field == FileSortField.NAME,
+                                dir = sort.dir,
+                                onClick = { onToggleSort(FileSortField.NAME) },
+                            )
+                            SortChip(
+                                label = stringResource(R.string.files_sort_time),
+                                selected = sort.field == FileSortField.MTIME,
+                                dir = sort.dir,
+                                onClick = { onToggleSort(FileSortField.MTIME) },
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        ) {
+                            items(sortedEntries, key = { it.name }) { entry ->
+                                val checked = entry.name in selected
+                                val iconSpec = fileIconSpec(entry)
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (entry.isDir) {
+                                                onOpenDir(entry)
+                                            } else if (mode == RemoteBrowseMode.DOWNLOAD) {
+                                                onToggleSelect(entry.name)
+                                            }
                                         }
-                                    }
-                                    .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    if (entry.isDir) Icons.Outlined.Folder else Icons.AutoMirrored.Outlined.InsertDriveFile,
-                                    null,
-                                    tint = if (entry.isDir) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(28.dp),
-                                )
-                                Spacer(Modifier.width(14.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        entry.name,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        iconSpec.icon,
+                                        null,
+                                        tint = iconSpec.tint,
+                                        modifier = Modifier.size(28.dp),
                                     )
-                                    val sub = buildRemoteSubtitle(entry)
-                                    if (sub.isNotEmpty()) {
+                                    Spacer(Modifier.width(14.dp))
+                                    Column(Modifier.weight(1f)) {
                                         Text(
-                                            sub,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            entry.name,
+                                            style = MaterialTheme.typography.bodyLarge,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        val sub = buildRemoteSubtitle(entry)
+                                        if (sub.isNotEmpty()) {
+                                            Text(
+                                                sub,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    if (mode == RemoteBrowseMode.DOWNLOAD) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { onToggleSelect(entry.name) },
+                                        )
+                                    } else if (entry.isDir) {
+                                        Icon(
+                                            Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                            null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
                                 }
-                                if (mode == RemoteBrowseMode.DOWNLOAD) {
-                                    Checkbox(
-                                        checked = checked,
-                                        onCheckedChange = { onToggleSelect(entry.name) },
-                                    )
-                                } else if (entry.isDir) {
-                                    Icon(
-                                        Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                        null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                                HorizontalDivider(
+                                    Modifier.padding(start = 62.dp, end = 20.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                )
                             }
-                            HorizontalDivider(
-                                Modifier.padding(start = 62.dp, end = 20.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                            )
-                        }
-                        if (nextCursor != null) {
-                            item {
-                                Box(Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
-                                    if (loadingMore) {
-                                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                    } else {
-                                        TextButton(onClick = onLoadMore) {
-                                            Text(stringResource(R.string.files_load_more))
+                            if (nextCursor != null) {
+                                item {
+                                    Box(Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
+                                        if (loadingMore) {
+                                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            TextButton(onClick = onLoadMore) {
+                                                Text(stringResource(R.string.files_load_more))
+                                            }
                                         }
                                     }
                                 }
@@ -934,6 +963,29 @@ private fun RemoteBrowserView(
             }
         }
     }
+}
+
+@Composable
+private fun SortChip(
+    label: String,
+    selected: Boolean,
+    dir: FileSortDir,
+    onClick: () -> Unit,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label, maxLines = 1) },
+        trailingIcon = if (selected) {
+            {
+                Icon(
+                    if (dir == FileSortDir.ASC) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward,
+                    null,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        } else null,
+    )
 }
 
 @Composable
@@ -1055,9 +1107,7 @@ private fun folderTitle(path: String): String {
 }
 
 private fun buildRemoteSubtitle(entry: FsEntry): String {
-    val date = entry.mtime?.takeIf { it > 0 }?.let {
-        SimpleDateFormat("yyyy/MM/dd", Locale.getDefault()).format(Date(it))
-    }
+    val date = formatRemoteMtime(entry.mtime)
     return if (entry.isDir) {
         date ?: ""
     } else {

@@ -11,6 +11,12 @@ import {
   type LocalFsProgress,
   type TransferDirection,
 } from "./api";
+import {
+  DEFAULT_FILE_SORT,
+  nextFileSort,
+  type FileSort,
+  type FileSortField,
+} from "./file_picker_utils";
 import { t } from "./i18n";
 import { fsErrorText } from "./messages";
 
@@ -102,6 +108,8 @@ export class FileManagerController {
   remoteHistory: string[] = [];
 
   search = "";
+  localSort: FileSort = DEFAULT_FILE_SORT;
+  remoteSort: FileSort = DEFAULT_FILE_SORT;
   rateLimit: FileRateLimit = "auto";
   conflict: FsConflict = "rename";
   jobs: TransferJob[] = [];
@@ -183,6 +191,16 @@ export class FileManagerController {
   setSearch(search: string) {
     if (this.search === search) return;
     this.search = search;
+    this.emit();
+  }
+
+  toggleLocalSort(field: FileSortField) {
+    this.localSort = nextFileSort(this.localSort, field);
+    this.emit();
+  }
+
+  toggleRemoteSort(field: FileSortField) {
+    this.remoteSort = nextFileSort(this.remoteSort, field);
     this.emit();
   }
 

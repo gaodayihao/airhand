@@ -764,6 +764,8 @@ export default {
   "files.col.size": "大小",
   "files.col.mtime": "修改时间",
   "files.col.type": "类型",
+  "files.sortByName": "按文件名排序",
+  "files.sortByMtime": "按修改时间排序",
   "files.kind.dir": "文件夹",
   "files.kind.file": "文件",
   "files.kind.link": "链接",

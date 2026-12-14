@@ -841,6 +841,8 @@
     <string name="files_root_downloads">下载</string>
     <string name="files_root_home">主目录</string>
     <string name="files_disconnect">断开连接</string>
+    <string name="files_sort_name">按名称</string>
+    <string name="files_sort_time">按时间</string>
 
     <!-- 移动端 UI 改版 -->
     <string name="tab_devices">我的设备</string>

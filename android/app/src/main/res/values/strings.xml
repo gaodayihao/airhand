@@ -850,6 +850,8 @@
     <string name="files_root_downloads">Downloads</string>
     <string name="files_root_home">Home</string>
     <string name="files_disconnect">Disconnect</string>
+    <string name="files_sort_name">Name</string>
+    <string name="files_sort_time">Modified</string>
 
     <!-- Mobile UI Redesign -->
     <string name="tab_devices">My devices</string>
