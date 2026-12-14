@@ -1,5 +1,6 @@
 package app.airhand.android.data
 
+import app.airhand.android.core.ExtensionResolution
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,7 +14,21 @@ class SavedDeviceTest {
         val old = SavedDevice.parse(JSONObject().put("code", "482913").put("hostOs", "macOS"))
         assertFalse(old.swapCtrlCommand)
         assertNull(old.remoteUploadDir)
-        val on = old.copy(swapCtrlCommand = true, remoteUploadDir = "D:\\Recv")
+        assertNull(old.extensionResolution)
+        val on = old.copy(
+            swapCtrlCommand = true,
+            remoteUploadDir = "D:\\Recv",
+            extensionResolution = ExtensionResolution(1600, 1068),
+        )
         assertEquals(on, SavedDevice.parse(on.toJson()))
+    }
+
+    @Test
+    fun invalidExtensionResolutionParsesAsNull() {
+        val json = JSONObject()
+            .put("code", "482913")
+            .put("extensionResolution", JSONObject().put("width", 100).put("height", 100))
+        val parsed = SavedDevice.parse(json)
+        assertNull(parsed.extensionResolution)
     }
 }

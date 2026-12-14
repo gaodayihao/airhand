@@ -7,6 +7,7 @@ import android.util.AtomicFile
 import android.util.Log
 import app.airhand.android.BuildConfig
 import app.airhand.android.core.Codec
+import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyMode
 import app.airhand.android.core.PrivacyPresets
@@ -386,6 +387,8 @@ data class SavedDevice(
     val swapCtrlCommand: Boolean = false,
     /** 文件传输中为这台目标设备记忆的远端接收目录（为空时默认取 PC 的「下载」目录） */
     val remoteUploadDir: String? = null,
+    /** 为这台设备记忆的扩展屏分辨率（null 表示使用本机屏幕分辨率） */
+    val extensionResolution: ExtensionResolution? = null,
 ) {
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""
 
@@ -399,6 +402,12 @@ data class SavedDevice(
         .put("hostKey", hostKey ?: JSONObject.NULL)
         .put("swapCtrlCommand", swapCtrlCommand)
         .put("remoteUploadDir", remoteUploadDir ?: JSONObject.NULL)
+        .put(
+            "extensionResolution",
+            extensionResolution?.takeIf { it.valid }?.let {
+                JSONObject().put("width", it.width).put("height", it.height)
+            } ?: JSONObject.NULL,
+        )
 
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
@@ -411,6 +420,9 @@ data class SavedDevice(
             hostKey = o.optStringOrNull("hostKey"),
             swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
             remoteUploadDir = o.optStringOrNull("remoteUploadDir"),
+            extensionResolution = o.optJSONObject("extensionResolution")?.let { r ->
+                ExtensionResolution(r.optInt("width"), r.optInt("height")).takeIf { it.valid }
+            },
         )
     }
 }
@@ -465,6 +477,12 @@ class DeviceStore(context: Context) {
     fun setRemoteUploadDir(code: String, path: String?) {
         val clean = path?.trim()?.ifEmpty { null }
         set(_flow.value.map { if (it.code == code) it.copy(remoteUploadDir = clean) else it })
+    }
+
+    @Synchronized
+    fun setExtensionResolution(code: String, resolution: ExtensionResolution?) {
+        val clean = resolution?.takeIf { it.valid }
+        set(_flow.value.map { if (it.code == code) it.copy(extensionResolution = clean) else it })
     }
 
     @Synchronized

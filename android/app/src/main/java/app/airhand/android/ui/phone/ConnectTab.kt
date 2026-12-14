@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -66,6 +67,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -441,6 +443,7 @@ fun ConnectTab(
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
     var confirming by remember { mutableStateOf<Pair<SavedDevice, DeviceAction>?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
+    var editingExtension by remember { mutableStateOf<SavedDevice?>(null) }
     var sheetDevice by remember { mutableStateOf<SavedDevice?>(null) }
     var closingTerminal by remember { mutableStateOf<TerminalSession?>(null) }
     var closingFiles by remember { mutableStateOf(false) }
@@ -604,12 +607,14 @@ fun ConnectTab(
         }
     }
 
-    sheetDevice?.let { d ->
+    sheetDevice?.let { raw ->
+        val d = devices.firstOrNull { it.code == raw.code } ?: raw
         val os = OsKind.of(d.hostOs)
         val isOffline = presence[d.code] == false
         val onlineState = presence[d.code]
-        ModalBottomSheet(onDismissRequest = { sheetDevice = null }) {
-            Column(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { sheetDevice = null }, sheetState = sheetState) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -687,9 +692,43 @@ fun ConnectTab(
                     }
                 }
                 if (os == OsKind.WINDOWS || os == OsKind.MAC) {
-                    SheetAction(R.string.extension_mode, Icons.Outlined.Monitor, enabled = !isOffline) {
-                        bridge.go(d.code, Mode.EXTENSION, extension = screen)
-                    }
+                    val activeExt = d.extensionResolution ?: screen
+                    val extTint = if (isOffline) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f) else MaterialTheme.colorScheme.onSurface
+                    ListItem(
+                        headlineContent = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(stringResource(R.string.extension_mode), color = extTint)
+                                Text(
+                                    "${activeExt.width} × ${activeExt.height}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (isOffline) 0.5f else 1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        },
+                        leadingContent = { Icon(Icons.Outlined.Monitor, null, tint = extTint) },
+                        trailingContent = {
+                            IconButton(onClick = { editingExtension = d }) {
+                                Icon(
+                                    Icons.Outlined.Edit,
+                                    contentDescription = stringResource(R.string.extension_resolution),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isOffline) {
+                                sheetDevice = null
+                                bridge.go(d.code, Mode.EXTENSION, extension = activeExt)
+                            }
+                            .padding(horizontal = 4.dp),
+                    )
                 }
 
                 val powerActions = DeviceAction.forHost(os)
@@ -813,6 +852,119 @@ fun ConnectTab(
             },
         )
     }
+    editingExtension?.let { d ->
+        ExtensionResolutionDialog(
+            initial = d.extensionResolution,
+            screen = screen,
+            onDismiss = { editingExtension = null },
+            onSave = { res ->
+                app.devices.setExtensionResolution(d.code, res)
+                editingExtension = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun ExtensionResolutionDialog(
+    initial: ExtensionResolution?,
+    screen: ExtensionResolution,
+    onDismiss: () -> Unit,
+    onSave: (ExtensionResolution?) -> Unit,
+) {
+    val defaultCustom = remember(screen) {
+        if (screen.width > 1920) {
+            ExtensionResolution((screen.width / 2) and 1.inv(), (screen.height / 2) and 1.inv())
+                .takeIf { it.valid } ?: ExtensionResolution(1920, 1080)
+        } else {
+            ExtensionResolution(1920, 1080)
+        }
+    }
+    var matchScreen by remember(initial) { mutableStateOf(initial == null) }
+    var width by remember(initial) { mutableStateOf((initial?.width ?: defaultCustom.width).toString()) }
+    var height by remember(initial) { mutableStateOf((initial?.height ?: defaultCustom.height).toString()) }
+    var sizeError by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.extension_resolution)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ModeButton(
+                        primary = matchScreen,
+                        enabled = true,
+                        onClick = { matchScreen = true; sizeError = false },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.extension_local))
+                    }
+                    ModeButton(
+                        primary = !matchScreen,
+                        enabled = true,
+                        onClick = { matchScreen = false; sizeError = false },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.extension_custom))
+                    }
+                }
+                if (matchScreen) {
+                    Text(
+                        "${screen.width} × ${screen.height} px",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        for (isWidth in listOf(true, false)) {
+                            OutlinedTextField(
+                                value = if (isWidth) width else height,
+                                onValueChange = {
+                                    if (it.all(Char::isDigit)) {
+                                        if (isWidth) width = it else height = it
+                                        sizeError = false
+                                    }
+                                },
+                                label = { Text(stringResource(if (isWidth) R.string.extension_width else R.string.extension_height)) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                isError = sizeError,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+                if (sizeError) {
+                    Text(
+                        stringResource(R.string.extension_invalid),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (matchScreen) {
+                    onSave(null)
+                } else {
+                    val res = ExtensionResolution(width.toIntOrNull() ?: 0, height.toIntOrNull() ?: 0)
+                    if (!res.valid) {
+                        sizeError = true
+                    } else {
+                        onSave(res)
+                    }
+                }
+            }) {
+                Text(stringResource(R.string.save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
 }
 
 /**
