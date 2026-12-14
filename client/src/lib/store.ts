@@ -2,8 +2,8 @@
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import { api, type AppInfo, type Codec, type ExtensionResolution, type HostState, type PathMode, type PresenceUpdate, type PrivacyMode, type Problem, type QualitySettings, type SavedDevice, type SecurityPrefs, type ServerState, type UpdateStatus } from "./api";
-import type { ResolutionDraft } from "./connection-form";
+import { api, type AppInfo, type Codec, type HostState, type PathMode, type PresenceUpdate, type PrivacyMode, type Problem, type QualitySettings, type SavedDevice, type SecurityPrefs, type ServerState, type UpdateStatus } from "./api";
+import type { ExtensionChoice, ResolutionDraft } from "./connection-form";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { loadDeviceThumbs, loadPinnedCodes, removeDeviceThumb, saveDeviceThumb, savePinnedCodes, togglePinnedCode } from "./home-prefs";
@@ -51,7 +51,7 @@ export interface Recent {
   name: string;
   settings: QualitySettings | null;
   mode: Draft["mode"];
-  extension?: ExtensionResolution;
+  extension?: ExtensionChoice;
 }
 
 const sessionMode = (s: Session): Draft["mode"] =>
@@ -280,7 +280,7 @@ export const emptyDraft = (): Draft => ({
   preset: DEFAULT_PRESET,
   pairing: "",
   mode: "desktop",
-  resolution: { local: true, width: "1920", height: "1080" },
+  resolution: { local: true, width: "", height: "" },
   resolutionError: false,
   busy: false,
   error: null,

@@ -98,6 +98,9 @@ enum Commands {
     static func privacy(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("privacy", sid); c["on"] = on; return c }
     static func pathMode(_ sid: UInt32, _ mode: String) -> JSON { var c = cmd("pathMode", sid); c["mode"] = mode; return c }
     static func extend(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("extend", sid); c["on"] = on; return c }
+    static func orientExtension(_ sid: UInt32, _ landscape: Bool) -> JSON {
+        var c = cmd("orientExtension", sid); c["landscape"] = landscape; return c
+    }
     static func clipboard(_ sid: UInt32, _ text: String) -> JSON { var c = cmd("clipboard", sid); c["text"] = text; return c }
     static func disconnect(_ sid: UInt32) -> JSON { cmd("disconnect", sid) }
 

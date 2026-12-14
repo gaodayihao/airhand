@@ -219,6 +219,7 @@ object Commands {
     fun keyframe(sid: Int): JSONObject = cmd("keyframe", sid)
     fun display(sid: Int, index: Int): JSONObject = cmd("display", sid).put("index", index)
     fun extend(sid: Int, on: Boolean): JSONObject = cmd("extend", sid).put("on", on)
+    fun orientExtension(sid: Int, landscape: Boolean): JSONObject = cmd("orientExtension", sid).put("landscape", landscape)
     fun audio(sid: Int, enabled: Boolean): JSONObject = cmd("audio", sid).put("enabled", enabled)
 
     /** 切换被控端防窥模式与隐私屏保预设（对方说过它的状态之后才有用，见 [RemoteSession.setPrivacy]） */

@@ -196,6 +196,8 @@ pub enum Request {
     },
     /// 打开 / 关闭本会话的无线扩展屏
     Extend(bool),
+    /// 切换独立扩展屏方向（true 横屏，false 竖屏）
+    OrientExtension(bool),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
     /// 锁屏一键登录（明文仅在安全桌面上注入并立即擦除，禁止落日志）
@@ -1012,6 +1014,7 @@ mod tests {
                 preset: "black".into(),
             },
             ControllerMsg::Extend { on: true },
+            ControllerMsg::OrientExtension { landscape: false },
             ControllerMsg::Mic { enabled: true },
             ControllerMsg::Application { id: Some(7) },
             ControllerMsg::SelectDisplay { index: 1 },

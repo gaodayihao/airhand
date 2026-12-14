@@ -4,6 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
+import { oriented } from "../src/lib/connection-form.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
@@ -70,7 +71,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     restoreAudioOnEnd: true,
     lockOnEnd: true,
   };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, oriented,
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, mapOverflowAcrossDisplays, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     store: {
@@ -98,6 +99,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "privacy" ? [c.cmd, c.sid, c.mode, c.preset]
           : c.cmd === "securityConfig" ? [c.cmd, c.sid, c.hostMute, c.restoreAudioOnEnd, c.lockOnEnd]
+          : c.cmd === "orientExtension" ? [c.cmd, c.sid, c.landscape]
           : c.cmd === "extend" ? [c.cmd, c.sid, c.on]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : c.cmd === "application" ? [c.cmd, c.sid, c.window]
@@ -1164,6 +1166,34 @@ test("扩展屏独立握手，保留分辨率，不能开启防窥或切回主�
     assert.equal(opts.privacyMode, "off");
   }
   assert.equal(h.calls.some((c) => ["view", "privacy", "extend"].includes(c[0])), false);
+});
+
+test("仅新版本独占扩展屏可切换方向，重连使用被控端确认的宽高", async () => {
+  const sizes: any[] = [];
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    sizes.push(plain(opts.extension));
+    return { sid: 8, resume: [] };
+  });
+  const s = h.session;
+  Object.assign(s, { mode: "extension", extension: { width: 1080, height: 2400, follow: true } });
+  await s.start();
+  s.state = "live";
+  h.event({ type: "extension", state: "on" });
+  s.orientExtension(true);
+  h.event({ type: "extension", state: "on", landscape: false, shared: true });
+  s.orientExtension(true);
+  h.event({ type: "extension", state: "on", landscape: false, shared: false });
+  s.orientExtension(false);
+  s.setExtensionOrientation("landscape");
+  h.event({ type: "extension", state: "starting", landscape: true });
+  s.orientExtension(false);
+  h.event({ type: "extension", state: "on", landscape: true });
+  assert.equal(s.extensionOrientation, "landscape");
+  assert.deepEqual(h.calls.filter((c) => c[0] === "orientExtension"), [["orientExtension", 8, true]]);
+  s.sid = null;
+  await s.start();
+  assert.deepEqual(sizes, [{ width: 1080, height: 2400 }, { width: 2400, height: 1080 }]);
+  assert.equal(s.extensionRotatable, false);
 });
 
 test("防窥模式：按 autoPrivacy 握手；切换模式与预设；重连保留当前模式；失败后清除；紧急退出不重连", async () => {

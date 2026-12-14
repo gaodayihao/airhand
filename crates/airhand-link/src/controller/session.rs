@@ -327,7 +327,12 @@ pub enum SessionEvent {
         detail: Option<String>,
     },
     /// 被控端是否支持无线扩展屏、本会话是否正在使用它
-    Extension { state: ExtensionState },
+    Extension {
+        state: ExtensionState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        landscape: Option<bool>,
+        shared: bool,
+    },
     Applications {
         state: ApplicationState,
         windows: Vec<AppWindow>,
@@ -1042,13 +1047,21 @@ pub(super) async fn run(
                 HostMsg::SecurityState { host_muted, detail } => {
                     let _ = out.event(SessionEvent::SecurityState { host_muted, detail });
                 }
-                HostMsg::Extension { state } => {
+                HostMsg::Extension {
+                    state,
+                    landscape,
+                    shared,
+                } => {
                     let state = if state.is_known() {
                         state
                     } else {
                         ExtensionState::Unavailable
                     };
-                    let _ = out.event(SessionEvent::Extension { state });
+                    let _ = out.event(SessionEvent::Extension {
+                        state,
+                        landscape,
+                        shared,
+                    });
                 }
                 HostMsg::Gamepad { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不发手柄的输入）
@@ -1621,10 +1634,12 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(SessionEvent::Extension {
-                state: ExtensionState::Starting
+                state: ExtensionState::Starting,
+                landscape: Some(false),
+                shared: false,
             })
             .unwrap(),
-            json!({"type": "extension", "state": "starting"})
+            json!({"type": "extension", "state": "starting", "landscape": false, "shared": false})
         );
         let c = SessionEvent::Clipboard { text: "hi".into() };
         assert_eq!(

@@ -4,7 +4,6 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.view.Surface
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -92,7 +91,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -128,6 +126,7 @@ import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.files.FileManagerActivity
 import app.airhand.android.ui.osIcon
+import app.airhand.android.ui.screenResolution
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.terminal.TerminalActivity
 import app.airhand.android.ui.theme.Brand
@@ -153,21 +152,6 @@ private val DeviceAction.label get() = when (this) {
 private val DeviceAction.destructive get() = this == DeviceAction.RESTART || this == DeviceAction.SHUTDOWN
 private val OsKind.canOpenTerminal get() = this != OsKind.ANDROID && this != OsKind.IOS
 
-/** Display.Mode 按设备的自然方向报告物理像素，旋转 90/270 度时交换宽高。 */
-@Composable
-private fun screenResolution(): ExtensionResolution {
-    val display = LocalView.current.display
-    val config = LocalConfiguration.current
-    val metrics = LocalContext.current.resources.displayMetrics
-    return remember(display, config) {
-        if (display == null) return@remember ExtensionResolution(metrics.widthPixels, metrics.heightPixels)
-        val mode = display.mode
-        if (display.rotation == Surface.ROTATION_90 || display.rotation == Surface.ROTATION_270) {
-            ExtensionResolution(mode.physicalHeight, mode.physicalWidth)
-        } else ExtensionResolution(mode.physicalWidth, mode.physicalHeight)
-    }
-}
-
 private class ConnectBridge(
     val busyCode: String?,
     val waitingCode: String?,
@@ -188,7 +172,6 @@ private class ConnectBridge(
         if (mode == null) openTerminal(c) else connect(c, mode, extension)
     }
 }
-
 @Composable
 private fun rememberConnectBridge(
     onConnectedCode: (String) -> Unit = {},
@@ -251,6 +234,7 @@ private fun rememberConnectBridge(
             errorCode = c
             return
         }
+        // 已经在连这台了（连点两下、输入法重复提交）
         val cur = app.session.value
         if (cur != null && cur.code == parsed && cur.mode == mode && cur.extension == extension) {
             when (cur.phase.value) {
@@ -692,7 +676,7 @@ fun ConnectTab(
                     }
                 }
                 if (os == OsKind.WINDOWS || os == OsKind.MAC) {
-                    val activeExt = d.extensionResolution ?: screen
+                    val activeExt = d.extensionResolution ?: screen.copy(follow = true)
                     val extTint = if (isOffline) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f) else MaterialTheme.colorScheme.onSurface
                     ListItem(
                         headlineContent = {
@@ -872,18 +856,25 @@ private fun ExtensionResolutionDialog(
     onDismiss: () -> Unit,
     onSave: (ExtensionResolution?) -> Unit,
 ) {
-    val defaultCustom = remember(screen) {
-        if (screen.width > 1920) {
-            ExtensionResolution((screen.width / 2) and 1.inv(), (screen.height / 2) and 1.inv())
-                .takeIf { it.valid } ?: ExtensionResolution(1920, 1080)
-        } else {
-            ExtensionResolution(1920, 1080)
-        }
-    }
+    val presets = remember(screen) { screen.presets() }
     var matchScreen by remember(initial) { mutableStateOf(initial == null) }
-    var width by remember(initial) { mutableStateOf((initial?.width ?: defaultCustom.width).toString()) }
-    var height by remember(initial) { mutableStateOf((initial?.height ?: defaultCustom.height).toString()) }
+    var localLandscape by remember(initial) { mutableStateOf<Boolean?>(null) }
+    var followCustom by remember(initial) { mutableStateOf(initial?.follow ?: false) }
+    var width by remember(initial) { mutableStateOf(initial?.width?.toString() ?: "") }
+    var height by remember(initial) { mutableStateOf(initial?.height?.toString() ?: "") }
     var sizeError by remember { mutableStateOf(false) }
+    val custom = ExtensionResolution(width.toIntOrNull() ?: 0, height.toIntOrNull() ?: 0)
+    val chosenSize = when {
+        matchScreen -> screen.oriented(localLandscape ?: screen.landscape, follow = localLandscape == null)
+        followCustom -> custom.oriented(screen.landscape, follow = true)
+        else -> custom
+    }
+    fun setCustom(size: ExtensionResolution) {
+        width = size.width.toString()
+        height = size.height.toString()
+        followCustom = size.follow
+        sizeError = false
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -902,7 +893,13 @@ private fun ExtensionResolutionDialog(
                     ModeButton(
                         primary = !matchScreen,
                         enabled = true,
-                        onClick = { matchScreen = false; sizeError = false },
+                        onClick = {
+                            if (width.isEmpty() && height.isEmpty()) {
+                                setCustom(if (chosenSize.valid) chosenSize.copy(follow = false) else presets.firstOrNull() ?: screen)
+                            }
+                            matchScreen = false
+                            sizeError = false
+                        },
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(stringResource(R.string.extension_custom))
@@ -910,18 +907,23 @@ private fun ExtensionResolutionDialog(
                 }
                 if (matchScreen) {
                     Text(
-                        "${screen.width} × ${screen.height} px",
+                        "${chosenSize.width} × ${chosenSize.height} px",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
+                    if (presets.isNotEmpty()) ResolutionPresets(screen, presets, true, ::setCustom)
+                    val shownWidth = if (followCustom) chosenSize.width.toString() else width
+                    val shownHeight = if (followCustom) chosenSize.height.toString() else height
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         for (isWidth in listOf(true, false)) {
                             OutlinedTextField(
-                                value = if (isWidth) width else height,
+                                value = if (isWidth) shownWidth else shownHeight,
                                 onValueChange = {
                                     if (it.all(Char::isDigit)) {
-                                        if (isWidth) width = it else height = it
+                                        width = if (isWidth) it else shownWidth
+                                        height = if (isWidth) shownHeight else it
+                                        followCustom = false
                                         sizeError = false
                                     }
                                 },
@@ -931,6 +933,29 @@ private fun ExtensionResolutionDialog(
                                 isError = sizeError,
                                 modifier = Modifier.weight(1f),
                             )
+                        }
+                    }
+                }
+                if (chosenSize.valid && chosenSize.width != chosenSize.height) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for ((wide, label) in listOf(
+                            null to R.string.extension_follow,
+                            true to R.string.extension_landscape,
+                            false to R.string.extension_portrait,
+                        )) {
+                            val active = if (chosenSize.follow) wide == null else wide == chosenSize.landscape
+                            ModeButton(
+                                primary = active,
+                                enabled = true,
+                                onClick = {
+                                    if (matchScreen) localLandscape = wide
+                                    else setCustom(chosenSize.oriented(wide ?: screen.landscape, follow = wide == null))
+                                    sizeError = false
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(stringResource(label))
+                            }
                         }
                     }
                 }
@@ -945,15 +970,12 @@ private fun ExtensionResolutionDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                if (matchScreen) {
+                if (matchScreen && localLandscape == null) {
                     onSave(null)
+                } else if (!chosenSize.valid) {
+                    sizeError = true
                 } else {
-                    val res = ExtensionResolution(width.toIntOrNull() ?: 0, height.toIntOrNull() ?: 0)
-                    if (!res.valid) {
-                        sizeError = true
-                    } else {
-                        onSave(res)
-                    }
+                    onSave(chosenSize)
                 }
             }) {
                 Text(stringResource(R.string.save))
@@ -988,10 +1010,25 @@ fun AssistTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: (
     var code by rememberSaveable { mutableStateOf("") }
     var serverDetails by remember { mutableStateOf(false) }
     var matchScreen by rememberSaveable { mutableStateOf(true) }
-    var width by rememberSaveable { mutableStateOf("1920") }
-    var height by rememberSaveable { mutableStateOf("1080") }
+    var localLandscape by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var followCustom by rememberSaveable { mutableStateOf(false) }
+    var width by rememberSaveable { mutableStateOf("") }
+    var height by rememberSaveable { mutableStateOf("") }
     var sizeError by remember { mutableStateOf(false) }
     val screen = screenResolution()
+    val presets = remember(screen) { screen.presets() }
+    val custom = ExtensionResolution(width.toIntOrNull() ?: 0, height.toIntOrNull() ?: 0)
+    val chosenSize = when {
+        matchScreen -> screen.oriented(localLandscape ?: screen.landscape, follow = localLandscape == null)
+        followCustom -> custom.oriented(screen.landscape, follow = true)
+        else -> custom
+    }
+    fun setCustom(size: ExtensionResolution) {
+        width = size.width.toString()
+        height = size.height.toString()
+        followCustom = size.follow
+        sizeError = false
+    }
     val clipHasText = rememberClipHasText()
 
     val bridge = rememberConnectBridge(
@@ -1017,9 +1054,7 @@ fun AssistTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: (
 
     fun go(c: String, mode: Mode? = selected) {
         val resolution = if (mode == Mode.EXTENSION) {
-            val size = if (selected != Mode.EXTENSION || matchScreen) screen else {
-                ExtensionResolution(width.toIntOrNull() ?: 0, height.toIntOrNull() ?: 0)
-            }
+            val size = if (selected != Mode.EXTENSION) screen.copy(follow = true) else chosenSize
             if (!size.valid) {
                 sizeError = true
                 return
@@ -1096,20 +1131,31 @@ fun AssistTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: (
                         ModeButton(matchScreen, enabled, { matchScreen = true; sizeError = false }, Modifier.weight(1f)) {
                             Text(stringResource(R.string.extension_local))
                         }
-                        ModeButton(!matchScreen, enabled, { matchScreen = false; sizeError = false }, Modifier.weight(1f)) {
+                        ModeButton(!matchScreen, enabled, {
+                            if (width.isEmpty() && height.isEmpty()) {
+                                setCustom(if (chosenSize.valid) chosenSize.copy(follow = false) else presets.firstOrNull() ?: screen)
+                            }
+                            matchScreen = false
+                            sizeError = false
+                        }, Modifier.weight(1f)) {
                             Text(stringResource(R.string.extension_custom))
                         }
                     }
                     if (matchScreen) {
-                        Text("${screen.width} × ${screen.height} px", style = MaterialTheme.typography.bodySmall)
+                        Text("${chosenSize.width} × ${chosenSize.height} px", style = MaterialTheme.typography.bodySmall)
                     } else {
+                        if (presets.isNotEmpty()) ResolutionPresets(screen, presets, enabled, ::setCustom)
+                        val shownWidth = if (followCustom) chosenSize.width.toString() else width
+                        val shownHeight = if (followCustom) chosenSize.height.toString() else height
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             for (isWidth in listOf(true, false)) {
                                 OutlinedTextField(
-                                    value = if (isWidth) width else height,
+                                    value = if (isWidth) shownWidth else shownHeight,
                                     onValueChange = {
                                         if (it.all(Char::isDigit)) {
-                                            if (isWidth) width = it else height = it
+                                            width = if (isWidth) it else shownWidth
+                                            height = if (isWidth) shownHeight else it
+                                            followCustom = false
                                             sizeError = false
                                         }
                                     },
@@ -1117,6 +1163,22 @@ fun AssistTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: (
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                     singleLine = true, enabled = enabled, isError = sizeError, modifier = Modifier.weight(1f),
                                 )
+                            }
+                        }
+                    }
+                    if (chosenSize.valid && chosenSize.width != chosenSize.height) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for ((wide, label) in listOf(
+                                null to R.string.extension_follow,
+                                true to R.string.extension_landscape,
+                                false to R.string.extension_portrait,
+                            )) {
+                                val active = if (chosenSize.follow) wide == null else wide == chosenSize.landscape
+                                ModeButton(active, enabled, {
+                                    if (matchScreen) localLandscape = wide
+                                    else setCustom(chosenSize.oriented(wide ?: screen.landscape, follow = wide == null))
+                                    sizeError = false
+                                }, Modifier.weight(1f)) { Text(stringResource(label)) }
                             }
                         }
                     }
@@ -1351,6 +1413,32 @@ private fun DeviceCard(
                 else -> IconButton(onClick = onMore) {
                     Icon(Icons.Outlined.MoreVert, "$title · ${stringResource(R.string.more)}")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResolutionPresets(
+    screen: ExtensionResolution,
+    presets: List<ExtensionResolution>,
+    enabled: Boolean,
+    onSelect: (ExtensionResolution) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }, enabled = enabled) { Text(stringResource(R.string.extension_presets)) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (size in presets) {
+                DropdownMenuItem(
+                    text = {
+                        val direction = if (size.width == size.height) null
+                            else stringResource(if (size.landscape) R.string.extension_landscape else R.string.extension_portrait)
+                        val native = if (size == screen.oriented(size.landscape)) stringResource(R.string.extension_native) else null
+                        Text(listOfNotNull("${size.width} × ${size.height}", direction, native).joinToString(" · "))
+                    },
+                    onClick = { open = false; onSelect(size) },
+                )
             }
         }
     }

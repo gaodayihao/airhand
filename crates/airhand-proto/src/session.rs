@@ -155,7 +155,8 @@
 //! # 无线扩展屏
 //!
 //! 独立扩展屏会话在握手里指定分辨率，确认后再建屏，只有独立屏就绪才采集。支持的被控端在 Hello 后用
-//! [`HostMsg::Extension`] 报告本会话的状态。旧控制端在普通桌面会话里用 [`ControllerMsg::Extend`]
+//! [`HostMsg::Extension`] 报告本会话的状态。报告了方向的独占扩展屏就绪后可用 [`ControllerMsg::OrientExtension`]
+//! 切换横竖屏，不改变长短边的像素数。旧控制端在普通桌面会话里用 [`ControllerMsg::Extend`]
 //! 申请一块独立的桌面，开好后被控端自动切过去（照常发 [`HostMsg::Displays`]），把本机鼠标画进画面。
 //! 关闭时回到原来的视图，最后一个使用它的会话关闭或离开就撤屏。防窥优先，不能用扩展屏解除防窥。
 //!
@@ -302,6 +303,12 @@ pub enum HostMsg {
     Extension {
         #[n(0)]
         state: ExtensionState,
+        /// 当前请求的方向，切换时随 starting 确认。旧版本、普通桌面和正方形屏幕省略。
+        #[n(1)]
+        landscape: Option<bool>,
+        /// 共用期间不能切换方向。
+        #[cbor(n(2), skip_if = "is_false")]
+        shared: bool,
     },
     /// 应用会话：选择时是可选窗口列表，选中后只报告该窗口。first_seq 是该窗口的首帧序号，
     /// 控制和视频通道独立到达，换窗口时不能把上一窗口的在途帧显示在新窗口里。
@@ -1001,6 +1008,12 @@ pub enum ControllerMsg {
         #[n(0)]
         id: Option<u32>,
     },
+    /// 只在独立扩展屏报告了方向且不共享时发送。用绝对方向，重复请求不会反复翻转。
+    #[n(18)]
+    OrientExtension {
+        #[n(0)]
+        landscape: bool,
+    },
     /// 请求在被控端锁屏界面自动填密登录（明文仅走端到端加密控制通道，禁止落日志）
     #[n(100)]
     Unlock {
@@ -1056,6 +1069,10 @@ impl std::fmt::Debug for ControllerMsg {
                 .finish(),
             Self::Terminal(req) => f.debug_tuple("Terminal").field(req).finish(),
             Self::Extend { on } => f.debug_struct("Extend").field("on", on).finish(),
+            Self::OrientExtension { landscape } => f
+                .debug_struct("OrientExtension")
+                .field("landscape", landscape)
+                .finish(),
             Self::Application { id } => f.debug_struct("Application").field("id", id).finish(),
             Self::Unlock { .. } => f
                 .debug_struct("Unlock")
@@ -1096,6 +1113,7 @@ impl ControllerMsg {
             | Self::Mic { .. }
             | Self::Privacy { .. }
             | Self::Extend { .. }
+            | Self::OrientExtension { .. }
             | Self::Terminal(_)
             | Self::Unlock { .. }
             | Self::SecurityConfig { .. }

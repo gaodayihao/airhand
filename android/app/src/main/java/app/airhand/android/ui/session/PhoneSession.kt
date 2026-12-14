@@ -182,6 +182,7 @@ import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.phone.wheelModeDesc
 import app.airhand.android.ui.phone.wheelModeName
+import app.airhand.android.ui.screenResolution
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.Dispatchers
@@ -261,7 +262,8 @@ fun PhoneSession(
     val quality by session.quality.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
-    val extension by session.extensionState.collectAsState()
+    val extendedDisplay by session.extensionDisplay.collectAsState()
+    val extension = extendedDisplay?.state
     val phase by session.phase.collectAsState()
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
@@ -290,6 +292,15 @@ fun PhoneSession(
             delay(2500)
             view.captureThumbnail { bmp ->
                 scope.launch(Dispatchers.IO) { DeviceThumbnails.save(ctx.applicationContext, session.code, bmp) }
+            }
+        }
+    }
+    extendedDisplay?.takeIf { it.canRotate && it.size.follow && phase == RemoteSession.Phase.Live }?.let { display ->
+        val screen = screenResolution()
+        LaunchedEffect(display, screen) {
+            if (screen.width != screen.height && display.size.landscape != screen.landscape) {
+                delay(250)
+                if (session.extension?.follow == true) session.orientExtension(screen.landscape)
             }
         }
     }
@@ -1258,6 +1269,8 @@ private fun MainMenu(
     val activeFileJobs by session.fileManager.activeJobCount.collectAsState()
     val quality by session.quality.collectAsState()
     val mobileHost = isMobileHost(os)
+    val extension by session.extensionDisplay.collectAsState()
+    val rotateFromLandscape = extension?.takeIf { it.canRotate }?.size?.landscape ?: landscape
 
     Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         OsAvatar(hostOs, 34.dp)
@@ -1334,7 +1347,7 @@ private fun MainMenu(
             onClick = onDisconnect,
         )
         QuickTile(
-            icon = if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
+            icon = if (rotateFromLandscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
             label = stringResource(R.string.menu_rotate),
             modifier = Modifier.weight(1f),
             onClick = onRotate,
@@ -1415,6 +1428,30 @@ private fun MainMenu(
                         onToggle = { session.mouseLock.value = it },
                     )
                 }
+            }
+        }
+    }
+    extension?.takeIf { it.state == ExtensionState.ON && it.size.width != it.size.height }?.let { display ->
+        Spacer(Modifier.height(8.dp))
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        ) {
+            if (display.canRotate) {
+                DrawerToggleItem(
+                    icon = Icons.Outlined.ScreenRotation,
+                    title = stringResource(R.string.extension_auto),
+                    checked = display.size.follow,
+                    onToggle = session::followExtension,
+                )
+            } else {
+                Text(
+                    stringResource(if (display.shared) R.string.extension_shared else R.string.extension_update),
+                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
@@ -1844,7 +1881,7 @@ private fun VideoCategoryPage(
         desc = stringResource(R.string.show_stats_desc),
         checked = settings.showStats,
     ) { v -> onUpdate { it.copy(showStats = v) } }
-    ToggleRow(
+    if (session.extension == null) ToggleRow(
         title = stringResource(R.string.auto_rotate),
         desc = stringResource(R.string.auto_rotate_desc),
         checked = settings.autoRotate,

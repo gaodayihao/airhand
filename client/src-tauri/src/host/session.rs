@@ -505,7 +505,7 @@ struct Desktop {
     overlay_changes: watch::Receiver<u64>,
     /// 会话结束时告诉防窥门面：它开的遮罩接着开着，直到远程控制结束
     _privacy_guard: privacy::SessionGuard,
-    extension_sent: Option<ExtensionState>,
+    extension_sent: Option<(ExtensionState, Option<bool>, bool)>,
     extended_view: ExtendedView,
     /// 控制端在握手里要了防窥模式 + 预设：确认了握手才打开（重放的握手消息不能让本机黑屏）
     privacy_at_start: (PrivacyMode, String),
@@ -758,10 +758,21 @@ impl Desktop {
     fn send_extension(&mut self, state: Option<ExtensionState>) -> Result<()> {
         if !self.view_only
             && let Some(state) = state
-            && self.extension_sent != Some(state)
         {
-            self.out.send(&HostMsg::Extension { state })?;
-            self.extension_sent = Some(state);
+            let landscape = self
+                .extension
+                .filter(|s| s.width != s.height)
+                .map(|s| s.width > s.height);
+            let shared = landscape.is_some() && self.screens.extension_shared();
+            let status = (state, landscape, shared);
+            if self.extension_sent != Some(status) {
+                self.out.send(&HostMsg::Extension {
+                    state,
+                    landscape,
+                    shared,
+                })?;
+                self.extension_sent = Some(status);
+            }
         }
         Ok(())
     }
@@ -1313,6 +1324,17 @@ impl Platform for Desktop {
             Request::Extend(on) => {
                 if self.extension_sent.is_some() {
                     self.screens.set_extension(on, None);
+                    self.refresh_displays().await?;
+                }
+            }
+            Request::OrientExtension(landscape) => {
+                if self.extension.is_some()
+                    && let Some(size) = self.screens.orient_extension(landscape)
+                {
+                    self.extension = Some(size);
+                    self.send_extension(Some(ExtensionState::Starting))?;
+                    // 即便显示器编号不变也要停掉旧采集、释放输入。等新尺寸枚举到后再开。
+                    self.apply_view(Vec::new()).await;
                     self.refresh_displays().await?;
                 }
             }

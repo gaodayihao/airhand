@@ -285,6 +285,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
             preset: sanitize_privacy_preset(&preset).to_string(),
         },
         ControllerMsg::Extend { on } => Request::Extend(on),
+        ControllerMsg::OrientExtension { landscape } => Request::OrientExtension(landscape),
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
         ControllerMsg::Unlock { password } => Request::Unlock(password),
         ControllerMsg::SecurityConfig {
@@ -909,6 +910,10 @@ mod tests {
         assert_eq!(
             request(ControllerMsg::Extend { on: true }),
             Some(Request::Extend(true))
+        );
+        assert_eq!(
+            request(ControllerMsg::OrientExtension { landscape: false }),
+            Some(Request::OrientExtension(false))
         );
         let wild = QualitySettings {
             fps: 0,

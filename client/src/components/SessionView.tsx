@@ -6,7 +6,7 @@ import {
   useState,
 } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { closeTab, fmtCode, openSession, toggleFullscreen } from "../lib/actions";
+import { closeTab, fmtCode, openSession, toggleFullscreen, watchLocalScreen } from "../lib/actions";
 import { api } from "../lib/api";
 import { t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
@@ -82,6 +82,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
     s.focus();
   }, [s]);
   const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
+
+  const followScreen = s.extension?.follow && s.extensionRotatable && s.extensionState === "on" && s.state === "live" && s.sid !== null;
+  useEffect(() => {
+    if (followScreen) return watchLocalScreen(({ width, height }) => {
+      if (s.extension?.follow && width !== height) s.orientExtension(width > height);
+    });
+  }, [s, followScreen, s.extension?.width]);
 
   useEffect(() => {
     if (!toast) return;

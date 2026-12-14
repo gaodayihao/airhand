@@ -11,6 +11,7 @@ import {
 } from "react";
 import { closeTab } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
+import { ORIENTATIONS } from "../lib/connection-form";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { gamepads } from "../lib/gamepad";
 import { errorText, gamepadHint } from "../lib/messages";
@@ -236,11 +237,11 @@ export function ControlCenter({
   const mobileHost = s.hostPlatform === "android" || s.hostPlatform === "ios";
   const hasGamepad = s.gamepadState !== null && pads.length > 0;
   const rows: { key: ControlSub; icon: ReactNode; label: string; dot?: "on" | "warn" }[] = [];
-  if (!s.application && !s.extension && s.displays.length > 1) {
+  if (!s.application && ((s.extension && s.extensionState === "on" && s.extension.width !== s.extension.height) || (!s.extension && s.displays.length > 1))) {
     rows.push({
       key: "displays",
       icon: <IconMonitor size={16} />,
-      label: t("cc.displays"),
+      label: s.extension ? t("extension.orientation") : t("cc.displays"),
     });
   }
   rows.push({ key: "quality", icon: <IconSliders size={16} />, label: t("session.quality") });
@@ -423,6 +424,28 @@ function DisplaysPanel({ s, onClose, onToast }: { s: RemoteSession; onClose: () 
   const showingAll = s.allDisplays && s.shown.length > 1;
   return (
     <div className="cc-list display-menu">
+      {s.extension && (
+        <>
+          {s.extensionRotatable ? ORIENTATIONS.map((mode) => (
+            <button
+              key={mode}
+              className={`dd-item ${s.extensionOrientation === mode ? "active" : ""}`}
+              aria-pressed={s.extensionOrientation === mode}
+              onClick={() => {
+                s.setExtensionOrientation(mode);
+                onClose();
+              }}
+            >
+              {t(`extension.${mode}`)}
+            </button>
+          )) : (
+            <div className="dd-foot muted small">
+              {t(s.extensionShared ? "extension.shared" : "extension.update")}
+            </div>
+          )}
+          <div className="dd-foot muted small">{t("extension.on")}</div>
+        </>
+      )}
       {!s.extension && s.displays.length > 1 && s.displays.map((d) => {
         const popped = s.isPopped(d.index);
         const canPop = s.canPopOut(d.index);
