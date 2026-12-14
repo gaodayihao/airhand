@@ -20,7 +20,8 @@ use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
     AppWindow, ApplicationState, ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer,
     DisplayInfo, ExtensionState, GamepadSupport, HostMsg, MAX_GAMEPADS, MicState, Notice, Platform,
-    PrivacyMode, PrivacyState, REPORT_EVERY, SystemAction, VideoReport, sanitize_privacy_preset,
+    PrivacyMode, PrivacyState, REPORT_EVERY, SystemAction, VideoReport, VirtualDisplayStatus,
+    sanitize_privacy_preset,
 };
 use airhand_proto::terminal::{TermError, TermEvent};
 use airhand_proto::{MAX_STREAMS, datagram};
@@ -325,6 +326,9 @@ pub enum SessionEvent {
     SecurityState {
         host_muted: bool,
         detail: Option<String>,
+    },
+    VirtualDisplay {
+        status: Option<VirtualDisplayStatus>,
     },
     /// 被控端是否支持无线扩展屏、本会话是否正在使用它
     Extension {
@@ -1016,6 +1020,10 @@ pub(super) async fn run(
                         MicState::Unsupported
                     };
                     let _ = out.event(SessionEvent::Mic { state, detail });
+                }
+                HostMsg::VirtualDisplay(status) => {
+                    let status = status.filter(|s| s.state.is_known() && s.settings.valid());
+                    let _ = out.event(SessionEvent::VirtualDisplay { status });
                 }
                 HostMsg::Privacy {
                     state,

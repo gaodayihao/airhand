@@ -95,7 +95,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
       },
       command: async (c: any) => {
         calls.push(
-          c.cmd === "settings" ? [c.cmd, c.sid, c.settings]
+          c.cmd === "settings" || c.cmd === "virtualDisplay" ? [c.cmd, c.sid, c.settings]
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "privacy" ? [c.cmd, c.sid, c.mode, c.preset]
           : c.cmd === "securityConfig" ? [c.cmd, c.sid, c.hostMute, c.restoreAudioOnEnd, c.lockOnEnd]
@@ -1194,6 +1194,36 @@ test("仅新版本独占扩展屏可切换方向，重连使用被控端确认�
   await s.start();
   assert.deepEqual(sizes, [{ width: 1080, height: 2400 }, { width: 2400, height: 1080 }]);
   assert.equal(s.extensionRotatable, false);
+});
+
+test("虚拟屏以被控端报告为准，旧端、共享、调整中及重连时不改显示设置", async () => {
+  const h = sessionHarness(async () => ({ sid: 8, resume: [] }));
+  const s = h.session;
+  const settings = { width: 1600, height: 2560, scale: 150, follow: true };
+  const status = { settings, state: "ready", width: 1600, height: 2560, scale: 125 };
+  const report = (state: string) => h.event({ type: "virtualDisplay", status: { ...status, state } });
+  const send = () => s.configureVirtualDisplay(settings);
+  const sent = () => h.calls.filter((c) => c[0] === "virtualDisplay");
+  await s.start();
+  s.state = "live";
+  send();
+  report("shared");
+  send();
+  report("applying");
+  send();
+  assert.deepEqual(sent(), []);
+  report("prepared");
+  send();
+  assert.deepEqual(sent(), [["virtualDisplay", 8, settings]]);
+  report("ready");
+  assert.equal(s.virtualDisplay.scale, 125);
+  h.event({ type: "virtualDisplay", status: null });
+  send();
+  report("ready");
+  s.sid = null;
+  await s.start();
+  assert.equal(s.virtualDisplay, null);
+  assert.equal(sent().length, 1);
 });
 
 test("防窥模式：按 autoPrivacy 握手；切换模式与预设；重连保留当前模式；失败后清除；紧急退出不重连", async () => {

@@ -336,6 +336,9 @@ pub enum HostMsg {
         #[n(0)]
         locked: bool,
     },
+    /// Windows 被控端确认会话后才报告。None 撤回能力（例如改用了隐私屏保）。
+    #[n(23)]
+    VirtualDisplay(#[n(0)] Option<VirtualDisplayStatus>),
     /// 被控端安全/静音状态（Hello 之后或变更时发）。
     #[n(101)]
     SecurityState {
@@ -347,6 +350,59 @@ pub enum HostMsg {
     /// 独立文件管理器事件（见 [`crate::fs`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(102)]
     FileManager(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<FsEvent>),
+}
+
+/// 只改 Airhand 的虚拟屏。0 × 0 跟随主屏（独立扩展屏保留握手尺寸）。
+/// scale: 0 跟随主屏，1 Windows 推荐，其余为百分比；与串流画质无关。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualDisplaySettings {
+    #[n(0)]
+    pub width: u32,
+    #[n(1)]
+    pub height: u32,
+    #[n(2)]
+    pub scale: u16,
+    /// 尺寸来自控制端；方向变化时由控制端发送新的绝对尺寸。
+    #[n(3)]
+    pub follow: bool,
+}
+
+impl VirtualDisplaySettings {
+    pub fn valid(self) -> bool {
+        let size = crate::handshake::ExtensionResolution {
+            width: self.width,
+            height: self.height,
+        };
+        (size.valid() || (!self.follow && self.width == 0 && self.height == 0))
+            && matches!(self.scale, 0 | 1 | 100 | 125 | 150 | 175 | 200)
+    }
+}
+
+open_enum! {
+    pub enum VirtualDisplayState {
+        Prepared = 0 => "prepared",
+        Applying = 1 => "applying",
+        Ready = 2 => "ready",
+        Deferred = 3 => "deferred",
+        Failed = 4 => "failed",
+        ScaleFailed = 5 => "scaleFailed",
+        Shared = 6 => "shared",
+    }
+}
+
+/// 请求与读回值分开：没启用、还没有读到或 Windows 不支持时读回值为 0。
+#[derive(Encode, Decode, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualDisplayStatus {
+    #[n(0)]
+    pub settings: VirtualDisplaySettings,
+    #[n(1)]
+    pub state: VirtualDisplayState,
+    #[n(2)]
+    pub width: u32,
+    #[n(3)]
+    pub height: u32,
+    #[n(4)]
+    pub scale: u16,
 }
 
 open_enum! {
@@ -595,6 +651,7 @@ impl HostMsg {
             | HostMsg::MediaPath { .. }
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
+            | HostMsg::VirtualDisplay(_)
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
@@ -1014,6 +1071,9 @@ pub enum ControllerMsg {
         #[n(0)]
         landscape: bool,
     },
+    /// 仅在收到 VirtualDisplay 能力后发送，不会打开防窥或切换显示器。
+    #[n(19)]
+    VirtualDisplay(#[n(0)] VirtualDisplaySettings),
     /// 请求在被控端锁屏界面自动填密登录（明文仅走端到端加密控制通道，禁止落日志）
     #[n(100)]
     Unlock {
@@ -1073,6 +1133,9 @@ impl std::fmt::Debug for ControllerMsg {
                 .debug_struct("OrientExtension")
                 .field("landscape", landscape)
                 .finish(),
+            Self::VirtualDisplay(settings) => {
+                f.debug_tuple("VirtualDisplay").field(settings).finish()
+            }
             Self::Application { id } => f.debug_struct("Application").field("id", id).finish(),
             Self::Unlock { .. } => f
                 .debug_struct("Unlock")
@@ -1114,6 +1177,7 @@ impl ControllerMsg {
             | Self::Privacy { .. }
             | Self::Extend { .. }
             | Self::OrientExtension { .. }
+            | Self::VirtualDisplay(_)
             | Self::Terminal(_)
             | Self::Unlock { .. }
             | Self::SecurityConfig { .. }

@@ -26,7 +26,7 @@
 //!   本机屏幕不会在重连的间隙里露出来）。控制端断线之后本机有人按键、点鼠标（或者按了之后不久控制端
 //!   断线了：手机上划掉了应用）就不等它重连，马上锁屏、关掉防窥（[`block`]、[`curtain`] 告诉 `host::ending`）。
 //!   本机的人想结束还连着的控制端开的防窥：断开网络，过一会儿会话断了，再按一下键（锁着屏）；或者重启电脑；
-//! * 关掉时停用虚拟显示器，按 Windows 记着的设置恢复本机的显示器（改设置时从不存进 Windows 的显示设置数据库，
+//! * 关掉时停用虚拟显示器，按 Windows 记着的设置恢复本机的显示器（隔离布局不存进 Windows 的显示设置数据库，
 //!   见 [`topology`]）。进程意外退出、断电重启之后，下次启动时恢复（[`recover`]）。macOS 上进程退出时系统自己
 //!   恢复（gamma 表、窗口、事件监听都是这个进程的）；
 //! * 被控端的 `config.toml` 里 `privacy_mode = false` 时不允许（[`PrivacyState::NotAllowed`]）。
@@ -43,6 +43,8 @@
 
 #[cfg(windows)]
 pub(crate) mod block;
+#[cfg(windows)]
+mod controls;
 #[cfg(windows)]
 pub(crate) use block::blocking_input;
 #[cfg(target_os = "macos")]
@@ -88,7 +90,7 @@ const EMPTY_SETTLE: Duration = Duration::from_secs(1);
 #[cfg(windows)]
 const REPORT_EXPIRY: Duration = Duration::from_secs(5);
 
-/// 一个显示模式：虚拟显示器用和本机主显示器一样的（控制端看到的画面大小不变）
+/// 像素尺寸和刷新率。逐屏 DPI 由管理线程在模式切换后单独处理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mode {
     pub width: u32,
@@ -133,6 +135,8 @@ struct CaptureReport {
 
 #[derive(Default)]
 struct Wanted {
+    #[cfg(windows)]
+    controls: controls::Controls,
     /// 有哪些会话
     sessions: HashSet<u64>,
     #[cfg(windows)]
@@ -181,6 +185,10 @@ impl Wanted {
 
     fn leave(&mut self, id: u64, now: Instant) {
         self.sessions.remove(&id);
+        #[cfg(windows)]
+        if self.controls.desktops.remove(&id) {
+            displays_changed();
+        }
         #[cfg(windows)]
         if self.report.as_ref().is_some_and(|r| r.session_id == id) {
             self.report = None;
@@ -256,6 +264,10 @@ impl Wanted {
             // 已经在用的屏不能改大小，否则会打断别的会话。旧控制端仍可加入任意尺寸。
             if !self.extending() {
                 self.extension_size = size;
+                #[cfg(windows)]
+                {
+                    self.controls.extension_scale = 0;
+                }
             } else if size.is_some() && size != self.extension_size {
                 self.extensions.insert(id, Extension::Failed);
                 return;
@@ -479,6 +491,20 @@ pub fn join(session_id: u64) -> Lease {
 }
 
 impl Lease {
+    /// 登记确认桌面会话：同时连上的第二个桌面一定能看到第一个的决定。
+    pub(super) fn confirm_desktop(&self) {
+        #[cfg(windows)]
+        {
+            let mut w = HUB.wants.lock().unwrap();
+            let first = w.controls.desktops.is_empty();
+            w.controls.desktops.insert(self.session_id);
+            if first {
+                w.controls.desktop = Default::default();
+            }
+            displays_changed();
+        }
+    }
+
     /// 控制端打开 / 关闭防窥模式。不能用、不允许时什么也不做（状态里已经说了为什么）
     pub fn set_privacy(&self, on: bool) {
         let mut w = HUB.wants.lock().unwrap();
@@ -608,6 +634,10 @@ pub fn force_privacy_off() {
 /// 防窥马上关掉。还有会话开着它（例如断线的控制端带着它重连上了）时什么也不做
 pub fn release_privacy() {
     let mut w = HUB.wants.lock().unwrap();
+    #[cfg(windows)]
+    if w.controls.desktops.is_empty() {
+        w.controls.desktop = Default::default();
+    }
     if !w.holders.is_empty() || w.linger.is_none() {
         return;
     }

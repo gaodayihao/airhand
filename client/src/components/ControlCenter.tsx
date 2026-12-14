@@ -47,8 +47,9 @@ import {
 import { Popover } from "./Popover";
 import { QualityPanel } from "./QualityPanel";
 import { SecurityPanel } from "./SecurityPanel";
+import { VirtualDisplayPanel } from "./VirtualDisplayPanel";
 
-export type ControlSub = "displays" | "quality" | "window" | "sound" | "peripherals" | "tools" | "security";
+export type ControlSub = "displays" | "virtualDisplay" | "quality" | "window" | "sound" | "peripherals" | "tools" | "security";
 
 type Combo = { label: MsgKey; keys: string[] };
 
@@ -244,6 +245,13 @@ export function ControlCenter({
       label: s.extension ? t("extension.orientation") : t("cc.displays"),
     });
   }
+  if (!s.application && s.virtualDisplay) {
+    rows.push({
+      key: "virtualDisplay",
+      icon: <IconMonitor size={16} />,
+      label: t("virtual.title"),
+    });
+  }
   rows.push({ key: "quality", icon: <IconSliders size={16} />, label: t("session.quality") });
   if (!s.application || (s.appWindow && !s.isPopped(0))) {
     rows.push({
@@ -404,6 +412,8 @@ function SubPanel({
   switch (sub) {
     case "displays":
       return <DisplaysPanel s={s} onClose={onClose} onToast={onToast} />;
+    case "virtualDisplay":
+      return s.virtualDisplay ? <VirtualDisplayPanel s={s} status={s.virtualDisplay} key={JSON.stringify(s.virtualDisplay.settings)} /> : null;
     case "quality":
       return <QualityPanel s={s} onClose={onClose} embedded />;
     case "window":

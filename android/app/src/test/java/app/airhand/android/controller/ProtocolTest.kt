@@ -154,6 +154,7 @@ class ProtocolTest {
         assertSame(want["unlock"], Commands.unlock(3, "demo"))
         assertSame(want["extend"], Commands.extend(3, true))
         assertSame(want["orientExtension"], Commands.orientExtension(3, false))
+        assertSame(want["virtualDisplay"], Commands.virtualDisplay(3, ExtensionResolution(1600, 2560, true), 150))
         assertSame(want["disconnect"], Commands.disconnect(3))
         // 远程终端（TerminalSession）
         assertSame(want["terminalOpen"], Commands.terminalOpen(3, 1, 120, 40, "0f".repeat(16) to 4096L))
@@ -173,7 +174,7 @@ class ProtocolTest {
         assertEquals(
             setOf("ack", "application", "clipboardSync", "clipboardCleared", "mic", "view"),
             want.keys - setOf(
-                "input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "securityConfig", "unlock", "extend", "orientExtension", "disconnect",
+                "input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "securityConfig", "unlock", "extend", "orientExtension", "virtualDisplay", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )

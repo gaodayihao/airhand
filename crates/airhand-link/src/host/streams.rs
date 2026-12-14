@@ -286,6 +286,12 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         },
         ControllerMsg::Extend { on } => Request::Extend(on),
         ControllerMsg::OrientExtension { landscape } => Request::OrientExtension(landscape),
+        ControllerMsg::VirtualDisplay(settings) => {
+            if !settings.valid() {
+                return None;
+            }
+            Request::VirtualDisplay(settings)
+        }
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
         ControllerMsg::Unlock { password } => Request::Unlock(password),
         ControllerMsg::SecurityConfig {
@@ -914,6 +920,23 @@ mod tests {
         assert_eq!(
             request(ControllerMsg::OrientExtension { landscape: false }),
             Some(Request::OrientExtension(false))
+        );
+        let settings = airhand_proto::session::VirtualDisplaySettings {
+            scale: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            request(ControllerMsg::VirtualDisplay(settings)),
+            Some(Request::VirtualDisplay(settings))
+        );
+        assert_eq!(
+            request(ControllerMsg::VirtualDisplay(
+                airhand_proto::session::VirtualDisplaySettings {
+                    scale: 99,
+                    ..settings
+                }
+            )),
+            None
         );
         let wild = QualitySettings {
             fps: 0,

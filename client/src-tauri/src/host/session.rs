@@ -506,6 +506,8 @@ struct Desktop {
     /// 会话结束时告诉防窥门面：它开的遮罩接着开着，直到远程控制结束
     _privacy_guard: privacy::SessionGuard,
     extension_sent: Option<(ExtensionState, Option<bool>, bool)>,
+    #[cfg(windows)]
+    virtual_sent: Option<airhand_proto::session::VirtualDisplayStatus>,
     extended_view: ExtendedView,
     /// 控制端在握手里要了防窥模式 + 预设：确认了握手才打开（重放的握手消息不能让本机黑屏）
     privacy_at_start: (PrivacyMode, String),
@@ -674,6 +676,8 @@ impl Desktop {
             screens,
             privacy_sent: None,
             extension_sent: None,
+            #[cfg(windows)]
+            virtual_sent: None,
             extended_view: ExtendedView::default(),
             privacy_at_start: (PrivacyMode::Off, String::new()),
             host_mute_at_start: false,
@@ -755,7 +759,15 @@ impl Desktop {
         self.send_security(muted, detail)
     }
 
-    fn send_extension(&mut self, state: Option<ExtensionState>) -> Result<()> {
+    fn send_display_status(&mut self, state: Option<ExtensionState>) -> Result<()> {
+        #[cfg(windows)]
+        if self.identity.is_none() && !self.view_only {
+            let status = self.screens.virtual_display(self.extension.is_some());
+            if status != self.virtual_sent {
+                self.out.send(&HostMsg::VirtualDisplay(status))?;
+                self.virtual_sent = status;
+            }
+        }
         if !self.view_only
             && let Some(state) = state
         {
@@ -800,7 +812,7 @@ impl Desktop {
                 self.apply_view(next).await;
                 self.out.send(&self.displays_msg())?;
             }
-            return self.send_extension(state);
+            return self.send_display_status(state);
         }
         let switching = extension.is_some() != self.extended_view.before.is_some()
             || extension.is_some_and(|i| i != self.current());
@@ -817,7 +829,7 @@ impl Desktop {
             self.apply_view(next).await;
             self.out.send(&self.displays_msg())?;
         }
-        self.send_extension(state)
+        self.send_display_status(state)
     }
 
     /// 告诉控制端能不能接手柄（和上次说的一样就不说了）
@@ -978,6 +990,9 @@ impl Desktop {
             !self.view_only && session.devices() != (wayland::KEYBOARD | wayland::POINTER);
         self.displays = session.displays();
         self.presence.confirmed(self.session_id);
+        if !self.view_only && self.extension.is_none() {
+            self.screens.confirm_desktop();
+        }
         if !self.view_only && session.devices() != 0 {
             self.enable_input(InjectorThread::wayland(session.clone()));
             self.gamepads.confirmed();
@@ -1163,7 +1178,7 @@ impl Platform for Desktop {
         self.send_mic(status)?;
         if self.extension.is_none() {
             self.send_privacy()?;
-            self.send_extension(self.screens.extension(false))?;
+            self.send_display_status(self.screens.extension(false))?;
         }
         let status = tokio::task::spawn_blocking(gamepad::probe)
             .await
@@ -1194,6 +1209,9 @@ impl Platform for Desktop {
             return;
         }
         self.presence.confirmed(self.session_id);
+        if !self.view_only && self.extension.is_none() {
+            self.screens.confirm_desktop();
+        }
         if !self.view_only {
             ending::set_session_lock_on_end(self.session_id, self.lock_on_end_at_start);
         }
@@ -1306,6 +1324,9 @@ impl Platform for Desktop {
                 // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
                 // 它结束了才会退出防窥（见 ending）
                 self.presence.confirmed(self.session_id);
+        if !self.view_only && self.extension.is_none() {
+            self.screens.confirm_desktop();
+        }
                 privacy::set(&self.screens, self.session_id, mode, &preset);
             }
             Request::SecurityConfig {
@@ -1314,6 +1335,9 @@ impl Platform for Desktop {
                 lock_on_end,
             } => {
                 self.presence.confirmed(self.session_id);
+        if !self.view_only && self.extension.is_none() {
+            self.screens.confirm_desktop();
+        }
                 ending::set_session_lock_on_end(self.session_id, lock_on_end);
                 if host_mute != self.host_mute_at_start
                     || restore_audio_on_end != self.restore_audio_at_start
@@ -1332,10 +1356,17 @@ impl Platform for Desktop {
                     && let Some(size) = self.screens.orient_extension(landscape)
                 {
                     self.extension = Some(size);
-                    self.send_extension(Some(ExtensionState::Starting))?;
+                    self.send_display_status(Some(ExtensionState::Starting))?;
                     // 即便显示器编号不变也要停掉旧采集、释放输入。等新尺寸枚举到后再开。
                     self.apply_view(Vec::new()).await;
                     self.refresh_displays().await?;
+                }
+            }
+            Request::VirtualDisplay(_settings) => {
+                #[cfg(windows)]
+                if self.virtual_sent.is_some() && self.identity.is_none() && !self.view_only {
+                    self.screens
+                        .configure_virtual_display(self.extension.is_some(), _settings);
                 }
             }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里

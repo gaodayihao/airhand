@@ -263,6 +263,7 @@ fun PhoneSession(
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
     val extendedDisplay by session.extensionDisplay.collectAsState()
+    val virtual by session.virtualDisplay.collectAsState()
     val extension = extendedDisplay?.state
     val phase by session.phase.collectAsState()
     // 连上之后以对方报告的平台为准
@@ -292,6 +293,15 @@ fun PhoneSession(
             delay(2500)
             view.captureThumbnail { bmp ->
                 scope.launch(Dispatchers.IO) { DeviceThumbnails.save(ctx.applicationContext, session.code, bmp) }
+            }
+        }
+    }
+    virtual?.takeIf { it.editable && it.size.follow && phase == RemoteSession.Phase.Live }?.let { display ->
+        val local = screenResolution().copy(follow = true)
+        LaunchedEffect(display, local) {
+            if (local.valid && local != display.size) {
+                delay(250)
+                session.configureVirtualDisplay(local, display.scale)
             }
         }
     }
@@ -1455,6 +1465,17 @@ private fun MainMenu(
             }
         }
     }
+    val virtual by session.virtualDisplay.collectAsState()
+    virtual?.let { display ->
+        Spacer(Modifier.height(8.dp))
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        ) {
+            VirtualDisplayRow(session, display)
+        }
+    }
 
     if (onFit != null) {
         Spacer(Modifier.height(8.dp))
@@ -2471,7 +2492,7 @@ private fun PresetPreviewCard(
 }
 
 @Composable
-private fun MenuRow(title: String, desc: String, onClick: () -> Unit) {
+internal fun MenuRow(title: String, desc: String, onClick: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
