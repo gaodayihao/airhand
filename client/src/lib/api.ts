@@ -245,6 +245,7 @@ export type HostAction =
   | { cmd: "setVirtualDisplayGpu"; gpu: string }
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
+  | { cmd: "refreshAutostart" }
   | { cmd: "startService" }
   | { cmd: "setPauseAwdl"; on: boolean }
   | { cmd: "repairAwdl" }
