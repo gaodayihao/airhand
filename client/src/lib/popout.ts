@@ -13,6 +13,7 @@
 // macOS 桌面版只有窗口全屏（弹出窗口用的是系统全屏）。
 import { api } from "./api";
 import { OS } from "./platform";
+import { watchVisibility } from "./visibility";
 
 /** 等弹出窗口的空白页准备好最多这么久 */
 const READY_TIMEOUT_MS = 5000;
@@ -58,6 +59,7 @@ export class Popout {
   fullscreen = false;
   minimized = false;
   maximized = false;
+  hidden = false;
 
   /** 准备好了：可以往里面放 canvas 了 */
   onReady: (() => void) | null = null;
@@ -65,10 +67,10 @@ export class Popout {
   onClosed: (() => void) | null = null;
   /** 画面的显示区域变了（窗口大小、全屏、所在显示器的缩放） */
   onResize: (() => void) | null = null;
-  /** 全屏、最小化、最大化状态变了（界面刷新） */
-  onChange: (() => void) | null = null;
-  /** 最小化 / 还原状态变了（按需停流 / 恢复请求） */
+  /** 最小化或还原，不等于关闭（用于界面刷新和按需停流）。 */
   onVisibilityChange: (() => void) | null = null;
+  /** 全屏、最大化状态变了（界面刷新） */
+  onChange: (() => void) | null = null;
 
   private readonly abort = new AbortController();
   private closedTimer: ReturnType<typeof setInterval> | undefined;
@@ -177,6 +179,11 @@ export class Popout {
     doc.body.appendChild(this.root);
 
     const signal = this.abort.signal;
+    const unVisibility = watchVisibility(doc, (hidden) => {
+      this.hidden = hidden;
+      this.onVisibilityChange?.();
+    }, api.frame?.visibilityWindow(this.label));
+    signal.addEventListener("abort", unVisibility, { once: true });
     // 显示区域变了：用这个窗口自己的 ResizeObserver（观察的是它的网页）
     const Observer = (win as unknown as typeof globalThis).ResizeObserver;
     const observer = new Observer(() => this.onResize?.());
@@ -332,6 +339,7 @@ export class Popout {
   private setMinimized(v: boolean) {
     if (this.minimized === v || this.closed) return;
     this.minimized = v;
+    this.hidden = v;
     this.onVisibilityChange?.();
     this.onChange?.();
   }
