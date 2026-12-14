@@ -16,7 +16,7 @@ import { gamepads } from "../lib/gamepad";
 import { errorText, gamepadHint } from "../lib/messages";
 import { OS } from "../lib/platform";
 import { SCROLL_STYLES } from "../lib/scroll-style";
-import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
+import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession, type ScaleMode } from "../lib/session";
 import { store, useStore } from "../lib/store";
 import { displayTabText } from "./DisplayTabBar";
 import {
@@ -249,7 +249,7 @@ export function ControlCenter({
       key: "window",
       icon: <IconFit size={16} />,
       label: t("cc.window"),
-      dot: s.scaleMode === "native" ? "on" : undefined,
+      dot: s.scaleMode !== "fit" ? "on" : undefined,
     });
   }
   if (!s.application) {
@@ -496,48 +496,44 @@ function DisplaysPanel({ s, onClose, onToast }: { s: RemoteSession; onClose: () 
   );
 }
 
-/** 窗口：显示方式（适应窗口 / 原始大小 / 本地放大），以及原始大小时的滚屏方式（见 scroll-style.ts） */
+/** 窗口：两种适应窗口、原始大小、本地缩放，以及原始大小时的滚屏方式（见 scroll-style.ts） */
 function WindowPanel({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const scrollStyle = useStore((st) => st.scrollStyle);
-  // 放大时只用滚动条（自动滚动、边缘滚动只用在 1:1）：滚屏方式先不能选，原因写在 title 里
-  const zoomed = s.scaleMode === "native" && s.zoom !== 1;
+  // 按百分比缩放后仍超出窗口时只用滚动条，自动滚动、边缘滚动只用在 1:1。
+  const fixedZoom = s.scaleMode === "native" && s.zoom !== 1;
+  const option = (mode: ScaleMode, zoom = 1) => {
+    const active = s.scaleMode === mode && s.zoom === zoom;
+    return (
+      <button
+        key={`${mode}-${zoom}`}
+        type="button"
+        className={`dd-item ${active ? "active" : ""}`}
+        aria-pressed={active}
+        onClick={() => {
+          s.setScaleMode(mode, zoom);
+          onClose();
+        }}
+      >
+        {zoom === 1 ? t(`scale.${mode}`) : t("scale.zoomPercent", { percent: zoom * 100 })}
+      </button>
+    );
+  };
   return (
     <div className="cc-list scale-menu">
-      {SCALE_MODES.map((m) => (
-        <button
-          key={m}
-          className={`dd-item ${s.scaleMode === m && (m === "fit" || s.zoom === 1) ? "active" : ""}`}
-          aria-pressed={s.scaleMode === m && (m === "fit" || s.zoom === 1)}
-          onClick={() => {
-            s.setScaleMode(m);
-            onClose();
-          }}
-        >
-          {t(`scale.${m}`)}
-        </button>
-      ))}
+      {/* 扩展屏本来就不按窗口限制分辨率，两种适应窗口一样。 */}
+      {SCALE_MODES.map((m) => m === "localFit" && s.extension ? null : option(m))}
       <div className="dd-sep" />
-      {ZOOM_LEVELS.map((zoom) => (
-        <button
-          key={zoom}
-          className={`dd-item ${s.scaleMode === "native" && s.zoom === zoom ? "active" : ""}`}
-          aria-pressed={s.scaleMode === "native" && s.zoom === zoom}
-          onClick={() => {
-            s.setScaleMode("native", zoom);
-            onClose();
-          }}
-        >
-          {t("scale.zoomPercent", { percent: zoom * 100 })}
-        </button>
-      ))}
+      <div className="scale-levels">
+        {ZOOM_LEVELS.map((zoom) => option("native", zoom))}
+      </div>
       <div className="dd-sep" />
       <div className="dd-title pop-title">{t("scale.scrollStyle")}</div>
       {SCROLL_STYLES.map((m) => (
         <button
           key={m}
           className={`dd-item ${scrollStyle === m ? "active" : ""}`}
-          disabled={zoomed}
-          title={zoomed ? t("scale.zoomScrollbar") : undefined}
+          disabled={fixedZoom}
+          title={fixedZoom ? t("scale.zoomScrollbar") : undefined}
           onClick={() => {
             store.setScrollStyle(m);
             onClose();
