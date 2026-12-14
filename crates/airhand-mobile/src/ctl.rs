@@ -23,10 +23,10 @@ use airhand_link::secure::{Identity, hex, unhex32};
 use airhand_link::{LinkConfig, Problem, ServerState};
 use airhand_proto::fs::{FileRateLimit, FsConflict, FsRequest};
 use airhand_proto::handshake::DeviceAction;
-use airhand_proto::signal::ResumeToken;
+use airhand_proto::signal::{PresenceTarget, ResumeToken};
 use airhand_proto::terminal::TermSize;
 use anyhow::Result;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::watch;
 
@@ -121,6 +121,21 @@ impl LinkSettings {
     }
 }
 
+/// 订阅单个已保存设备的在线状态（Kotlin 发来的 JSON）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceTargetInput {
+    pub code: String,
+    pub resume: ResumeToken,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PresenceUpdateEvent {
+    code: String,
+    online: bool,
+}
+
 /// Kotlin 发来的命令
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -197,6 +212,10 @@ pub enum Cmd {
         size: TermSize,
         resume: Option<TerminalResume>,
     },
+    /// 订阅已保存设备的在线状态
+    WatchPresence {
+        targets: Vec<PresenceTargetInput>,
+    },
     /// 对会话的操作
     #[serde(untagged)]
     Session(Command),
@@ -225,6 +244,19 @@ impl Ctl {
         let identity = cfg.identity(&events);
         let svc =
             ControllerService::start(link, rt().handle().clone(), report, host_online, identity);
+        {
+            let ev = events.clone();
+            svc.set_presence_handler(Arc::new(move |updates| {
+                let updates: Vec<PresenceUpdateEvent> = updates
+                    .into_iter()
+                    .map(|u| PresenceUpdateEvent {
+                        code: format!("{:06}", u.code),
+                        online: u.online,
+                    })
+                    .collect();
+                ev.push(json!({ "type": "presence", "updates": updates }).to_string());
+            }));
+        }
         Ok(Arc::new(Ctl {
             svc,
             events,
@@ -352,6 +384,19 @@ impl Ctl {
                 sid,
                 req: FsRequest::SetRateLimit { limit },
             }),
+            Cmd::WatchPresence { targets } => {
+                let parsed = targets
+                    .into_iter()
+                    .filter_map(|t| {
+                        airhand_proto::parse_code(&t.code).map(|code| PresenceTarget {
+                            code,
+                            resume: t.resume,
+                        })
+                    })
+                    .collect();
+                self.svc.watch_presence(parsed);
+                Ok(())
+            }
             Cmd::Session(c) => {
                 if let Command::TerminalClose { sid, term } = c
                     && let Some(q) = self.sessions.lock().unwrap().get(&sid)

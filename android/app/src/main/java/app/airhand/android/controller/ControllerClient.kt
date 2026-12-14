@@ -54,6 +54,20 @@ class ControllerClient(private val settings: SettingsStore) {
     private val _pendingActions = MutableStateFlow<Set<String>>(emptySet())
     val pendingActions = _pendingActions.asStateFlow()
 
+    private val _presence = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    val presence: StateFlow<Map<String, Boolean>> = _presence.asStateFlow()
+
+    suspend fun watchPresence(devices: List<SavedDevice>) {
+        val h = synchronized(lock) {
+            if (handle == 0L || server.value != ServerState.Connected) return
+            handle
+        }
+        val cmd = Commands.watchPresence(devices).toString()
+        withContext(Dispatchers.IO) {
+            runCatching { Native.ctlCall(h, cmd) }
+        }
+    }
+
     /** 与桌面和终端会话互不影响。即使页面重建，同一设备也只能有一个操作在途。 */
     suspend fun deviceAction(device: SavedDevice, action: DeviceAction): Problem? {
         if (device.hostKey.isNullOrBlank()) return Problem("pairingRequired")
@@ -140,6 +154,7 @@ class ControllerClient(private val settings: SettingsStore) {
         handle = 0L
         Native.ctlStop(h)
         _server.value = ServerState.Connecting
+        synchronized(_presence) { _presence.value = emptyMap() }
     }
 
     private fun pump(h: Long) {
@@ -147,7 +162,25 @@ class ControllerClient(private val settings: SettingsStore) {
             val text = Native.ctlPollEvent(h, 500) ?: continue
             val e = runCatching { JSONObject(text) }.getOrNull() ?: continue
             when (e.optString("type")) {
-                "server" -> if (handle == h) _server.value = ServerState.parse(e.getJSONObject("state"))
+                "server" -> if (handle == h) {
+                    val state = ServerState.parse(e.getJSONObject("state"))
+                    _server.value = state
+                    if (state != ServerState.Connected) {
+                        synchronized(_presence) { _presence.value = emptyMap() }
+                    }
+                }
+                "presence" -> if (handle == h) {
+                    val updates = e.optJSONArray("updates") ?: continue
+                    synchronized(_presence) {
+                        val next = _presence.value.toMutableMap()
+                        for (i in 0 until updates.length()) {
+                            val item = updates.optJSONObject(i) ?: continue
+                            val code = item.optString("code")
+                            if (code.isNotEmpty()) next[code] = item.optBoolean("online")
+                        }
+                        _presence.value = next
+                    }
+                }
                 "hostOnline" -> _hostOnline.tryEmit(e.optInt("code").toString())
                 // 第一次连上服务器：记下它的证书指纹（不重新连接）
                 "serverTrust" -> settings.learnTrust(e.optString("server"), e.optString("fp"))

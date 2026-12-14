@@ -834,4 +834,32 @@
     <string name="files_root_downloads">下载</string>
     <string name="files_root_home">主目录</string>
     <string name="files_disconnect">断开连接</string>
+
+    <!-- 移动端 UI 改版 -->
+    <string name="tab_devices">我的设备</string>
+    <string name="tab_assist">远程协助</string>
+    <string name="devices_online_group">在线设备 (%1$d)</string>
+    <string name="devices_offline_group">离线设备 (%1$d)</string>
+    <string name="device_status_online">在线</string>
+    <string name="device_status_offline">离线</string>
+    <string name="device_offline_hint">设备当前离线，上线后可连接</string>
+    <string name="devices_empty_go_assist">前往远程协助连接新设备</string>
+    <string name="assist_connect_new">连接新设备</string>
+    <string name="assist_share_this">共享本机</string>
+    <string name="rail_ops">操作</string>
+    <string name="rail_keyboard">键盘</string>
+    <string name="rail_files">文件</string>
+    <string name="rail_desktop">桌面</string>
+    <string name="rail_windows">窗口</string>
+    <string name="rail_display_badge">屏%1$d/%2$d</string>
+    <string name="rail_display_switched">已切换到 显示器 %1$d</string>
+    <string name="menu_exit_remote">退出远控</string>
+    <string name="menu_rotate">旋转屏幕</string>
+    <string name="menu_sound">声音</string>
+    <string name="menu_display_quality">显示与画质</string>
+    <string name="menu_security_privacy">安全与隐私</string>
+    <string name="menu_peripherals_input">外设与输入</string>
+    <string name="menu_system_shortcuts">系统快捷操作</string>
+    <string name="menu_game_keys_toggle">游戏按键</string>
+    <string name="menu_mouse_lock_short">锁定鼠标</string>
 </resources>

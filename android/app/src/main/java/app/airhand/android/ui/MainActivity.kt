@@ -41,10 +41,10 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.UpdateState
 import app.airhand.android.host.HostState
+import app.airhand.android.ui.phone.AssistTab
 import app.airhand.android.ui.phone.ConnectTab
 import app.airhand.android.ui.phone.SettingsCategory
 import app.airhand.android.ui.phone.SettingsTab
-import app.airhand.android.ui.phone.ShareTab
 import app.airhand.android.ui.files.FileManagerActivity
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.terminal.TerminalActivity
@@ -186,7 +186,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                     selected = tab == MainActivity.TAB_CONNECT,
                     onClick = { onTab(MainActivity.TAB_CONNECT) },
                     icon = { Icon(if (tab == 0) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
-                    label = { Text(stringResource(R.string.tab_connect)) },
+                    label = { Text(stringResource(R.string.tab_devices)) },
                 )
                 NavigationBarItem(
                     selected = tab == MainActivity.TAB_SHARE,
@@ -197,7 +197,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                             Icon(if (tab == 1) Icons.AutoMirrored.Filled.ScreenShare else Icons.AutoMirrored.Outlined.ScreenShare, null)
                         }
                     },
-                    label = { Text(stringResource(R.string.tab_share)) },
+                    label = { Text(stringResource(R.string.tab_assist)) },
                 )
                 NavigationBarItem(
                     selected = tab == MainActivity.TAB_SETTINGS,
@@ -210,12 +210,20 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     ) { padding ->
         val m = Modifier.padding(padding)
         when (tab) {
-            MainActivity.TAB_SHARE -> ShareTab(m, snackbar)
-            MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar, category) { category = it }
-            else -> ConnectTab(m, snackbar, onOpenSettings = {
+            MainActivity.TAB_SHARE -> AssistTab(m, snackbar, onOpenSettings = {
                 category = SettingsCategory.NETWORK_DEVICE
                 onTab(MainActivity.TAB_SETTINGS)
             })
+            MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar, category) { category = it }
+            else -> ConnectTab(
+                m,
+                snackbar,
+                onOpenSettings = {
+                    category = SettingsCategory.NETWORK_DEVICE
+                    onTab(MainActivity.TAB_SETTINGS)
+                },
+                onGoAssist = { onTab(MainActivity.TAB_SHARE) },
+            )
         }
     }
 }

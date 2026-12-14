@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.view.Surface
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -21,8 +24,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -30,6 +36,8 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DevicesOther
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Monitor
@@ -42,17 +50,20 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,25 +73,33 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -95,6 +114,7 @@ import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
+import app.airhand.android.data.DeviceThumbnails
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.ui.CodeInput
 import app.airhand.android.ui.ConfirmDialog
@@ -105,10 +125,13 @@ import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.files.FileManagerActivity
+import app.airhand.android.ui.osIcon
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.terminal.TerminalActivity
 import app.airhand.android.ui.theme.Brand
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class PairingPrompt(
     val code: String,
@@ -143,24 +166,38 @@ private fun screenResolution(): ExtensionResolution {
     }
 }
 
-/**
- * "远程"页：输入控制码连接，或者点一下连接过的设备。
- *
- * 连接的过程留在这一页（按钮 / 设备上转圈），连上了才进入远程画面；连不上就在原地说明原因。
- * 连接过的设备不在线时，在设备上显示"等待上线"，对方一上线就自动连上。
- *
- * "终端"（连接方式、设备的“更多”菜单）：不传画面，只在对方电脑上开一个终端（[TerminalActivity]），
- * 连接的过程和远程画面一样留在这一页。每台电脑的终端互不影响。
- */
+private class ConnectBridge(
+    val busyCode: String?,
+    val waitingCode: String?,
+    val termBusyCode: String?,
+    val waitingTerminals: Map<String, TerminalSession>,
+    val filesBusyCode: String?,
+    val filesWaitingCode: String?,
+    val error: String?,
+    val errorCode: String?,
+    val clearError: () -> Unit,
+    val connect: (String, Mode, ExtensionResolution?) -> Unit,
+    val openTerminal: (String) -> Unit,
+    val openFiles: (String, Boolean) -> Unit,
+    val showTerminal: (TerminalSession) -> Unit,
+    val requestSizeError: () -> Unit,
+) {
+    fun go(c: String, mode: Mode?, extension: ExtensionResolution? = null) {
+        if (mode == null) openTerminal(c) else connect(c, mode, extension)
+    }
+}
+
 @Composable
-fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: () -> Unit) {
+private fun rememberConnectBridge(
+    onConnectedCode: (String) -> Unit = {},
+    onOpenSettings: () -> Unit,
+    serverDetails: Boolean,
+    onDismissServerDetails: () -> Unit,
+): ConnectBridge {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val server by app.controller.server.collectAsState()
-    val pendingActions by app.controller.pendingActions.collectAsState()
-    val devices by app.devices.flow.collectAsState()
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
     val terminals by app.terminals.collectAsState()
@@ -168,26 +205,11 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     val files by app.files.collectAsState()
     val filesPhase = files?.phase?.collectAsState()?.value
 
-    var code by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var errorCode by remember { mutableStateOf<String?>(null) }
-    var serverDetails by remember { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf<SavedDevice?>(null) }
-    var confirming by remember { mutableStateOf<Pair<SavedDevice, DeviceAction>?>(null) }
-    // 配对重试沿用原会话的连接方式（null 是终端），不用可能已改变的首页选项。
     var askUser by remember { mutableStateOf<PairingPrompt?>(null) }
-    var matchScreen by rememberSaveable { mutableStateOf(true) }
-    var width by rememberSaveable { mutableStateOf("1920") }
-    var height by rememberSaveable { mutableStateOf("1080") }
-    var sizeError by remember { mutableStateOf(false) }
-    val screen = screenResolution()
-    var deleting by remember { mutableStateOf<SavedDevice?>(null) }
-    var closingTerminal by remember { mutableStateOf<TerminalSession?>(null) }
     var replacingFiles by remember { mutableStateOf<String?>(null) }
-    var closingFiles by remember { mutableStateOf(false) }
-    val clipHasText = rememberClipHasText()
 
-    // 第一次连接失败：在原地显示原因，会话作废
     LaunchedEffect(session, phase) {
         val s = session ?: return@LaunchedEffect
         if (phase is RemoteSession.Phase.Failed) {
@@ -196,10 +218,8 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             if (phase.reason.needsPairing) askUser = PairingPrompt(s.code, phase.reason, s.mode, s.extension)
             app.endSession(s)
         }
-        // 连上了：这台已经在“我的设备”里，输入框清空
-        if (phase is RemoteSession.Phase.Live && Code.parse(code) == s.code) code = ""
+        if (phase is RemoteSession.Phase.Live) onConnectedCode(s.code)
     }
-    // 终端也一样
     for ((t, p) in phases) key(t) {
         LaunchedEffect(p) {
             if (p is RemoteSession.Phase.Failed) {
@@ -208,19 +228,9 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 if (p.reason.needsPairing) askUser = PairingPrompt(t.code, p.reason, null)
                 app.endTerminal(t)
             }
-            if (p is RemoteSession.Phase.Live && Code.parse(code) == t.code) code = ""
+            if (p is RemoteSession.Phase.Live) onConnectedCode(t.code)
         }
     }
-
-    // 输满、粘贴和点设备行都按同一模式连接。“更多”里的选择只用一次，不改首页偏好。
-    val settings by app.settings.flow.collectAsState()
-    val selected = when {
-        settings.preferTerminal -> null
-        settings.preferViewOnly -> Mode.VIEW_ONLY
-        settings.preferExtension -> Mode.EXTENSION
-        else -> Mode.CONTROL
-    }
-    // 无画面文件传输也一样
     LaunchedEffect(files, filesPhase) {
         val f = files ?: return@LaunchedEffect
         if (filesPhase is RemoteSession.Phase.Failed) {
@@ -229,30 +239,18 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             if (filesPhase.reason.needsPairing) askUser = PairingPrompt(f.code, filesPhase.reason, null, files = true)
             app.endFiles(f)
         }
-        if (filesPhase is RemoteSession.Phase.Live && Code.parse(code) == f.code) code = ""
+        if (filesPhase is RemoteSession.Phase.Live) onConnectedCode(f.code)
     }
 
-    fun connect(c: String, mode: Mode) {
+    fun connect(c: String, mode: Mode, extension: ExtensionResolution?) {
         val parsed = Code.parse(c)
         if (parsed == null) {
             error = ctx.getString(R.string.problem_invalid_code)
             errorCode = c
             return
         }
-        val resolution = if (mode == Mode.EXTENSION) {
-            // 从其他模式的菜单打开扩展屏时，不能使用当前看不见的自定义输入。
-            val size = if (selected != Mode.EXTENSION || matchScreen) screen else {
-                ExtensionResolution(width.toIntOrNull() ?: 0, height.toIntOrNull() ?: 0)
-            }
-            if (!size.valid) {
-                sizeError = true
-                return
-            }
-            size
-        } else null
-        // 已经在连这台了（连点两下、输入法重复提交）
         val cur = app.session.value
-        if (cur != null && cur.code == parsed && cur.mode == mode && cur.extension == resolution) {
+        if (cur != null && cur.code == parsed && cur.mode == mode && cur.extension == extension) {
             when (cur.phase.value) {
                 RemoteSession.Phase.Live, is RemoteSession.Phase.Reconnecting -> {
                     ctx.startActivity(Intent(ctx, SessionActivity::class.java))
@@ -264,7 +262,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         }
         error = null
         errorCode = null
-        app.startSession(parsed, mode, extension = resolution)
+        app.startSession(parsed, mode, extension = extension)
         focus.clearFocus()
     }
 
@@ -295,7 +293,6 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         focus.clearFocus()
     }
 
-    /** 无画面直传文件：已经连着这台的直接打开界面；连着别的先确认切换 */
     fun openFiles(c: String, confirmed: Boolean = false) {
         val parsed = Code.parse(c)
         if (parsed == null) {
@@ -321,26 +318,148 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         focus.clearFocus()
     }
 
-    val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
-    val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
-    val termBusyCode = terminals.find { phases[it] is RemoteSession.Phase.Connecting }?.code
-    // 仅首次连接显示“取消等待”。已经开过的终端离线时仍可通过卡片查看，关闭要确认。
-    val waitingTerminals = terminals.filter { !it.presented && phases[it] is RemoteSession.Phase.WaitingHost }.associateBy { it.code }
-    val filesBusyCode = files?.code.takeIf { filesPhase is RemoteSession.Phase.Connecting }
-    val filesWaitingCode = files?.code.takeIf { filesPhase is RemoteSession.Phase.WaitingHost }
+    askUser?.let { (c, p, mode, extension, isFiles) ->
+        val hint = stringResource(R.string.pairing_hint)
+        EditTextDialog(
+            title = stringResource(R.string.pairing_title),
+            initial = "",
+            label = stringResource(R.string.pairing_label),
+            supporting = Messages.problem(ctx, p),
+            placeholder = "000000",
+            keyboardType = KeyboardType.Number,
+            validate = { if (it.count(Char::isDigit) == 6) null else hint },
+            onDismiss = { askUser = null },
+            onSave = {
+                askUser = null
+                error = null
+                errorCode = null
+                val digits = it.filter(Char::isDigit)
+                when {
+                    isFiles -> app.startFiles(c, pairing = digits)
+                    mode == null -> app.startTerminal(c, pairing = digits)
+                    else -> app.startSession(c, mode, pairing = digits, extension = extension)
+                }
+            },
+        )
+    }
 
-    fun go(c: String, mode: Mode? = selected) = if (mode == null) openTerminal(c) else connect(c, mode)
+    replacingFiles?.let { c ->
+        val cur = files
+        ConfirmDialog(
+            title = stringResource(R.string.files_replace_title),
+            text = stringResource(
+                R.string.files_replace_text,
+                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: Code.format(cur?.code ?: ""),
+            ),
+            confirm = stringResource(R.string.files_close),
+            destructive = true,
+            onDismiss = { replacingFiles = null },
+            onConfirm = {
+                replacingFiles = null
+                openFiles(c, confirmed = true)
+            },
+        )
+    }
 
-    fun choose(mode: Mode?) {
-        if (selected != mode) {
-            app.updateSettings {
-                it.copy(
-                    preferTerminal = mode == null,
-                    preferViewOnly = if (mode == null) it.preferViewOnly else mode == Mode.VIEW_ONLY,
-                    preferExtension = if (mode == null) it.preferExtension else mode == Mode.EXTENSION,
-                )
-            }
+    if (serverDetails) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = onDismissServerDetails,
+            title = { Text(stringResource(R.string.server)) },
+            text = {
+                Column {
+                    Text(app.settings.value.server, style = MaterialTheme.typography.bodyLarge)
+                    Spacer(Modifier.height(8.dp))
+                    Text(Messages.server(ctx, server), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = { TextButton(onClick = onDismissServerDetails) { Text(stringResource(R.string.close)) } },
+            dismissButton = {
+                TextButton(onClick = {
+                    onDismissServerDetails()
+                    onOpenSettings()
+                }) { Text(stringResource(R.string.open_settings)) }
+            },
+        )
+    }
+
+    return ConnectBridge(
+        busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting },
+        waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost },
+        termBusyCode = terminals.find { phases[it] is RemoteSession.Phase.Connecting }?.code,
+        waitingTerminals = terminals.filter { !it.presented && phases[it] is RemoteSession.Phase.WaitingHost }.associateBy { it.code },
+        filesBusyCode = files?.code.takeIf { filesPhase is RemoteSession.Phase.Connecting },
+        filesWaitingCode = files?.code.takeIf { filesPhase is RemoteSession.Phase.WaitingHost },
+        error = error,
+        errorCode = errorCode,
+        clearError = {
+            error = null
+            errorCode = null
+        },
+        connect = ::connect,
+        openTerminal = ::openTerminal,
+        openFiles = { code, confirmed -> openFiles(code, confirmed) },
+        showTerminal = ::showTerminal,
+        requestSizeError = {},
+    )
+}
+
+/**
+ * Tab 0：「我的设备」页。
+ *
+ * 实时订阅已保存设备的在线/离线状态，按「在线设备」「离线设备」折叠分组展示横向设备卡，
+ * 离线设备置灰并禁用远控/电源操作；仍保留正在进行的桌面/终端/文件会话卡片。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ConnectTab(
+    modifier: Modifier,
+    snackbar: SnackbarHostState,
+    onOpenSettings: () -> Unit,
+    onGoAssist: () -> Unit = {},
+) {
+    val app = AirhandApp.instance
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val server by app.controller.server.collectAsState()
+    val presence by app.controller.presence.collectAsState()
+    val pendingActions by app.controller.pendingActions.collectAsState()
+    val devices by app.devices.flow.collectAsState()
+    val session by app.session.collectAsState()
+    val phase = session?.phase?.collectAsState()?.value
+    val terminals by app.terminals.collectAsState()
+    val phases = terminals.associateWith { t -> key(t) { t.phase.collectAsState().value } }
+    val files by app.files.collectAsState()
+    val filesPhase = files?.phase?.collectAsState()?.value
+
+    LaunchedEffect(devices, server) {
+        if (server == ServerState.Connected) {
+            app.controller.watchPresence(devices)
         }
+    }
+
+    var serverDetails by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<SavedDevice?>(null) }
+    var confirming by remember { mutableStateOf<Pair<SavedDevice, DeviceAction>?>(null) }
+    var deleting by remember { mutableStateOf<SavedDevice?>(null) }
+    var sheetDevice by remember { mutableStateOf<SavedDevice?>(null) }
+    var closingTerminal by remember { mutableStateOf<TerminalSession?>(null) }
+    var closingFiles by remember { mutableStateOf(false) }
+    var onlineExpanded by rememberSaveable { mutableStateOf(true) }
+    var offlineExpanded by rememberSaveable { mutableStateOf(true) }
+
+    val screen = screenResolution()
+    val bridge = rememberConnectBridge(
+        onOpenSettings = onOpenSettings,
+        serverDetails = serverDetails,
+        onDismissServerDetails = { serverDetails = false },
+    )
+
+    val onlineDevices = remember(devices, presence) {
+        devices.filter { presence[it.code] != false }
+            .sortedByDescending { presence[it.code] == true }
+    }
+    val offlineDevices = remember(devices, presence) {
+        devices.filter { presence[it.code] == false }
     }
 
     LazyColumn(modifier, contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -353,7 +472,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             ) {
                 Logo(32.dp)
                 Spacer(Modifier.width(12.dp))
-                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                Text(stringResource(R.string.tab_devices), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 ServerPill(server) { serverDetails = true }
             }
         }
@@ -389,152 +508,11 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                         else -> stringResource(R.string.terminal_active, count)
                     },
                     action = stringResource(if (count == 1) R.string.terminal_close else R.string.terminal_close_all),
-                    onOpen = { showTerminal(t) },
+                    onOpen = { bridge.showTerminal(t) },
                     onDisconnect = { closingTerminal = t },
                 )
             }
         }
-        item {
-            Card(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            ) {
-                Column(Modifier.padding(16.dp)) {
-                    val modes = listOf(Mode.CONTROL to R.string.control, Mode.VIEW_ONLY to R.string.view_only,
-                        Mode.EXTENSION to R.string.extension_mode, null to R.string.terminal)
-                    for (row in modes.chunked(if (LocalConfiguration.current.screenWidthDp < 480) 2 else 4)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for ((mode, label) in row) {
-                                val busy = if (mode == null) termBusyCode else busyCode?.takeIf { session?.mode == mode }
-                                ModeButton(
-                                    primary = selected == mode,
-                                    enabled = busyCode == null && termBusyCode == null,
-                                    onClick = { choose(mode) },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    if (busy != null && busy == Code.parse(code)) {
-                                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                                    } else {
-                                        Text(stringResource(label))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Text(
-                        stringResource(when (selected) {
-                            Mode.VIEW_ONLY -> R.string.view_only_hint
-                            Mode.EXTENSION -> R.string.extension_off
-                            null -> R.string.terminal_connect_hint
-                            else -> R.string.control_hint
-                        }),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
-                    )
-                    if (selected == Mode.EXTENSION) {
-                        val enabled = busyCode == null && termBusyCode == null
-                        Text(stringResource(R.string.extension_resolution), style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            ModeButton(matchScreen, enabled, { matchScreen = true; sizeError = false }, Modifier.weight(1f)) {
-                                Text(stringResource(R.string.extension_local))
-                            }
-                            ModeButton(!matchScreen, enabled, { matchScreen = false; sizeError = false }, Modifier.weight(1f)) {
-                                Text(stringResource(R.string.extension_custom))
-                            }
-                        }
-                        if (matchScreen) {
-                            Text("${screen.width} × ${screen.height} px", style = MaterialTheme.typography.bodySmall)
-                        } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                for (isWidth in listOf(true, false)) {
-                                    OutlinedTextField(
-                                        value = if (isWidth) width else height,
-                                        onValueChange = {
-                                            if (it.all(Char::isDigit)) {
-                                                if (isWidth) width = it else height = it
-                                                sizeError = false
-                                            }
-                                        },
-                                        label = { Text(stringResource(if (isWidth) R.string.extension_width else R.string.extension_height)) },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        singleLine = true, enabled = enabled, isError = sizeError, modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                        }
-                        if (sizeError) Text(stringResource(R.string.extension_invalid), color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.connect_hint), Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.labelLarge)
-                        if (code.length == 6) {
-                            TextButton(onClick = { go(code) }, enabled = busyCode == null && termBusyCode == null) {
-                                Text(stringResource(R.string.connect))
-                            }
-                        } else if (clipHasText && busyCode == null && termBusyCode == null) {
-                            TextButton(onClick = {
-                                val found = Code.find(app.clipboard.read())
-                                if (found != null) {
-                                    code = found
-                                    go(found)
-                                } else {
-                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
-                                }
-                            }) {
-                                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.connect_paste))
-                            }
-                        }
-                    }
-                    val codeLabel = stringResource(R.string.connect_title)
-                    CodeInput(
-                        value = code,
-                        onValueChange = {
-                            code = it
-                            if (errorCode != null) {
-                                error = null
-                                errorCode = null
-                            }
-                        },
-                        onComplete = { go(it) },
-                        enabled = busyCode == null && termBusyCode == null && filesBusyCode == null,
-                        isError = error != null && errorCode == code,
-                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = codeLabel },
-                    )
-                    AnimatedVisibility(error != null && (errorCode == null || errorCode == code || code.isEmpty())) {
-                        Text(
-                            error ?: "",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(top = 12.dp),
-                        )
-                    }
-                    if (code.length == 6 || filesBusyCode != null) {
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedButton(
-                            enabled = busyCode == null && termBusyCode == null && filesBusyCode == null,
-                            onClick = { openFiles(code) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            if (filesBusyCode != null && filesBusyCode == Code.parse(code)) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                            } else {
-                                Icon(Icons.Outlined.FolderOpen, null, Modifier.size(16.dp))
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.files_open))
-                        }
-                    }
-                }
-            }
-        }
-
-        // 无画面文件传输还连着：一键回去
         val f = files
         if (f != null && (filesPhase is RemoteSession.Phase.Live || filesPhase is RemoteSession.Phase.Reconnecting)) {
             item {
@@ -554,42 +532,193 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             }
         }
 
-        item { SectionTitle(stringResource(R.string.my_devices)) }
         if (devices.isEmpty()) {
-            item { EmptyDevices() }
-        }
-        items(devices, key = { it.code }) { d ->
-            val os = OsKind.of(d.hostOs)
-            DeviceRow(
-                d,
-                os = os,
-                primary = selected,
-                connecting = busyCode == d.code || termBusyCode == d.code || filesBusyCode == d.code || d.code in pendingActions,
-                waiting = waitingCode == d.code || filesWaitingCode == d.code || d.code in waitingTerminals,
-                error = if (errorCode == d.code && code != d.code) error else null,
-                onConnect = { mode ->
-                    if (mode == null && !os.canOpenTerminal) {
-                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.terminal_computer_only)) }
-                    } else go(d.code, mode)
-                },
-                onFiles = {
-                    if (filesWaitingCode == d.code || filesBusyCode == d.code) return@DeviceRow
-                    openFiles(d.code)
-                },
-                onAction = { confirming = d to it },
-                onCancel = {
-                    when {
-                        filesWaitingCode == d.code -> app.endFiles()
-                        else -> waitingTerminals[d.code]?.let { app.endTerminal(it) } ?: app.endSession()
+            item { EmptyDevices(onGoAssist) }
+        } else {
+            if (onlineDevices.isNotEmpty()) {
+                item(key = "header-online") {
+                    GroupHeader(
+                        title = stringResource(R.string.devices_online_group, onlineDevices.size),
+                        expanded = onlineExpanded,
+                        dotColor = Brand.good,
+                        onToggle = { onlineExpanded = !onlineExpanded },
+                    )
+                }
+                if (onlineExpanded) {
+                    items(onlineDevices, key = { "on-${it.code}" }) { d ->
+                        val onlineState = presence[d.code]
+                        DeviceCard(
+                            d = d,
+                            os = OsKind.of(d.hostOs),
+                            onlineState = onlineState,
+                            connecting = bridge.busyCode == d.code || bridge.termBusyCode == d.code ||
+                                bridge.filesBusyCode == d.code || d.code in pendingActions,
+                            waiting = bridge.waitingCode == d.code || bridge.filesWaitingCode == d.code ||
+                                d.code in bridge.waitingTerminals,
+                            error = if (bridge.errorCode == d.code) bridge.error else null,
+                            onClick = { bridge.go(d.code, Mode.CONTROL) },
+                            onMore = { sheetDevice = d },
+                            onCancel = {
+                                when {
+                                    bridge.filesWaitingCode == d.code -> app.endFiles()
+                                    else -> bridge.waitingTerminals[d.code]?.let { app.endTerminal(it) } ?: app.endSession()
+                                }
+                            },
+                        )
                     }
-                },
-                onRename = { renaming = d },
-                onCopy = {
+                }
+            }
+            if (offlineDevices.isNotEmpty()) {
+                item(key = "header-offline") {
+                    GroupHeader(
+                        title = stringResource(R.string.devices_offline_group, offlineDevices.size),
+                        expanded = offlineExpanded,
+                        dotColor = MaterialTheme.colorScheme.outline,
+                        onToggle = { offlineExpanded = !offlineExpanded },
+                    )
+                }
+                if (offlineExpanded) {
+                    items(offlineDevices, key = { "off-${it.code}" }) { d ->
+                        DeviceCard(
+                            d = d,
+                            os = OsKind.of(d.hostOs),
+                            onlineState = false,
+                            connecting = false,
+                            waiting = bridge.waitingCode == d.code || bridge.filesWaitingCode == d.code ||
+                                d.code in bridge.waitingTerminals,
+                            error = if (bridge.errorCode == d.code) bridge.error else null,
+                            onClick = {
+                                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.device_offline_hint)) }
+                            },
+                            onMore = { sheetDevice = d },
+                            onCancel = {
+                                when {
+                                    bridge.filesWaitingCode == d.code -> app.endFiles()
+                                    else -> bridge.waitingTerminals[d.code]?.let { app.endTerminal(it) } ?: app.endSession()
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    sheetDevice?.let { d ->
+        val os = OsKind.of(d.hostOs)
+        val isOffline = presence[d.code] == false
+        val onlineState = presence[d.code]
+        ModalBottomSheet(onDismissRequest = { sheetDevice = null }) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OsAvatar(d.hostOs, 42.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            d.title().ifBlank { Code.format(d.code) },
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            listOf(Code.format(d.code), d.hostOs).filter { it.isNotBlank() }.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (onlineState != null) {
+                        StatusChip(online = onlineState)
+                    }
+                }
+                if (isOffline) {
+                    Text(
+                        stringResource(R.string.device_offline_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    )
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+
+                @Composable
+                fun SheetAction(
+                    labelRes: Int,
+                    icon: ImageVector,
+                    enabled: Boolean = true,
+                    destructive: Boolean = false,
+                    onClick: () -> Unit,
+                ) {
+                    val tint = when {
+                        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                        destructive -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
+                    ListItem(
+                        headlineContent = { Text(stringResource(labelRes), color = tint) },
+                        leadingContent = { Icon(icon, null, tint = tint) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = enabled) {
+                                sheetDevice = null
+                                onClick()
+                            }
+                            .padding(horizontal = 4.dp),
+                    )
+                }
+
+                if (os != OsKind.IOS) {
+                    SheetAction(R.string.control, Icons.Outlined.Computer, enabled = !isOffline) {
+                        bridge.go(d.code, Mode.CONTROL)
+                    }
+                }
+                SheetAction(R.string.files_open, Icons.Outlined.FolderOpen, enabled = !isOffline) {
+                    bridge.openFiles(d.code, false)
+                }
+                SheetAction(R.string.view_only, Icons.Outlined.Visibility, enabled = !isOffline) {
+                    bridge.go(d.code, Mode.VIEW_ONLY)
+                }
+                if (os.canOpenTerminal) {
+                    SheetAction(R.string.terminal_open, Icons.Outlined.Terminal, enabled = !isOffline) {
+                        bridge.go(d.code, null)
+                    }
+                }
+                if (os == OsKind.WINDOWS || os == OsKind.MAC) {
+                    SheetAction(R.string.extension_mode, Icons.Outlined.Monitor, enabled = !isOffline) {
+                        bridge.go(d.code, Mode.EXTENSION, extension = screen)
+                    }
+                }
+
+                val powerActions = DeviceAction.forHost(os)
+                if (powerActions.isNotEmpty()) {
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    for (action in powerActions) {
+                        val icon = when (action) {
+                            DeviceAction.LOCK_SCREEN -> Icons.Outlined.Lock
+                            DeviceAction.RESTART -> Icons.Outlined.RestartAlt
+                            DeviceAction.SHUTDOWN, DeviceAction.POWER_MENU -> Icons.Outlined.PowerSettingsNew
+                        }
+                        SheetAction(action.label, icon, enabled = !isOffline, destructive = action.destructive) {
+                            confirming = d to action
+                        }
+                    }
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                SheetAction(R.string.copy_code, Icons.Outlined.ContentCopy) {
                     app.clipboard.write(Code.format(d.code))
                     scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
-                },
-                onDelete = { deleting = d },
-            )
+                }
+                SheetAction(R.string.device_rename, Icons.Outlined.Edit) {
+                    renaming = d
+                }
+                SheetAction(R.string.delete, Icons.Outlined.DeleteOutline, destructive = true) {
+                    deleting = d
+                }
+            }
         }
     }
 
@@ -611,10 +740,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             onConfirm = {
                 if (confirming == null) return@ConfirmDialog
                 confirming = null
-                if (errorCode == device.code) {
-                    error = null
-                    errorCode = null
-                }
+                if (bridge.errorCode == device.code) bridge.clearError()
                 scope.launch {
                     val problem = app.controller.deviceAction(device, action)
                     val result = if (problem == null) {
@@ -626,31 +752,6 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         )
     }
 
-    // 对方要配对码、或者对方的身份变了（用户确认是重装了之后重新配对）：输入对方托盘菜单里的配对码再连
-    askUser?.let { (c, p, mode, extension, isFiles) ->
-        val hint = stringResource(R.string.pairing_hint)
-        EditTextDialog(
-            title = stringResource(R.string.pairing_title),
-            initial = "",
-            label = stringResource(R.string.pairing_label),
-            supporting = Messages.problem(ctx, p),
-            placeholder = "000000",
-            keyboardType = KeyboardType.Number,
-            validate = { if (it.count(Char::isDigit) == 6) null else hint },
-            onDismiss = { askUser = null },
-            onSave = {
-                askUser = null
-                error = null
-                errorCode = null
-                val digits = it.filter(Char::isDigit)
-                when {
-                    isFiles -> app.startFiles(c, pairing = digits)
-                    mode == null -> app.startTerminal(c, pairing = digits)
-                    else -> app.startSession(c, mode, pairing = digits, extension = extension)
-                }
-            },
-        )
-    }
     closingTerminal?.let { cur ->
         val count = cur.tabs.collectAsState().value.size
         ConfirmDialog(
@@ -662,23 +763,6 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             onConfirm = {
                 closingTerminal = null
                 app.endTerminal(cur)
-            },
-        )
-    }
-    replacingFiles?.let { c ->
-        val cur = files
-        ConfirmDialog(
-            title = stringResource(R.string.files_replace_title),
-            text = stringResource(
-                R.string.files_replace_text,
-                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: Code.format(cur?.code ?: ""),
-            ),
-            confirm = stringResource(R.string.files_close),
-            destructive = true,
-            onDismiss = { replacingFiles = null },
-            onConfirm = {
-                replacingFiles = null
-                openFiles(c, confirmed = true)
             },
         )
     }
@@ -729,25 +813,394 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             },
         )
     }
-    if (serverDetails) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { serverDetails = false },
-            title = { Text(stringResource(R.string.server)) },
-            text = {
-                Column {
-                    Text(app.settings.value.server, style = MaterialTheme.typography.bodyLarge)
-                    Spacer(Modifier.height(8.dp))
-                    Text(Messages.server(ctx, server), color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/**
+ * Tab 1：「远程协助」页（合并“连接新设备”与“共享本机”）。
+ */
+@Composable
+fun AssistTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: () -> Unit) {
+    val app = AirhandApp.instance
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val server by app.controller.server.collectAsState()
+    val session by app.session.collectAsState()
+    val settings by app.settings.flow.collectAsState()
+    val selected = when {
+        settings.preferTerminal -> null
+        settings.preferViewOnly -> Mode.VIEW_ONLY
+        settings.preferExtension -> Mode.EXTENSION
+        else -> Mode.CONTROL
+    }
+
+    var code by rememberSaveable { mutableStateOf("") }
+    var serverDetails by remember { mutableStateOf(false) }
+    var matchScreen by rememberSaveable { mutableStateOf(true) }
+    var width by rememberSaveable { mutableStateOf("1920") }
+    var height by rememberSaveable { mutableStateOf("1080") }
+    var sizeError by remember { mutableStateOf(false) }
+    val screen = screenResolution()
+    val clipHasText = rememberClipHasText()
+
+    val bridge = rememberConnectBridge(
+        onConnectedCode = { liveCode ->
+            if (Code.parse(code) == liveCode) code = ""
+        },
+        onOpenSettings = onOpenSettings,
+        serverDetails = serverDetails,
+        onDismissServerDetails = { serverDetails = false },
+    )
+
+    fun choose(mode: Mode?) {
+        if (selected != mode) {
+            app.updateSettings {
+                it.copy(
+                    preferTerminal = mode == null,
+                    preferViewOnly = if (mode == null) it.preferViewOnly else mode == Mode.VIEW_ONLY,
+                    preferExtension = if (mode == null) it.preferExtension else mode == Mode.EXTENSION,
+                )
+            }
+        }
+    }
+
+    fun go(c: String, mode: Mode? = selected) {
+        val resolution = if (mode == Mode.EXTENSION) {
+            val size = if (selected != Mode.EXTENSION || matchScreen) screen else {
+                ExtensionResolution(width.toIntOrNull() ?: 0, height.toIntOrNull() ?: 0)
+            }
+            if (!size.valid) {
+                sizeError = true
+                return
+            }
+            size
+        } else null
+        bridge.go(c, mode, resolution)
+    }
+
+    Column(modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.tab_assist), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            ServerPill(server) { serverDetails = true }
+        }
+
+        if (server is ServerState.Disconnected) {
+            ServerProblemCard((server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) }, onOpenSettings)
+        }
+
+        SectionTitle(stringResource(R.string.assist_connect_new))
+        Card(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                val modes = listOf(
+                    Mode.CONTROL to R.string.control,
+                    Mode.VIEW_ONLY to R.string.view_only,
+                    Mode.EXTENSION to R.string.extension_mode,
+                    null to R.string.terminal,
+                )
+                for (row in modes.chunked(if (LocalConfiguration.current.screenWidthDp < 480) 2 else 4)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for ((mode, label) in row) {
+                            val busy = if (mode == null) bridge.termBusyCode else bridge.busyCode?.takeIf { session?.mode == mode }
+                            ModeButton(
+                                primary = selected == mode,
+                                enabled = bridge.busyCode == null && bridge.termBusyCode == null,
+                                onClick = { choose(mode) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                if (busy != null && busy == Code.parse(code)) {
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                                } else {
+                                    Text(stringResource(label))
+                                }
+                            }
+                        }
+                    }
                 }
-            },
-            confirmButton = { TextButton(onClick = { serverDetails = false }) { Text(stringResource(R.string.close)) } },
-            dismissButton = {
-                TextButton(onClick = {
-                    serverDetails = false
-                    onOpenSettings()
-                }) { Text(stringResource(R.string.open_settings)) }
-            },
+                Text(
+                    stringResource(when (selected) {
+                        Mode.VIEW_ONLY -> R.string.view_only_hint
+                        Mode.EXTENSION -> R.string.extension_off
+                        null -> R.string.terminal_connect_hint
+                        else -> R.string.control_hint
+                    }),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
+                )
+                if (selected == Mode.EXTENSION) {
+                    val enabled = bridge.busyCode == null && bridge.termBusyCode == null
+                    Text(stringResource(R.string.extension_resolution), style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ModeButton(matchScreen, enabled, { matchScreen = true; sizeError = false }, Modifier.weight(1f)) {
+                            Text(stringResource(R.string.extension_local))
+                        }
+                        ModeButton(!matchScreen, enabled, { matchScreen = false; sizeError = false }, Modifier.weight(1f)) {
+                            Text(stringResource(R.string.extension_custom))
+                        }
+                    }
+                    if (matchScreen) {
+                        Text("${screen.width} × ${screen.height} px", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            for (isWidth in listOf(true, false)) {
+                                OutlinedTextField(
+                                    value = if (isWidth) width else height,
+                                    onValueChange = {
+                                        if (it.all(Char::isDigit)) {
+                                            if (isWidth) width = it else height = it
+                                            sizeError = false
+                                        }
+                                    },
+                                    label = { Text(stringResource(if (isWidth) R.string.extension_width else R.string.extension_height)) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true, enabled = enabled, isError = sizeError, modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                    if (sizeError) {
+                        Text(
+                            stringResource(R.string.extension_invalid),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.connect_hint), Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.labelLarge)
+                    if (code.length == 6) {
+                        TextButton(onClick = { go(code) }, enabled = bridge.busyCode == null && bridge.termBusyCode == null) {
+                            Text(stringResource(R.string.connect))
+                        }
+                    } else if (clipHasText && bridge.busyCode == null && bridge.termBusyCode == null) {
+                        TextButton(onClick = {
+                            val found = Code.find(app.clipboard.read())
+                            if (found != null) {
+                                code = found
+                                go(found)
+                            } else {
+                                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
+                            }
+                        }) {
+                            Icon(Icons.Outlined.ContentPaste, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.connect_paste))
+                        }
+                    }
+                }
+                val codeLabel = stringResource(R.string.connect_title)
+                CodeInput(
+                    value = code,
+                    onValueChange = {
+                        code = it
+                        if (bridge.errorCode != null) bridge.clearError()
+                    },
+                    onComplete = { go(it) },
+                    enabled = bridge.busyCode == null && bridge.termBusyCode == null && bridge.filesBusyCode == null,
+                    isError = bridge.error != null && bridge.errorCode == code,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = codeLabel },
+                )
+                AnimatedVisibility(bridge.error != null && (bridge.errorCode == null || bridge.errorCode == code || code.isEmpty())) {
+                    Text(
+                        bridge.error ?: "",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                }
+                if (code.length == 6 || bridge.filesBusyCode != null) {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        enabled = bridge.busyCode == null && bridge.termBusyCode == null && bridge.filesBusyCode == null,
+                        onClick = { bridge.openFiles(code, false) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (bridge.filesBusyCode != null && bridge.filesBusyCode == Code.parse(code)) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                        } else {
+                            Icon(Icons.Outlined.FolderOpen, null, Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.files_open))
+                    }
+                }
+            }
+        }
+
+        SectionTitle(stringResource(R.string.assist_share_this))
+        ShareContent(snackbar = snackbar, showHeader = true)
+    }
+}
+
+@Composable
+private fun GroupHeader(
+    title: String,
+    expanded: Boolean,
+    dotColor: Color,
+    onToggle: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+        Spacer(Modifier.width(8.dp))
+        Text(
+            title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
         )
+        Icon(
+            if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun StatusChip(online: Boolean) {
+    val dot = if (online) Brand.good else MaterialTheme.colorScheme.outline
+    val label = stringResource(if (online) R.string.device_status_online else R.string.device_status_offline)
+    Surface(
+        shape = CircleShape,
+        color = if (online) Brand.good.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHighest,
+    ) {
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
+            Spacer(Modifier.width(5.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (online) Brand.good else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private fun coverGradient(os: OsKind): Brush = when (os) {
+    OsKind.WINDOWS -> Brush.linearGradient(listOf(Color(0xFF1D3566), Color(0xFF28559A)))
+    OsKind.MAC -> Brush.linearGradient(listOf(Color(0xFF2B244D), Color(0xFF4A3B7A)))
+    OsKind.LINUX -> Brush.linearGradient(listOf(Color(0xFF1B3A42), Color(0xFF2A5B63)))
+    OsKind.ANDROID -> Brush.linearGradient(listOf(Color(0xFF163D33), Color(0xFF226150)))
+    OsKind.IOS -> Brush.linearGradient(listOf(Color(0xFF22283A), Color(0xFF343E59)))
+    OsKind.UNKNOWN -> Brush.linearGradient(listOf(Color(0xFF22283A), Color(0xFF2E364D)))
+}
+
+@Composable
+private fun DeviceCard(
+    d: SavedDevice,
+    os: OsKind,
+    onlineState: Boolean?,
+    connecting: Boolean,
+    waiting: Boolean,
+    error: String?,
+    onClick: () -> Unit,
+    onMore: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val title = d.title().ifBlank { Code.format(d.code) }
+    val isOffline = onlineState == false
+    val thumbVersion by DeviceThumbnails.version.collectAsState()
+    val thumb by produceState(initialValue = DeviceThumbnails.peek(d.code), d.code, thumbVersion) {
+        value = withContext(Dispatchers.IO) { DeviceThumbnails.load(ctx, d.code) }
+    }
+
+    Card(
+        onClick = { if (!connecting && !waiting) onClick() },
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp)
+            .alpha(if (isOffline) 0.6f else 1f),
+    ) {
+        Row(
+            Modifier.padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .width(104.dp)
+                    .height(60.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(coverGradient(os)),
+            ) {
+                val bmp = thumb
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        osIcon(d.hostOs),
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(26.dp).align(Alignment.Center),
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (onlineState != null) {
+                        StatusChip(online = onlineState)
+                    }
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                val sub = listOf(Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed))
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · ")
+                Text(
+                    sub,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                when {
+                    waiting -> Text(stringResource(R.string.device_waiting), style = MaterialTheme.typography.bodySmall, color = Brand.warn)
+                    error != null -> Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+            when {
+                connecting -> Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                }
+                waiting -> TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
+                else -> IconButton(onClick = onMore) {
+                    Icon(Icons.Outlined.MoreVert, "$title · ${stringResource(R.string.more)}")
+                }
+            }
+        }
     }
 }
 
@@ -820,11 +1273,11 @@ private fun ServerProblemCard(text: String, onOpenSettings: () -> Unit) {
 }
 
 @Composable
-private fun EmptyDevices() {
+private fun EmptyDevices(onGoAssist: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .padding(horizontal = 32.dp, vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
@@ -839,113 +1292,9 @@ private fun EmptyDevices() {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-    }
-}
-
-@Composable
-private fun DeviceRow(
-    d: SavedDevice,
-    os: OsKind,
-    primary: Mode?,
-    connecting: Boolean,
-    waiting: Boolean,
-    error: String?,
-    onConnect: (Mode?) -> Unit,
-    onFiles: () -> Unit,
-    onAction: (DeviceAction) -> Unit,
-    onCancel: () -> Unit,
-    onRename: () -> Unit,
-    onCopy: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val ctx = LocalContext.current
-    val title = d.title().ifBlank { Code.format(d.code) }
-    var menu by remember { mutableStateOf(false) }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = !connecting && !waiting) { onConnect(primary) }
-            .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OsAvatar(d.hostOs)
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val action = stringResource(when (primary) {
-                null -> if (os.canOpenTerminal) R.string.terminal else R.string.terminal_computer_only
-                Mode.VIEW_ONLY -> R.string.view_only
-                Mode.EXTENSION -> R.string.extension_mode
-                else -> R.string.control
-            })
-            val sub = listOf(action, Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed)).filter { it.isNotBlank() }.joinToString(" · ")
-            Text(
-                sub,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            when {
-                waiting -> Text(stringResource(R.string.device_waiting), style = MaterialTheme.typography.bodySmall, color = Brand.warn)
-                error != null -> Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
-        }
-        when {
-            connecting -> Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-            }
-            waiting -> TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
-            else -> Row {
-                IconButton(onClick = onFiles) { Icon(Icons.Outlined.FolderOpen, stringResource(R.string.files_open)) }
-                Box {
-                    IconButton(onClick = { menu = true }) {
-                        Icon(Icons.Outlined.MoreVert, "$title · ${stringResource(R.string.more)}")
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        @Composable
-                        fun item(label: Int, icon: ImageVector, destructive: Boolean = false, click: () -> Unit) {
-                            val color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                            DropdownMenuItem(
-                                text = { Text(stringResource(label), color = color) },
-                                leadingIcon = { Icon(icon, null, tint = color) },
-                                onClick = { menu = false; click() },
-                            )
-                        }
-
-                        if (os != OsKind.IOS) item(R.string.control, Icons.Outlined.Computer) { onConnect(Mode.CONTROL) }
-                        item(R.string.view_only, Icons.Outlined.Visibility) { onConnect(Mode.VIEW_ONLY) }
-                        item(R.string.files_open, Icons.Outlined.FolderOpen, click = onFiles)
-                        if (os.canOpenTerminal) item(R.string.terminal_open, Icons.Outlined.Terminal) { onConnect(null) }
-                        if (os == OsKind.WINDOWS || os == OsKind.MAC) {
-                            item(R.string.extension_mode, Icons.Outlined.Monitor) { onConnect(Mode.EXTENSION) }
-                        }
-
-                        val actions = DeviceAction.forHost(os)
-                        if (actions.isNotEmpty()) HorizontalDivider()
-                        for (action in actions) {
-                            val icon = when (action) {
-                                DeviceAction.LOCK_SCREEN -> Icons.Outlined.Lock
-                                DeviceAction.RESTART -> Icons.Outlined.RestartAlt
-                                DeviceAction.SHUTDOWN, DeviceAction.POWER_MENU -> Icons.Outlined.PowerSettingsNew
-                            }
-                            item(action.label, icon, action.destructive) { onAction(action) }
-                        }
-
-                        HorizontalDivider()
-                        item(R.string.device_rename, Icons.Outlined.Edit, click = onRename)
-                        item(R.string.copy_code, Icons.Outlined.ContentCopy, click = onCopy)
-                        item(R.string.delete, Icons.Outlined.DeleteOutline, destructive = true, click = onDelete)
-                    }
-                }
-            }
+        Spacer(Modifier.height(16.dp))
+        OutlinedButton(onClick = onGoAssist) {
+            Text(stringResource(R.string.devices_empty_go_assist))
         }
     }
 }

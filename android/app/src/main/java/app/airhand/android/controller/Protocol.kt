@@ -302,6 +302,17 @@ object Commands {
 
     fun fsSetRateLimit(sid: Int, limit: String): JSONObject =
         cmd("fsSetRateLimit", sid).put("limit", limit)
+
+    fun watchPresence(devices: List<SavedDevice>): JSONObject {
+        val targets = JSONArray()
+        for (d in devices) {
+            val token = Resume.toJson(d.resume)
+            if (token != JSONObject.NULL) {
+                targets.put(JSONObject().put("code", d.code).put("resume", token))
+            }
+        }
+        return JSONObject().put("cmd", "watchPresence").put("targets", targets)
+    }
 }
 
 /** 重连凭证：Rust 那边是 16 个字节（JSON 数组），这里存成十六进制字符串（"我的设备"里） */

@@ -18,6 +18,7 @@ import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.PointerIcon
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -226,6 +227,29 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         _videoSurface.value = null
         host.onSurface(null)
+    }
+
+    /** 截取当前远程桌面画面的缩略图（通过 PixelCopy 从 SurfaceView 读取硬件解码帧）。 */
+    fun captureThumbnail(onCaptured: (Bitmap) -> Unit) {
+        val w = videoW
+        val h = videoH
+        val surface = surfaceView.holder.surface
+        if (w <= 0 || h <= 0 || surface == null || !surface.isValid) return
+        val tw = 360
+        val th = (360f * h / w).roundToInt().coerceIn(64, 360)
+        val bmp = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+        runCatching {
+            PixelCopy.request(
+                surfaceView,
+                bmp,
+                { result ->
+                    if (result == PixelCopy.SUCCESS) onCaptured(bmp) else bmp.recycle()
+                },
+                main,
+            )
+        }.onFailure {
+            bmp.recycle()
+        }
     }
 
     fun setVideoSize(w: Int, h: Int) {

@@ -98,6 +98,33 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
+    val ctx = LocalContext.current
+    val st by HostState.flow.collectAsState()
+    var confirmStop by remember { mutableStateOf(false) }
+
+    SharePage(modifier, running = st.running, onStop = {
+        if (st.viewers.isEmpty()) HostService.stop(ctx) else confirmStop = true
+    }) {
+        ShareContent(snackbar = snackbar, showHeader = false)
+    }
+
+    if (confirmStop) {
+        ConfirmDialog(
+            title = stringResource(R.string.share_stop_title),
+            text = pluralStringResource(R.plurals.share_stop_text, st.viewers.size, st.viewers.size),
+            confirm = stringResource(R.string.share_stop),
+            destructive = true,
+            onDismiss = { confirmStop = false },
+            onConfirm = {
+                confirmStop = false
+                HostService.stop(ctx)
+            },
+        )
+    }
+}
+
+@Composable
+fun ShareContent(snackbar: SnackbarHostState, showHeader: Boolean = true) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -140,9 +167,21 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
         if (needed.isNotEmpty()) startPermissions.launch(needed.toTypedArray()) else askProjection()
     }
 
-    SharePage(modifier, running = st.running, onStop = {
-        if (st.viewers.isEmpty()) HostService.stop(ctx) else confirmStop = true
-    }) {
+    Column(Modifier.fillMaxWidth()) {
+        if (showHeader && st.running) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.assist_share_this), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Button(
+                    onClick = { if (st.viewers.isEmpty()) HostService.stop(ctx) else confirmStop = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text(stringResource(R.string.share_stop))
+                }
+            }
+        }
         if (!st.running) {
             Card(
                 Modifier

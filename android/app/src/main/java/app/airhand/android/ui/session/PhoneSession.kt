@@ -1,12 +1,15 @@
 package app.airhand.android.ui.session
 
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -14,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -28,8 +32,10 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,6 +43,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -58,11 +65,12 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Gesture
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Keyboard
@@ -78,14 +86,15 @@ import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
 import androidx.compose.material.icons.outlined.StayCurrentPortrait
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -94,7 +103,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -102,7 +110,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -114,6 +123,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -159,6 +169,8 @@ import app.airhand.android.core.PrivacyMode
 import app.airhand.android.core.PrivacyPresets
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.SystemAction
+import app.airhand.android.data.DeviceThumbnails
+import app.airhand.android.data.GameLayout
 import app.airhand.android.data.Settings
 import app.airhand.android.data.SavedShortcut
 import app.airhand.android.data.ShortcutDefaults
@@ -172,8 +184,11 @@ import app.airhand.android.ui.phone.wheelModeDesc
 import app.airhand.android.ui.phone.wheelModeName
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
 /** 手机上看到的操作方式：触控板 / 触屏 / 原生触屏（控制手机时只有触控板 / 触屏） */
@@ -206,7 +221,7 @@ private fun UiMode.toSetting() = when (this) {
     UiMode.NATIVE_TOUCH -> TouchMode.NATIVE_TOUCH
 }
 
-private enum class Page { MAIN, VIDEO, DISPLAYS, CLIPBOARD, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, SECURITY, PRIVACY_MODE, PRIVACY_PRESET, HELP }
+private enum class Page { MAIN, VIDEO, SECURITY, PRIVACY_MODE, PRIVACY_PRESET, PERIPHERALS, SHORTCUTS, HELP }
 
 /**
  * 手机上的远程画面。
@@ -220,7 +235,7 @@ private enum class Page { MAIN, VIDEO, DISPLAYS, CLIPBOARD, MOUSE_TOUCH, KEYBOAR
  * 横屏还是竖屏：默认跟着手机的方向，设置里关掉自动旋转则跟着对方画面走，菜单里都可以换
  * （[landscape] 是现在的方向，[onRotate] 换到另一个方向，见 [SessionActivity]）。
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PhoneSession(
     session: RemoteSession,
@@ -233,6 +248,7 @@ fun PhoneSession(
 ) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val settings by app.settings.flow.collectAsState()
     val video by session.videoSize.collectAsState()
     val cursor by session.cursor.collectAsState()
@@ -268,6 +284,14 @@ fun PhoneSession(
     }
     LaunchedEffect(extension) {
         if (extension == ExtensionState.ON) view.fit()
+    }
+    LaunchedEffect(phase, video) {
+        if (phase == RemoteSession.Phase.Live && video != null) {
+            delay(2500)
+            view.captureThumbnail { bmp ->
+                scope.launch(Dispatchers.IO) { DeviceThumbnails.save(ctx.applicationContext, session.code, bmp) }
+            }
+        }
     }
     val gm = gestureMode(mode, os, touch)
     val tipKey = if (gm == Gestures.Mode.MULTITOUCH && !isMobileHost(os)) "native_touch" else gm.name.lowercase()
@@ -534,148 +558,75 @@ fun PhoneSession(
         }
     }
 
-    if (menu) {
-        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { menu = false },
-            sheetState = sheet,
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ) {
-            val menuScroll = rememberScrollState()
-            BackHandler(enabled = page != Page.MAIN) {
-                page = when (page) {
-                    Page.PRIVACY_PRESET -> Page.PRIVACY_MODE
-                    Page.PRIVACY_MODE -> Page.SECURITY
-                    else -> Page.MAIN
-                }
-            }
-            LaunchedEffect(page) { menuScroll.scrollTo(0) }
-            Column(
-                Modifier
-                    .verticalScroll(menuScroll)
-                    .padding(bottom = 16.dp),
-            ) {
-                when (page) {
-                    Page.MAIN -> MainMenu(
-                        session, name, landscape, gameOn,
-                        mode = mode,
-                        onMode = { mode = it },
-                        onFit = if (view.zoomed) ({ view.fit(); menu = false }) else null,
-                        onRotate = {
-                            menu = false
-                            onRotate()
-                        },
-                        onKeyboard = {
-                            menu = false
-                            keyboardOpen.value = true
-                        },
-                        onFiles = {
-                            menu = false
-                            filesOpen = true
-                        },
-                        onPage = { page = it },
-                        onClose = { menu = false },
-                        onDisconnect = {
-                            menu = false
-                            confirmExit = true
-                        },
-                    )
-                    Page.VIDEO -> SubPage(stringResource(R.string.cat_video), { page = Page.MAIN }) {
-                        VideoCategoryPage(
-                            session = session,
-                            settings = settings,
-                            onUpdate = { update -> app.updateSettings(update) },
-                        )
-                    }
-                    Page.DISPLAYS -> SubPage(stringResource(R.string.menu_displays), { page = Page.MAIN }) {
-                        Displays(session, onDone = { menu = false })
-                    }
-                    Page.CLIPBOARD -> SubPage(stringResource(R.string.menu_clipboard), { page = Page.MAIN }) {
-                        ClipboardActions(session, onDone = { menu = false })
-                    }
-                    Page.MOUSE_TOUCH -> SubPage(stringResource(R.string.cat_mouse_touch), { page = Page.MAIN }) {
-                        MouseTouchCategoryPage(
-                            session = session,
-                            os = os,
-                            touch = touch,
-                            mode = mode,
-                            settings = settings,
-                            debugTouchpadLog = debugTouchpadLog,
-                            onDebugTouchpadLog = { debugTouchpadLog = it },
-                            onMode = { m ->
-                                mode = m
-                                app.updateSettings { it.copy(touchMode = m.toSetting()) }
-                            },
-                            onUpdate = { update -> app.updateSettings(update) },
-                        )
-                    }
-                    Page.KEYBOARD -> SubPage(stringResource(R.string.cat_keyboard), { page = Page.MAIN }) {
-                        KeyboardCategoryPage(
-                            session = session,
-                            os = os,
-                            actions = actions,
-                            settings = settings,
-                            onUpdate = { update -> app.updateSettings(update) },
-                            onSendCombo = { codes ->
-                                kb.chord(codes)
-                                menu = false
-                            },
-                            onSendAction = { a ->
-                                session.system(a)
-                                menu = false
-                            },
-                        )
-                    }
-                    Page.ON_SCREEN_KEYS -> SubPage(gameKeysLabel(os), { page = Page.MAIN }) {
-                        if (os != OsKind.ANDROID && os != OsKind.IOS) {
-                            GamepadSection(session, os)
-                            GamePage(
-                                session.code,
-                                onEdit = { l ->
-                                    menu = false
-                                    keyboardOpen.value = false
-                                    app.games.setDevice(session.code, on = true, layout = l.id)
-                                    editor = view.newEditor(l)
-                                },
-                                onClose = { menu = false },
-                            )
-                        } else {
-                            ToggleRow(
-                                title = stringResource(R.string.nav_keys),
-                                desc = stringResource(R.string.nav_keys_desc),
-                                checked = settings.navKeys,
-                            ) { v -> app.updateSettings { it.copy(navKeys = v) } }
-                        }
-                    }
-                    Page.SECURITY -> SubPage(stringResource(R.string.cat_security), { page = Page.MAIN }) {
-                        SecurityCategoryPage(
-                            session = session,
-                            settings = settings,
-                            onAutoPrivacy = { on -> app.updateSettings { it.copy(autoPrivacy = on) } },
-                            onOpenPrivacyMode = { page = Page.PRIVACY_MODE },
-                        )
-                    }
-                    Page.PRIVACY_MODE -> SubPage(stringResource(R.string.security_privacy_mode), { page = Page.SECURITY }) {
-                        PrivacyModePage(
-                            session = session,
-                            settings = settings,
-                            onOpenPresets = { page = Page.PRIVACY_PRESET },
-                        )
-                    }
-                    Page.PRIVACY_PRESET -> SubPage(stringResource(R.string.security_privacy_presets), { page = Page.PRIVACY_MODE }) {
-                        PrivacyPresetPage(
-                            session = session,
-                            settings = settings,
-                            landscape = landscape,
-                        )
-                    }
-                    Page.HELP -> SubPage(stringResource(R.string.menu_help), { page = Page.MAIN }) {
-                        GestureHelp(gm, os)
-                    }
-                }
-            }
-        }
-    }
+    SessionDrawerOverlay(
+        open = menu,
+        page = page,
+        landscape = landscape,
+        session = session,
+        name = name,
+        os = os,
+        gm = gm,
+        touch = touch,
+        mode = mode,
+        gameOn = gameOn,
+        settings = settings,
+        actions = actions,
+        debugTouchpadLog = debugTouchpadLog,
+        onDebugTouchpadLog = { debugTouchpadLog = it },
+        onMode = { m ->
+            mode = m
+            app.updateSettings { it.copy(touchMode = m.toSetting()) }
+        },
+        onToggleGameKeys = {
+            app.games.setDevice(session.code, on = !gameOn, layout = gameLayout?.id)
+        },
+        onEditGameLayout = { l ->
+            menu = false
+            keyboardOpen.value = false
+            app.games.setDevice(session.code, on = true, layout = l.id)
+            editor = view.newEditor(l)
+        },
+        onUpdateSettings = { update -> app.updateSettings(update) },
+        onFit = if (view.zoomed) ({ view.fit(); menu = false }) else null,
+        onRotate = {
+            menu = false
+            onRotate()
+        },
+        onKeyboard = {
+            menu = false
+            keyboardOpen.value = true
+        },
+        onFiles = {
+            menu = false
+            filesOpen = true
+        },
+        onDesktop = {
+            menu = false
+            if (isMobileHost(os)) session.system(SystemAction.HOME)
+            else if (os == OsKind.MAC) kb.chord(listOf("F11"))
+            else kb.chord(listOf("MetaLeft", "KeyD"))
+        },
+        onWindows = {
+            menu = false
+            if (isMobileHost(os)) session.system(SystemAction.RECENTS)
+            else if (os == OsKind.MAC) kb.chord(listOf("ControlLeft", "ArrowUp"))
+            else kb.chord(listOf("MetaLeft", "Tab"))
+        },
+        onSendCombo = { codes ->
+            kb.chord(codes)
+            menu = false
+        },
+        onSendAction = { a ->
+            session.system(a)
+            menu = false
+        },
+        onPage = { page = it },
+        onClose = { menu = false },
+        onDisconnect = {
+            menu = false
+            confirmExit = true
+        },
+    )
 
     if (unlockDialogOpen && !hostKey.isNullOrEmpty()) {
         UnlockPasswordDialog(
@@ -709,6 +660,9 @@ fun PhoneSession(
             onDismiss = { confirmExit = false },
             onConfirm = {
                 confirmExit = false
+                view.captureThumbnail { bmp ->
+                    thread(isDaemon = true) { DeviceThumbnails.save(ctx.applicationContext, session.code, bmp) }
+                }
                 onExit()
             },
         )
@@ -923,20 +877,362 @@ private fun HudItem(label: String, value: String) {
     }
 }
 
-// ───────────────────────────── 菜单 ─────────────────────────────
+// ───────────────────────────── 右侧边滑出菜单 ─────────────────────────────
 
-@OptIn(ExperimentalLayoutApi::class)
+private val DrawerDarkColors = darkColorScheme(
+    primary = Brand.accent,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF26305E),
+    onPrimaryContainer = Color(0xFFDDE1FF),
+    background = Color(0xFF14171F),
+    onBackground = Color(0xFFF3F5FA),
+    surface = Color(0xFF181B22),
+    onSurface = Color(0xFFF3F5FA),
+    onSurfaceVariant = Color(0xFFB4BCD0),
+    surfaceContainer = Color(0xFF1E222B),
+    surfaceContainerHigh = Color(0xFF252A36),
+    surfaceContainerHighest = Color(0xFF2F3545),
+    outline = Color(0xFF454C60),
+    outlineVariant = Color(0xFF2C3140),
+    error = Brand.bad,
+    errorContainer = Color(0xFF4A1A22),
+    onErrorContainer = Color(0xFFFFDADC),
+)
+
+@Composable
+private fun SessionDrawerOverlay(
+    open: Boolean,
+    page: Page,
+    landscape: Boolean,
+    session: RemoteSession,
+    name: String,
+    os: OsKind,
+    gm: Gestures.Mode,
+    touch: Boolean,
+    mode: UiMode,
+    gameOn: Boolean,
+    settings: Settings,
+    actions: List<SystemAction>,
+    debugTouchpadLog: Boolean,
+    onDebugTouchpadLog: (Boolean) -> Unit,
+    onMode: (UiMode) -> Unit,
+    onToggleGameKeys: () -> Unit,
+    onEditGameLayout: (GameLayout) -> Unit,
+    onUpdateSettings: ((Settings) -> Settings) -> Unit,
+    onFit: (() -> Unit)?,
+    onRotate: () -> Unit,
+    onKeyboard: () -> Unit,
+    onFiles: () -> Unit,
+    onDesktop: () -> Unit,
+    onWindows: () -> Unit,
+    onSendCombo: (List<String>) -> Unit,
+    onSendAction: (SystemAction) -> Unit,
+    onPage: (Page) -> Unit,
+    onClose: () -> Unit,
+    onDisconnect: () -> Unit,
+) {
+    BackHandler(enabled = open) {
+        if (page != Page.MAIN) {
+            onPage(
+                when (page) {
+                    Page.PRIVACY_PRESET -> Page.PRIVACY_MODE
+                    Page.PRIVACY_MODE -> Page.SECURITY
+                    else -> Page.MAIN
+                },
+            )
+        } else {
+            onClose()
+        }
+    }
+
+    MaterialTheme(colorScheme = DrawerDarkColors) {
+        CompositionLocalProvider(LocalContentColor provides DrawerDarkColors.onSurface) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+            val railWidth = 56.dp
+            val panelWidth = if (landscape) {
+                336.dp.coerceAtMost((maxWidth - railWidth - 24.dp).coerceAtLeast(240.dp))
+            } else {
+                (maxWidth - railWidth - 28.dp).coerceIn(240.dp, 336.dp)
+            }
+
+            AnimatedVisibility(
+                visible = open,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(160)),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.36f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onClose,
+                        ),
+                )
+            }
+
+            AnimatedVisibility(
+                visible = open,
+                enter = slideInHorizontally(tween(220)) { it },
+                exit = slideOutHorizontally(tween(180)) { it },
+                modifier = Modifier.align(Alignment.CenterEnd),
+            ) {
+                val menuScroll = rememberScrollState()
+                LaunchedEffect(page) { menuScroll.scrollTo(0) }
+                Row(
+                    Modifier
+                        .fillMaxHeight()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                ) {
+                    Column(
+                        Modifier
+                            .width(panelWidth)
+                            .fillMaxHeight()
+                            .background(Color(0xEE181B22))
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical))
+                            .verticalScroll(menuScroll)
+                            .padding(bottom = 20.dp),
+                    ) {
+                        when (page) {
+                            Page.MAIN -> MainMenu(
+                                session = session,
+                                name = name,
+                                os = os,
+                                touch = touch,
+                                landscape = landscape,
+                                gameOn = gameOn,
+                                mode = mode,
+                                onMode = onMode,
+                                onToggleGameKeys = onToggleGameKeys,
+                                onFit = onFit,
+                                onRotate = onRotate,
+                                onFiles = onFiles,
+                                onPage = onPage,
+                                onClose = onClose,
+                                onDisconnect = onDisconnect,
+                            )
+                            Page.VIDEO -> SubPage(stringResource(R.string.menu_display_quality), { onPage(Page.MAIN) }, onClose) {
+                                VideoCategoryPage(
+                                    session = session,
+                                    settings = settings,
+                                    onUpdate = onUpdateSettings,
+                                    onDisplaySelected = onClose,
+                                )
+                            }
+                            Page.SECURITY -> SubPage(stringResource(R.string.menu_security_privacy), { onPage(Page.MAIN) }, onClose) {
+                                SecurityCategoryPage(
+                                    session = session,
+                                    settings = settings,
+                                    onAutoPrivacy = { on -> onUpdateSettings { it.copy(autoPrivacy = on) } },
+                                    onOpenPrivacyMode = { onPage(Page.PRIVACY_MODE) },
+                                )
+                                SecurityCard {
+                                    ClipboardActions(session, onDone = onClose)
+                                }
+                            }
+                            Page.PRIVACY_MODE -> SubPage(stringResource(R.string.security_privacy_mode), { onPage(Page.SECURITY) }, onClose) {
+                                PrivacyModePage(
+                                    session = session,
+                                    settings = settings,
+                                    onOpenPresets = { onPage(Page.PRIVACY_PRESET) },
+                                )
+                            }
+                            Page.PRIVACY_PRESET -> SubPage(stringResource(R.string.security_privacy_presets), { onPage(Page.PRIVACY_MODE) }, onClose) {
+                                PrivacyPresetPage(
+                                    session = session,
+                                    settings = settings,
+                                    landscape = landscape,
+                                )
+                            }
+                            Page.PERIPHERALS -> SubPage(stringResource(R.string.menu_peripherals_input), { onPage(Page.MAIN) }, onClose) {
+                                PeripheralsCategoryPage(
+                                    session = session,
+                                    os = os,
+                                    settings = settings,
+                                    debugTouchpadLog = debugTouchpadLog,
+                                    onDebugTouchpadLog = onDebugTouchpadLog,
+                                    onUpdate = onUpdateSettings,
+                                    onEditGameLayout = onEditGameLayout,
+                                    onClose = onClose,
+                                )
+                            }
+                            Page.SHORTCUTS -> SubPage(stringResource(R.string.menu_system_shortcuts), { onPage(Page.MAIN) }, onClose) {
+                                if (actions.isNotEmpty()) {
+                                    SystemActions(actions, onSendAction)
+                                } else {
+                                    if (os == OsKind.MAC) SwapCtrlCommand(session)
+                                    Shortcuts(os, onSendCombo)
+                                }
+                            }
+                            Page.HELP -> SubPage(stringResource(R.string.menu_help), { onPage(Page.MAIN) }, onClose) {
+                                GestureHelp(gm, os)
+                            }
+                        }
+                    }
+
+                    VerticalDivider(color = Color(0xFF2C3140), thickness = 1.dp)
+
+                    QuickRail(
+                        session = session,
+                        railWidth = railWidth,
+                        onOps = { onPage(Page.MAIN) },
+                        onKeyboard = onKeyboard,
+                        onFiles = onFiles,
+                        onDesktop = onDesktop,
+                        onWindows = onWindows,
+                    )
+                }
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun QuickRail(
+    session: RemoteSession,
+    railWidth: androidx.compose.ui.unit.Dp,
+    onOps: () -> Unit,
+    onKeyboard: () -> Unit,
+    onFiles: () -> Unit,
+    onDesktop: () -> Unit,
+    onWindows: () -> Unit,
+) {
+    val displays by session.displays.collectAsState()
+    val currentDisplay by session.currentDisplay.collectAsState()
+    val activeFileJobs by session.fileManager.activeJobCount.collectAsState()
+    val canSwitchDisplay = displays.size > 1 && session.extension == null
+    val view = LocalView.current
+    val ctx = LocalContext.current
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 48.dp.toPx() }
+
+    fun cycleDisplay(step: Int) {
+        if (!canSwitchDisplay) return
+        val curIdx = displays.indexOfFirst { it.index == currentDisplay }.coerceAtLeast(0)
+        val nextIdx = (curIdx + step + displays.size) % displays.size
+        val next = displays[nextIdx]
+        session.selectDisplay(next.index)
+        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        Toast.makeText(ctx, ctx.getString(R.string.rail_display_switched, next.index + 1), Toast.LENGTH_SHORT).show()
+    }
+
+    val dragModifier = if (canSwitchDisplay) {
+        Modifier.pointerInput(displays, currentDisplay) {
+            var dragY = 0f
+            var switched = false
+            detectVerticalDragGestures(
+                onDragStart = {
+                    dragY = 0f
+                    switched = false
+                },
+                onDragCancel = {
+                    dragY = 0f
+                    switched = false
+                },
+                onVerticalDrag = { _, dragAmount ->
+                    dragY += dragAmount
+                    if (!switched && dragY <= -swipeThresholdPx) {
+                        switched = true
+                        cycleDisplay(1)
+                    } else if (!switched && dragY >= swipeThresholdPx) {
+                        switched = true
+                        cycleDisplay(-1)
+                    }
+                },
+            )
+        }
+    } else Modifier
+
+    Column(
+        Modifier
+            .fillMaxHeight()
+            .background(Color(0xF512151B))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.End))
+            .width(railWidth)
+            .then(dragModifier)
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+    ) {
+        RailButton(Icons.Outlined.Tune, stringResource(R.string.rail_ops), active = true, onClick = onOps)
+        if (!session.viewOnly) {
+            RailButton(Icons.Outlined.Keyboard, stringResource(R.string.rail_keyboard), onClick = onKeyboard)
+        }
+        RailButton(
+            Icons.Outlined.FolderOpen,
+            stringResource(R.string.rail_files),
+            badge = activeFileJobs,
+            onClick = onFiles,
+        )
+        if (!session.viewOnly) {
+            RailButton(Icons.Outlined.DesktopWindows, stringResource(R.string.rail_desktop), onClick = onDesktop)
+            RailButton(Icons.Outlined.GridView, stringResource(R.string.rail_windows), onClick = onWindows)
+        }
+    }
+}
+
+@Composable
+private fun RailButton(
+    icon: ImageVector,
+    label: String,
+    active: Boolean = false,
+    badge: Int = 0,
+    onClick: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (active) c.primaryContainer.copy(alpha = 0.65f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box {
+            Icon(
+                icon,
+                contentDescription = label,
+                tint = if (active) c.primary else c.onSurface,
+                modifier = Modifier.size(20.dp),
+            )
+            if (badge > 0) {
+                Badge(Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-4).dp)) {
+                    Text("$badge", fontSize = 9.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            label,
+            fontSize = 10.sp,
+            color = if (active) Color(0xFFDDE1FF) else c.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 @Composable
 private fun MainMenu(
     session: RemoteSession,
     name: String,
+    os: OsKind,
+    touch: Boolean,
     landscape: Boolean,
     gameOn: Boolean,
     mode: UiMode,
     onMode: (UiMode) -> Unit,
+    onToggleGameKeys: () -> Unit,
     onFit: (() -> Unit)?,
     onRotate: () -> Unit,
-    onKeyboard: () -> Unit,
     onFiles: () -> Unit,
     onPage: (Page) -> Unit,
     onClose: () -> Unit,
@@ -946,7 +1242,6 @@ private fun MainMenu(
     val video by session.videoSize.collectAsState()
     val encoder by session.encoder.collectAsState()
     val audioOn by session.audioOn.collectAsState()
-    val avSyncOn by session.avSyncOn.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
     val hostOs by session.hostOs.collectAsState()
     val safety by session.safety.collectAsState()
@@ -955,235 +1250,329 @@ private fun MainMenu(
     val displays by session.displays.collectAsState()
     val currentDisplay by session.currentDisplay.collectAsState()
     val activeFileJobs by session.fileManager.activeJobCount.collectAsState()
+    val quality by session.quality.collectAsState()
+    val mobileHost = isMobileHost(os)
 
-    Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        OsAvatar(hostOs, 40.dp)
-        Spacer(Modifier.width(12.dp))
+    Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        OsAvatar(hostOs, 34.dp)
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val parts = listOfNotNull(
                 if (session.viewOnly) stringResource(R.string.view_only) else null,
                 if (session.extension != null) stringResource(R.string.extension_mode) else null,
                 encoder?.codec?.label,
                 (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
                 stats?.let { "${it.fps.roundToInt()} fps" },
-                stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
-                stats?.let { if (it.kbps >= 1000) "%.1f Mbps".format(it.kbps / 1000) else "${it.kbps.roundToInt()} kbps" },
-                stats?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
+                stats?.rttMs?.let { "${it.roundToInt()} ms" },
             )
             Text(
                 parts.joinToString(" · ").ifEmpty { Code.format(session.code) },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            // 安全码：对方显示的是同一个（电脑在托盘里，手机在"共享本机"页），不一样就是中间有人
-            safety?.let {
+            val subParts = listOfNotNull(
+                safety?.let { stringResource(R.string.session_safety, it) },
+                stats?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
+                stats?.let { if (it.kbps >= 1000) "%.1f Mbps".format(it.kbps / 1000) else "${it.kbps.roundToInt()} kbps" },
+            )
+            if (subParts.isNotEmpty()) {
                 Text(
-                    stringResource(R.string.session_safety, it),
-                    style = MaterialTheme.typography.bodySmall,
+                    subParts.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        IconButton(onClick = { onPage(Page.HELP) }) {
-            Icon(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help))
+        IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Outlined.Close, stringResource(R.string.close), modifier = Modifier.size(20.dp))
         }
-        IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
     }
+
     if (displays.size > 1 && session.extension == null) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             displays.forEach { d ->
                 FilterChip(
                     selected = d.index == currentDisplay,
-                    onClick = {
-                        session.selectDisplay(d.index)
-                        onClose()
-                    },
-                    leadingIcon = { Icon(Icons.Outlined.Monitor, null, Modifier.size(16.dp)) },
-                    label = { Text(stringResource(R.string.display_short_n, d.index + 1)) },
+                    onClick = { session.selectDisplay(d.index) },
+                    leadingIcon = { Icon(Icons.Outlined.Monitor, null, Modifier.size(15.dp)) },
+                    label = { Text(stringResource(R.string.display_short_n, d.index + 1), fontSize = 12.sp) },
                 )
             }
         }
     }
-    Spacer(Modifier.height(8.dp))
 
-    // 4 个最高频单步快捷动作
-    FlowRow(
-        Modifier.padding(horizontal = 8.dp),
-        maxItemsInEachRow = 4,
+    Spacer(Modifier.height(4.dp))
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        val cell = Modifier.weight(1f)
-        if (!session.viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
-        Action(
-            if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
-            stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
-            cell,
-            active = audioOn,
-        ) { session.setAudio(!audioOn) }
-        Action(
-            if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
-            stringResource(if (landscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
-            cell,
+        QuickTile(
+            icon = Icons.Outlined.LinkOff,
+            label = stringResource(R.string.menu_exit_remote),
+            modifier = Modifier.weight(1f),
+            danger = true,
+            onClick = onDisconnect,
+        )
+        QuickTile(
+            icon = if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
+            label = stringResource(R.string.menu_rotate),
+            modifier = Modifier.weight(1f),
             onClick = onRotate,
         )
-        Action(Icons.Outlined.LinkOff, stringResource(R.string.disconnect), cell, danger = true, onClick = onDisconnect)
+        QuickTile(
+            icon = if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
+            label = stringResource(R.string.menu_sound),
+            modifier = Modifier.weight(1f),
+            active = audioOn,
+            onClick = { session.setAudio(!audioOn) },
+        )
+        QuickTile(
+            icon = Icons.Outlined.FolderOpen,
+            label = stringResource(R.string.rail_files),
+            modifier = Modifier.weight(1f),
+            active = activeFileJobs > 0,
+            badge = activeFileJobs,
+            onClick = onFiles,
+        )
     }
-
-    HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
 
     if (!session.viewOnly) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ModeCard(Icons.Outlined.Mouse, stringResource(R.string.mode_trackpad), stringResource(R.string.mode_trackpad_short), mode == UiMode.TRACKPAD, Modifier.weight(1f)) {
-                onMode(UiMode.TRACKPAD)
-            }
-            ModeCard(Icons.Outlined.TouchApp, stringResource(R.string.mode_touch),
-                stringResource(if (session.os == OsKind.ANDROID) R.string.mode_touch_phone_short else R.string.mode_touch_short),
-                mode == UiMode.TOUCH, Modifier.weight(1f)) { onMode(UiMode.TOUCH) }
+        Spacer(Modifier.height(10.dp))
+        val modes = buildList {
+            add(Triple(UiMode.TRACKPAD, R.string.mode_trackpad, true))
+            add(Triple(UiMode.TOUCH, R.string.mode_touch, true))
+            if (!mobileHost) add(Triple(UiMode.NATIVE_TOUCH, R.string.mode_native_touch, touch))
         }
-    }
-    if (onFit != null) MenuRow(stringResource(R.string.menu_fit), stringResource(R.string.menu_fit_desc), onFit)
-    FlowRow(
-        Modifier.padding(horizontal = 12.dp),
-        maxItemsInEachRow = 3,
-    ) {
-        val cell = Modifier.weight(1f)
-        Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell) { onPage(Page.VIDEO) }
-        if (displays.size > 1 && session.extension == null) {
-            Action(Icons.Outlined.Monitor, stringResource(R.string.menu_displays), cell) { onPage(Page.DISPLAYS) }
-        }
-        if (!session.viewOnly) {
-            Action(Icons.Outlined.ContentPaste, stringResource(R.string.menu_clipboard), cell) { onPage(Page.CLIPBOARD) }
-            Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
-            Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
-            Action(Icons.Outlined.SportsEsports, gameKeysLabel(session.os), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
-            if (session.extension == null) {
-                Action(Icons.Outlined.Security, stringResource(R.string.cat_security), cell, active = privacy?.active == true || hostMuted) { onPage(Page.SECURITY) }
-            }
-            Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
-        }
-    }
-
-    HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
-
-    Surface(
-        onClick = onFiles,
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-    ) {
-        Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
         ) {
-            Icon(Icons.Outlined.FolderOpen, null, tint = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(12.dp))
-            Text(
-                stringResource(R.string.files_open),
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.weight(1f),
-            )
-            if (activeFileJobs > 0) {
-                androidx.compose.material3.Badge { Text("$activeFileJobs") }
-                Spacer(Modifier.width(8.dp))
+            Row(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                modes.forEach { (m, labelRes, enabled) ->
+                    val selected = mode == m
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .alpha(if (enabled) 1f else 0.4f)
+                            .clickable(enabled = enabled) { onMode(m) }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            stringResource(labelRes),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
-            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        if (!mobileHost) {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            ) {
+                Column {
+                    DrawerToggleItem(
+                        icon = Icons.Outlined.SportsEsports,
+                        title = stringResource(R.string.menu_game_keys_toggle),
+                        checked = gameOn,
+                        onToggle = { onToggleGameKeys() },
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                    DrawerToggleItem(
+                        icon = Icons.Outlined.Mouse,
+                        title = stringResource(R.string.menu_mouse_lock_short),
+                        checked = mouseLock,
+                        onToggle = { session.mouseLock.value = it },
+                    )
+                }
+            }
         }
     }
-    ToggleRow(
-        title = stringResource(R.string.av_sync),
-        desc = stringResource(R.string.av_sync_desc),
-        checked = avSyncOn,
-        enabled = audioOn,
-        onChange = session::setAvSync,
-    )
-}
 
-@Composable
-private fun gameKeysLabel(os: OsKind) = stringResource(
-    if (os == OsKind.ANDROID || os == OsKind.IOS) R.string.cat_on_screen_keys else R.string.menu_gaming,
-)
+    if (onFit != null) {
+        Spacer(Modifier.height(8.dp))
+        Surface(
+            onClick = onFit,
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        ) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.menu_fit), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Text(stringResource(R.string.menu_fit_desc), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
 
-@Composable
-private fun ModeCard(
-    icon: ImageVector,
-    title: String,
-    desc: String,
-    selected: Boolean,
-    modifier: Modifier,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val c = MaterialTheme.colorScheme
+    Spacer(Modifier.height(10.dp))
     Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) c.primaryContainer else c.surfaceContainerHigh,
-        border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, c.primary) else null,
-        modifier = modifier.alpha(if (enabled) 1f else 0.45f),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
     ) {
-        Column(Modifier.padding(14.dp)) {
-            Icon(icon, null, tint = if (selected) c.primary else c.onSurfaceVariant)
-            Spacer(Modifier.height(6.dp))
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(desc, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+        Column {
+            val resText = "${quality.fps} fps"
+            DrawerGroupRow(Icons.Outlined.HighQuality, stringResource(R.string.menu_display_quality), resText) {
+                onPage(Page.VIDEO)
+            }
+            if (!session.viewOnly && session.extension == null) {
+                HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                val secStatus = if (privacy?.active == true || hostMuted) stringResource(R.string.security_mode_overlay) else null
+                DrawerGroupRow(
+                    Icons.Outlined.Security,
+                    stringResource(R.string.menu_security_privacy),
+                    subtitle = null,
+                    highlight = privacy?.active == true || hostMuted,
+                ) { onPage(Page.SECURITY) }
+            }
+            if (!session.viewOnly) {
+                HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                DrawerGroupRow(Icons.Outlined.Mouse, stringResource(R.string.menu_peripherals_input)) {
+                    onPage(Page.PERIPHERALS)
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                DrawerGroupRow(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.menu_system_shortcuts)) {
+                    onPage(Page.SHORTCUTS)
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                DrawerGroupRow(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help)) {
+                    onPage(Page.HELP)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun Action(
+private fun QuickTile(
     icon: ImageVector,
     label: String,
-    modifier: Modifier,
+    modifier: Modifier = Modifier,
     active: Boolean = false,
-    enabled: Boolean = true,
     danger: Boolean = false,
+    badge: Int = 0,
     onClick: () -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
-    Column(
-        modifier
-            .padding(4.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 10.dp)
-            .alpha(if (enabled) 1f else 0.38f),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    val bg = when {
+        danger -> c.errorContainer
+        active -> c.primary
+        else -> c.surfaceContainerHigh
+    }
+    val fg = when {
+        danger -> c.error
+        active -> Color.White
+        else -> c.onSurface
+    }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = bg,
+        modifier = modifier,
     ) {
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(
-                    when {
-                        danger -> c.errorContainer
-                        active -> c.primaryContainer
-                        else -> c.surfaceContainerHighest
-                    },
-                ),
-            contentAlignment = Alignment.Center,
+        Column(
+            Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(icon, null, tint = if (danger) c.error else if (active) c.primary else c.onSurface)
+            Box {
+                Icon(icon, null, tint = fg, modifier = Modifier.size(20.dp))
+                if (badge > 0) {
+                    Badge(Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-4).dp)) {
+                        Text("$badge", fontSize = 9.sp)
+                    }
+                }
+            }
+            Spacer(Modifier.height(5.dp))
+            Text(label, fontSize = 11.sp, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Spacer(Modifier.height(6.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 2)
     }
 }
 
 @Composable
-private fun SubPage(title: String, onBack: () -> Unit, content: @Composable () -> Unit) {
-    Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back)) }
-        Text(title, style = MaterialTheme.typography.titleMedium)
+private fun DrawerToggleItem(
+    icon: ImageVector,
+    title: String,
+    checked: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .toggleable(checked, role = Role.Switch, onValueChange = onToggle)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = null)
     }
-    Spacer(Modifier.height(4.dp))
+}
+
+@Composable
+private fun DrawerGroupRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    highlight: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            icon,
+            null,
+            tint = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(19.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        if (subtitle != null) {
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(4.dp))
+        }
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun SubPage(title: String, onBack: () -> Unit, onClose: () -> Unit, content: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back)) }
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    Spacer(Modifier.height(6.dp))
     content()
 }
 
@@ -1406,10 +1795,21 @@ private fun VideoCategoryPage(
     session: RemoteSession,
     settings: Settings,
     onUpdate: ((Settings) -> Settings) -> Unit,
+    onDisplaySelected: () -> Unit,
 ) {
     val q by session.quality.collectAsState()
     val hello by session.hello.collectAsState()
     val encoder by session.encoder.collectAsState()
+    val audioOn by session.audioOn.collectAsState()
+    val avSyncOn by session.avSyncOn.collectAsState()
+    val displays by session.displays.collectAsState()
+
+    if (displays.size > 1 && session.extension == null) {
+        MenuSection(stringResource(R.string.menu_displays))
+        Displays(session, onDone = onDisplaySelected)
+        HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
+    }
+
     QualityControls(
         q = q,
         preferred = Codec.fromWire(settings.codec),
@@ -1427,6 +1827,13 @@ private fun VideoCategoryPage(
         )
     }
     ToggleRow(
+        title = stringResource(R.string.av_sync),
+        desc = stringResource(R.string.av_sync_desc),
+        checked = avSyncOn,
+        enabled = audioOn,
+        onChange = session::setAvSync,
+    )
+    ToggleRow(
         title = stringResource(R.string.show_stats),
         desc = stringResource(R.string.show_stats_desc),
         checked = settings.showStats,
@@ -1438,67 +1845,19 @@ private fun VideoCategoryPage(
     ) { v -> onUpdate { it.copy(autoRotate = v) } }
 }
 
-/** 鼠标与触控（锁定鼠标、本地光标、外接鼠标滚轮、屏幕双指滑动） */
+/** 外设与输入（本地光标、外接鼠标滚轮、屏幕双指滑动、手柄/游戏按键、键盘选项） */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MouseTouchCategoryPage(
+private fun PeripheralsCategoryPage(
     session: RemoteSession,
     os: OsKind,
-    touch: Boolean,
-    mode: UiMode,
     settings: Settings,
     debugTouchpadLog: Boolean,
     onDebugTouchpadLog: (Boolean) -> Unit,
-    onMode: (UiMode) -> Unit,
     onUpdate: ((Settings) -> Settings) -> Unit,
+    onEditGameLayout: (GameLayout) -> Unit,
+    onClose: () -> Unit,
 ) {
-    val mouseLock by session.mouseLock.collectAsState()
-    val mobileHost = isMobileHost(os)
-    val lockable = !mobileHost
-
-    Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        ModeCard(
-            Icons.Outlined.Mouse,
-            stringResource(R.string.mode_trackpad),
-            stringResource(R.string.mode_trackpad_short),
-            mode == UiMode.TRACKPAD,
-            Modifier.weight(1f),
-        ) { onMode(UiMode.TRACKPAD) }
-        ModeCard(
-            Icons.Outlined.TouchApp,
-            stringResource(R.string.mode_touch),
-            stringResource(if (mobileHost) R.string.mode_touch_phone_short else R.string.mode_touch_short),
-            mode == UiMode.TOUCH,
-            Modifier.weight(1f),
-        ) { onMode(UiMode.TOUCH) }
-        if (!mobileHost) {
-            ModeCard(
-                Icons.Outlined.Gesture,
-                stringResource(R.string.mode_native_touch),
-                stringResource(if (touch) R.string.mode_native_touch_short else R.string.mode_native_touch_unsupported),
-                mode == UiMode.NATIVE_TOUCH,
-                Modifier.weight(1f),
-                enabled = touch,
-            ) { onMode(UiMode.NATIVE_TOUCH) }
-        }
-    }
-    Spacer(Modifier.height(6.dp))
-    if (mode == UiMode.NATIVE_TOUCH && !mobileHost) {
-        Text(
-            stringResource(R.string.mode_native_touch_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-        )
-        return
-    }
-    if (lockable) {
-        ToggleRow(
-            title = stringResource(if (mouseLock) R.string.menu_mouse_lock_on else R.string.menu_mouse_lock_off),
-            desc = stringResource(R.string.menu_mouse_lock_desc),
-            checked = mouseLock,
-        ) { v -> session.mouseLock.value = v }
-    }
     ToggleRow(
         title = stringResource(R.string.local_cursor),
         desc = stringResource(R.string.local_cursor_desc),
@@ -1558,39 +1917,37 @@ private fun MouseTouchCategoryPage(
         checked = settings.touchScrollFling,
     ) { v -> onUpdate { it.copy(touchScrollFling = v) } }
 
+    if (os != OsKind.ANDROID && os != OsKind.IOS) {
+        GamepadSection(session, os)
+        MenuSection(stringResource(R.string.menu_gaming))
+        GamePage(
+            session.code,
+            onEdit = onEditGameLayout,
+            onClose = onClose,
+        )
+    } else {
+        MenuSection(stringResource(R.string.cat_on_screen_keys))
+        ToggleRow(
+            title = stringResource(R.string.nav_keys),
+            desc = stringResource(R.string.nav_keys_desc),
+            checked = settings.navKeys,
+        ) { v -> onUpdate { it.copy(navKeys = v) } }
+    }
+
+    MenuSection(stringResource(R.string.cat_keyboard))
+    ToggleRow(
+        title = stringResource(R.string.double_tap_keyboard),
+        desc = stringResource(R.string.double_tap_keyboard_desc),
+        checked = settings.doubleTapKeyboard,
+    ) { v -> onUpdate { it.copy(doubleTapKeyboard = v) } }
+    if (os == OsKind.MAC) SwapCtrlCommand(session)
+
     HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
     ToggleRow(
         title = stringResource(R.string.touchpad_debug_log),
         desc = stringResource(R.string.touchpad_debug_log_desc),
         checked = debugTouchpadLog,
     ) { v -> onDebugTouchpadLog(v) }
-}
-
-/** 键盘与输入（双击浮标开关键盘、Mac 互换 Ctrl/⌘、快捷键/系统操作） */
-@Composable
-private fun KeyboardCategoryPage(
-    session: RemoteSession,
-    os: OsKind,
-    actions: List<SystemAction>,
-    settings: Settings,
-    onUpdate: ((Settings) -> Settings) -> Unit,
-    onSendCombo: (List<String>) -> Unit,
-    onSendAction: (SystemAction) -> Unit,
-) {
-    ToggleRow(
-        title = stringResource(R.string.double_tap_keyboard),
-        desc = stringResource(R.string.double_tap_keyboard_desc),
-        checked = settings.doubleTapKeyboard,
-    ) { v -> onUpdate { it.copy(doubleTapKeyboard = v) } }
-
-    MenuSection(stringResource(R.string.menu_shortcuts))
-    if (actions.isNotEmpty()) {
-        SystemActions(actions, onSendAction)
-    } else {
-        if (os == OsKind.MAC) SwapCtrlCommand(session)
-        Shortcuts(os, onSendCombo)
-    }
-
 }
 
 /**

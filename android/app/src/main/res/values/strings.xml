@@ -843,4 +843,32 @@
     <string name="files_root_downloads">Downloads</string>
     <string name="files_root_home">Home</string>
     <string name="files_disconnect">Disconnect</string>
+
+    <!-- Mobile UI Redesign -->
+    <string name="tab_devices">My devices</string>
+    <string name="tab_assist">Remote assist</string>
+    <string name="devices_online_group">Online devices (%1$d)</string>
+    <string name="devices_offline_group">Offline devices (%1$d)</string>
+    <string name="device_status_online">Online</string>
+    <string name="device_status_offline">Offline</string>
+    <string name="device_offline_hint">Device is offline. You can connect once it comes online.</string>
+    <string name="devices_empty_go_assist">Go to Remote Assist</string>
+    <string name="assist_connect_new">Connect to a new device</string>
+    <string name="assist_share_this">Share this device</string>
+    <string name="rail_ops">Controls</string>
+    <string name="rail_keyboard">Keyboard</string>
+    <string name="rail_files">Files</string>
+    <string name="rail_desktop">Desktop</string>
+    <string name="rail_windows">Windows</string>
+    <string name="rail_display_badge">D%1$d/%2$d</string>
+    <string name="rail_display_switched">Switched to Display %1$d</string>
+    <string name="menu_exit_remote">Exit</string>
+    <string name="menu_rotate">Rotate</string>
+    <string name="menu_sound">Sound</string>
+    <string name="menu_display_quality">Display &amp; quality</string>
+    <string name="menu_security_privacy">Security &amp; privacy</string>
+    <string name="menu_peripherals_input">Peripherals &amp; input</string>
+    <string name="menu_system_shortcuts">System shortcuts</string>
+    <string name="menu_game_keys_toggle">On-screen keys</string>
+    <string name="menu_mouse_lock_short">Mouse lock</string>
 </resources>
