@@ -49,7 +49,9 @@ export type ToWorker =
   /** 声音时钟：被控端 hostUs 采集的声音在 at（performance.timeOrigin 时基的绝对时间，毫秒）被听到 */
   | { t: "clock"; id: number; hostUs: number; at: number; appliedMs: number }
   /** 主线程要关键帧（例如刚切回这个会话）：每一路 */
-  | { t: "keyframe"; id: number };
+  | { t: "keyframe"; id: number }
+  /** 截取第 0 路当前画面的缩略图 */
+  | { t: "thumb"; id: number };
 
 /** Worker → 主线程 */
 export type FromWorker =
@@ -66,7 +68,8 @@ export type FromWorker =
   /** 约每秒一次：平均解码耗时（最慢的一路）、音画同步 */
   | { t: "stats"; id: number; decodeMs: number; sync: AvSyncStats }
   /** 被控端复制的文件的一块（回答 remoteRead 的 req）：err 是 FileError 的编号，0xffffffff 是没有错误 */
-  | { t: "fileData"; req: number; err: number; data: Uint8Array };
+  | { t: "fileData"; req: number; err: number; data: Uint8Array }
+  | { t: "thumb"; id: number; blob: Blob };
 
 /** 服务 → 控制台的二进制消息里，这个通道号是剪贴板里的文件的内容（见 console.rs 的 FILE_CHANNEL） */
 const FILE_CHANNEL = 0xffffffff;
@@ -381,6 +384,14 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     case "layout":
       view.screens.get(m.stream)?.video.setLayout(m.area, m.enhance);
       return;
+    case "thumb": {
+      const screen = view.screens.get(0);
+      if (!screen) return;
+      void screen.video.captureThumb().then((blob) => {
+        if (blob) post({ t: "thumb", id: m.id, blob });
+      });
+      return;
+    }
   }
 };
 

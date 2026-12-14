@@ -101,7 +101,10 @@ use airhand_proto::session::{
     ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT, PrivacyMode,
     QualitySettings, StreamView, sanitize_privacy_preset,
 };
-use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
+use airhand_proto::signal::{
+    ClientMsg, PresenceTarget, PresenceUpdate, ResumeToken, ServerMsg, SessionGrant,
+    connect_outcome,
+};
 use airhand_proto::terminal::{MAX_INPUT, Resume, TermRequest, TermSize};
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
 use anyhow::{Result, anyhow};
@@ -197,6 +200,9 @@ pub enum Frontend {
 
 /// 服务器通知：控制码为 `code` 的被控端重新上线了，在等它的会话（[`Problem::HostOffline`]）现在重连
 pub type HostOnline = Arc<dyn Fn(u32) + Send + Sync>;
+
+/// 服务器推送：已订阅设备的实时在线状态变更
+pub type PresenceHandler = Arc<dyn Fn(Vec<PresenceUpdate>) + Send + Sync>;
 
 /// 界面对一个会话的操作。JSON：`{"cmd": "input", "sid": 1, "events": [{"type": "releaseAll"}]}`，三种界面一样
 /// （桌面版和网页版经 WebSocket，见 [`crate::console`]；Android 经 JNI）。
@@ -622,6 +628,8 @@ struct Inner {
     next_req: AtomicU32,
     next_sid: AtomicU32,
     host_online: HostOnline,
+    presence_handler: Mutex<Option<PresenceHandler>>,
+    watched_presence: Mutex<Vec<PresenceTarget>>,
 }
 
 pub struct ControllerService {
@@ -664,9 +672,24 @@ impl ControllerService {
             next_req: AtomicU32::new(0),
             next_sid: AtomicU32::new(0),
             host_online,
+            presence_handler: Mutex::default(),
+            watched_presence: Mutex::default(),
         });
         let task = rt.spawn(run(inner.clone(), report));
         Self { inner, task }
+    }
+
+    /// 设置设备在线状态变更回调
+    pub fn set_presence_handler(&self, cb: PresenceHandler) {
+        *self.inner.presence_handler.lock().unwrap() = Some(cb);
+    }
+
+    /// 订阅一组已保存设备的在线状态（连接期间自动保持与重连后重发）
+    pub fn watch_presence(&self, targets: Vec<PresenceTarget>) {
+        *self.inner.watched_presence.lock().unwrap() = targets.clone();
+        if let Some(live) = self.inner.live.lock().unwrap().clone() {
+            let _ = live.tx.try_send(ClientMsg::WatchPresence { targets });
+        }
     }
 
     /// 连接控制码为 `code` 的被控端（用户输入的样子，允许空格 / 短横线）。
@@ -1343,6 +1366,12 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     let pending: Pending = Arc::default();
     // 被控端的通道、数据报按会话 ID 交给会话（见模块说明的"通道和数据报"）
     let (router, _router): (_, OwnedTask<()>) = Router::start(&sig.conn);
+    let initial_watch = inner.watched_presence.lock().unwrap().clone();
+    if !initial_watch.is_empty() {
+        let _ = tx.try_send(ClientMsg::WatchPresence {
+            targets: initial_watch,
+        });
+    }
     *inner.live.lock().unwrap() = Some(Live {
         conn: sig.conn.clone(),
         endpoint: sig.endpoint.clone(),
@@ -1380,6 +1409,12 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
                 ServerMsg::HostOnline { code } => {
                     info!(code, "a host we were waiting for is back");
                     (inner.host_online)(code);
+                }
+                ServerMsg::Presence { updates } => {
+                    let cb = inner.presence_handler.lock().unwrap().clone();
+                    if let Some(cb) = cb {
+                        cb(updates);
+                    }
                 }
                 other => warn!("ignoring server message: {other:?}"),
             }

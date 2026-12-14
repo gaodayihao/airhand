@@ -1,6 +1,6 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭窗口（先确认）、对本机的操作、全屏。
 import { api, toProblem, type ExtensionResolution, type HostAction, type QualitySettings, type SavedDevice } from "./api";
-import { extensionResolution, screenResolution } from "./connection-form";
+import { extensionResolution, requestsPairing, screenResolution } from "./connection-form";
 import * as devices from "./devices";
 import type { FileSession } from "./files_session";
 import { OS } from "./platform";
@@ -119,6 +119,7 @@ function failConnect(e: unknown) {
   pending?.session?.dispose();
   pending = null;
   store.patchDraft({ busy: false, error, pairing: "" });
+  if (requestsPairing(error.kind)) store.setHomeSection("assist");
 }
 
 /**
@@ -286,7 +287,12 @@ function rememberInputSettings(s: RemoteSession) {
 
 export const renameDevice = (code: string, name: string) =>
   setDevices(devices.renameDevice(store.get().devices, code, name));
-export const forgetDevice = (code: string) => setDevices(devices.forgetDevice(store.get().devices, code));
+export const setDeviceQuality = (code: string, quality: QualitySettings) =>
+  setDevices(devices.patchDevice(store.get().devices, code, { quality }));
+export const forgetDevice = (code: string) => {
+  setDevices(devices.forgetDevice(store.get().devices, code));
+  store.removeDeviceThumb(code);
+};
 export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevice(store.get().devices, d));
 
 /** 等正在保存的存完（关闭窗口之前） */

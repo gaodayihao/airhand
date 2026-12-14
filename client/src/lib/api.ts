@@ -350,6 +350,16 @@ export interface SavedDevice {
  */
 export type ResumeToken = number[];
 
+export interface PresenceTarget {
+  code: string;
+  resume: ResumeToken;
+}
+
+export interface PresenceUpdate {
+  code: string;
+  online: boolean;
+}
+
 export interface SessionInfo {
   sid: number;
   code: string;
@@ -871,6 +881,10 @@ export interface Backend {
   ): Promise<SessionInfo>;
   /** 在等的被控端（connect 返回过 hostOffline）重新上线了，参数是控制码（数字）。返回取消订阅的函数 */
   onHostOnline(cb: (code: number) => void): () => void;
+  /** 订阅已保存设备的在线状态 */
+  watchPresence?(targets: PresenceTarget[]): void;
+  /** 服务器推送的设备在线状态变更 */
+  onPresence?(cb: (updates: PresenceUpdate[]) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */
   command(c: Command): Promise<void>;
   /** 读取本机剪贴板文本（用于"作为按键输入"） */

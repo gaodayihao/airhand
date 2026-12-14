@@ -58,9 +58,22 @@ function shortcut(e: KeyboardEvent): boolean {
 function Main() {
   const view = useStore((s) => s.view);
   const sessions = useStore((s) => s.sessions);
+  const devices = useStore((s) => s.devices);
+  const serverState = useStore((s) => s.server.state);
   const immersive = useStore((s) => s.immersive);
   const captureSystemKeys = useStore((s) => s.captureSystemKeys);
   const confirm = useStore((s) => s.confirm);
+
+  useEffect(() => {
+    if (serverState !== "connected") {
+      store.clearPresence();
+      return;
+    }
+    const targets = devices
+      .filter((d): d is typeof d & { resume: number[] } => Array.isArray(d.resume) && d.resume.length === 16)
+      .map((d) => ({ code: d.code, resume: d.resume }));
+    api.watchPresence?.(targets);
+  }, [devices, serverState]);
 
   useEffect(() => {
     void api.keyboardHook?.setEnabled(captureSystemKeys && confirm === null);
@@ -83,6 +96,7 @@ function Main() {
     void supportedDecoders().then(store.setDecoders);
     const unStatus = api.onServerStatus(store.setServer);
     const unOnline = api.onHostOnline(store.hostOnline);
+    const unPresence = api.onPresence?.(store.setPresence);
     // 关闭窗口（标题栏的关闭按钮、任务栏、Alt+F4、macOS 的红灯）：有会话时先确认
     const unClose = api.frame?.onCloseRequested(allowClose);
     const onKey = (e: KeyboardEvent) => {
@@ -124,6 +138,7 @@ function Main() {
     return () => {
       unStatus();
       unOnline();
+      unPresence?.();
       unLang();
       unHost?.();
       unUpdate?.();

@@ -2490,3 +2490,75 @@ async fn video_takes_the_direct_path_and_falls_back_to_the_relay() {
     assert!(frames > 100, "{frames}");
     drop(svc);
 }
+
+#[tokio::test]
+async fn presence_tracks_host_lifecycle_and_rejects_unverified_tokens() {
+    use airhand_proto::signal::PresenceTarget;
+
+    let (broker, cfg) = start().await;
+    let (host, id) = register(&cfg, None).await;
+    let code = id.code;
+
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let token = ask(&mut ctrl, 1, code, None).await.unwrap().resume;
+
+    // 订阅目标包含有效凭证 + 伪造凭证（伪造的必须被静默忽略，不回快照也不通知）
+    write_msg(
+        &mut ctrl.send,
+        &ClientMsg::WatchPresence {
+            targets: vec![
+                PresenceTarget {
+                    code,
+                    resume: token,
+                },
+                PresenceTarget {
+                    code: 999_999,
+                    resume: [0x55; 16],
+                },
+            ],
+        },
+    )
+    .await
+    .unwrap();
+
+    match next(&mut ctrl).await {
+        ServerMsg::Presence { updates } => {
+            assert_eq!(updates.len(), 1);
+            assert_eq!(updates[0].code, code);
+            assert!(updates[0].online);
+        }
+        other => panic!("expected Presence snapshot, got {other:?}"),
+    }
+
+    // 被控端掉线：立即推送 online = false
+    host.conn.close(VarInt::from_u32(0), b"");
+    wait_until("the host is gone", || broker.stats().hosts == 0).await;
+    drop(host);
+    match next(&mut ctrl).await {
+        ServerMsg::Presence { updates } => {
+            assert_eq!(updates.len(), 1);
+            assert_eq!(updates[0].code, code);
+            assert!(!updates[0].online);
+        }
+        other => panic!("expected offline Presence push, got {other:?}"),
+    }
+
+    // 被控端重连上线：立即推送 online = true
+    let (_host2, _again) = register(&cfg, Some(id)).await;
+    match next(&mut ctrl).await {
+        ServerMsg::Presence { updates } => {
+            assert_eq!(updates.len(), 1);
+            assert_eq!(updates[0].code, code);
+            assert!(updates[0].online);
+        }
+        other => panic!("expected online Presence push, got {other:?}"),
+    }
+
+    // 控制端断开后清理订阅
+    ctrl.conn.close(VarInt::from_u32(0), b"");
+    drop(ctrl);
+    wait_until("presence watchers cleaned up", || {
+        broker.presence.lock().is_empty()
+    })
+    .await;
+}

@@ -168,6 +168,31 @@ pub enum ClientMsg {
         #[cbor(n(0), with = "minicbor::bytes")]
         secret: [u8; 16],
     },
+    /// 控制端订阅已保存设备的在线状态（每项带重连凭证，防止无凭证枚举控制码）。
+    /// 每次发送替换该控制端连接上一次的订阅列表。
+    #[n(5)]
+    WatchPresence {
+        #[n(0)]
+        targets: Vec<PresenceTarget>,
+    },
+}
+
+/// 订阅单个设备的在线状态
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct PresenceTarget {
+    #[n(0)]
+    pub code: u32,
+    #[cbor(n(1), with = "minicbor::bytes")]
+    pub resume: ResumeToken,
+}
+
+/// 单个设备的在线状态变更 / 初始快照
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct PresenceUpdate {
+    #[n(0)]
+    pub code: u32,
+    #[n(1)]
+    pub online: bool,
 }
 
 /// 重连凭证（见模块说明）。对客户端来说是不透明的，原样带回即可
@@ -229,6 +254,12 @@ pub enum ServerMsg {
     Rekeyed {
         #[cbor(n(0), with = "minicbor::bytes")]
         secret: [u8; 16],
+    },
+    /// 已订阅设备的实时在线状态（首次订阅立即返回当前状态，随后在上线/下线时推送）。
+    #[n(6)]
+    Presence {
+        #[n(0)]
+        updates: Vec<PresenceUpdate>,
     },
 }
 
@@ -343,5 +374,42 @@ mod tests {
             connect_outcome(grant, error).unwrap_err(),
             ConnectError::Unknown(40)
         );
+    }
+
+    #[test]
+    fn presence_messages_roundtrip() {
+        let req = ClientMsg::WatchPresence {
+            targets: vec![PresenceTarget {
+                code: 685_811,
+                resume: [7u8; 16],
+            }],
+        };
+        let wire = minicbor::to_vec(&req).unwrap();
+        let back: ClientMsg = minicbor::decode(&wire).unwrap();
+        assert!(matches!(
+            back,
+            ClientMsg::WatchPresence { ref targets }
+                if targets.len() == 1 && targets[0].code == 685_811 && targets[0].resume == [7u8; 16]
+        ));
+
+        let resp = ServerMsg::Presence {
+            updates: vec![
+                PresenceUpdate {
+                    code: 685_811,
+                    online: true,
+                },
+                PresenceUpdate {
+                    code: 966_998,
+                    online: false,
+                },
+            ],
+        };
+        let wire = minicbor::to_vec(&resp).unwrap();
+        let back: ServerMsg = minicbor::decode(&wire).unwrap();
+        assert!(matches!(
+            back,
+            ServerMsg::Presence { ref updates }
+                if updates.len() == 2 && updates[0].online && !updates[1].online
+        ));
     }
 }

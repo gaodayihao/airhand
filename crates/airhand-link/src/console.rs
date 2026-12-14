@@ -75,6 +75,7 @@ use airhand_proto::fs::{
     FileRateLimit, FsConflict, FsEntry, FsError, FsRequest, FsRoot, FsTransferState,
     TransferDirection,
 };
+use airhand_proto::signal::{PresenceTarget, ResumeToken};
 
 /// 控制台发来的单条消息上限（剪贴板文本最多 1 MiB，JSON 转义后可能变大）
 pub const MAX_MESSAGE: usize = 4 << 20;
@@ -219,6 +220,20 @@ fn file_message(req: u32, r: Result<&[u8], FileError>) -> Bytes {
     Bytes::from(b)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsolePresenceTarget {
+    code: String,
+    resume: ResumeToken,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsolePresenceUpdate {
+    code: String,
+    online: bool,
+}
+
 /// 控制台 → 服务的命令
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -324,6 +339,10 @@ pub enum Call {
         sid: u32,
         limit: FileRateLimit,
     },
+    /// 订阅已保存设备的在线状态
+    WatchPresence {
+        targets: Vec<ConsolePresenceTarget>,
+    },
     /// 对会话的操作（输入、画质……）
     #[serde(untagged)]
     Session(Command),
@@ -357,6 +376,9 @@ pub enum Out<'a> {
     },
     HostOnline {
         code: u32,
+    },
+    Presence {
+        updates: Vec<ConsolePresenceUpdate>,
     },
     /// 被控端要控制台这边复制的文件：列出目录（答 `fileListed`）
     FileList {
@@ -449,14 +471,28 @@ where
             let _ = out.json(&Out::HostOnline { code });
         })
     };
+    let svc = Arc::new(ControllerService::start(
+        setup.link,
+        Handle::current(),
+        report,
+        host_online,
+        setup.identity,
+    ));
+    {
+        let out = out.clone();
+        svc.set_presence_handler(Arc::new(move |updates| {
+            let updates: Vec<ConsolePresenceUpdate> = updates
+                .into_iter()
+                .map(|u| ConsolePresenceUpdate {
+                    code: format!("{:06}", u.code),
+                    online: u.online,
+                })
+                .collect();
+            let _ = out.json(&Out::Presence { updates });
+        }));
+    }
     let mut console = Console {
-        svc: Arc::new(ControllerService::start(
-            setup.link,
-            Handle::current(),
-            report,
-            host_online,
-            setup.identity,
-        )),
+        svc,
         local: Arc::new(LocalLink {
             out: out.clone(),
             next: std::sync::atomic::AtomicU32::new(1),
@@ -1232,6 +1268,19 @@ impl Console {
                     req: FsRequest::SetRateLimit { limit },
                 })
                 .map(|()| Value::Null),
+            Call::WatchPresence { targets } => {
+                let parsed = targets
+                    .into_iter()
+                    .filter_map(|t| {
+                        airhand_proto::parse_code(&t.code).map(|code| PresenceTarget {
+                            code,
+                            resume: t.resume,
+                        })
+                    })
+                    .collect();
+                self.svc.watch_presence(parsed);
+                Ok(Value::Null)
+            }
             Call::Session(c) => self.svc.command(c).map(|()| Value::Null),
         };
         self.out.reply(req.id, result);

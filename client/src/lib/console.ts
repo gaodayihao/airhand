@@ -20,6 +20,8 @@ import type {
   FsRoot,
   LocalDirPage,
   LocalFsProgress,
+  PresenceTarget,
+  PresenceUpdate,
   Problem,
   ServerState,
   SessionEvent,
@@ -48,6 +50,8 @@ export interface ViewOutput {
   recovered(): void;
   /** 约每秒一次：平均解码耗时、音画同步 */
   stats(decodeMs: number, sync: AvSyncStats): void;
+  /** Worker 截取的设备封面缩略图 */
+  onThumb?(blob: Blob): void;
 }
 
 /** 主线程对一个会话的画面（在 Worker 里）的操作 */
@@ -67,6 +71,8 @@ export interface MediaView {
   addCanvas(stream: number, canvas: HTMLCanvasElement, firstSeq?: number): void;
   /** 第 stream 路画面怎么显示：显示区域（设备像素；null = 1:1 显示）、画面增强的强度（见 enhance.ts） */
   setLayout(stream: number, area: Area | null, enhance: EnhanceLevel): void;
+  /** 请求 Worker 截取当前画面缩略图 */
+  requestThumb?(): void;
   /** 会话关掉了 */
   dispose(): void;
 }
@@ -81,7 +87,9 @@ type Incoming =
   /** 读一块（二进制地答 `3 | req | 错误 | 数据`） */
   | { type: "fileRead"; req: number; path: string[]; offset: number; len: number }
   /** 桌面控制端本地文件落盘实时进度 */
-  | ({ type: "localFsProgress" } & LocalFsProgress);
+  | ({ type: "localFsProgress" } & LocalFsProgress)
+  /** 已订阅设备的实时在线状态 */
+  | { type: "presence"; updates: PresenceUpdate[] };
 
 /** 二进制消息的类型：这里复制的文件的内容（console.rs 的 BINARY_FILE） */
 const BINARY_FILE = 3;
@@ -123,9 +131,11 @@ export class ConsoleLink {
   private openWaiters: (() => void)[] = [];
   private chans = new Map<number, Chan>();
   private views = new Map<number, ViewOutput>();
+  private dyingThumbs = new Map<number, (blob: Blob) => void>();
   private status: ServerState = { state: "connecting" };
   private statusListeners = new Set<(s: ServerState) => void>();
   private onlineListeners = new Set<(code: number) => void>();
+  private presenceListeners = new Set<(updates: PresenceUpdate[]) => void>();
   private localFsProgressListeners = new Set<(ev: LocalFsProgress) => void>();
   /** 到控制端服务的往返时间（毫秒，平滑后） */
   private rtt: number | null = null;
@@ -267,6 +277,12 @@ export class ConsoleLink {
       case "stats":
         this.views.get(m.id)?.stats(m.decodeMs, m.sync);
         return;
+      case "thumb": {
+        const cb = this.views.get(m.id)?.onThumb ?? this.dyingThumbs.get(m.id);
+        this.dyingThumbs.delete(m.id);
+        cb?.(m.blob);
+        return;
+      }
       case "fileData": {
         const r = this.reads.get(m.req);
         if (!r) return;
@@ -313,6 +329,9 @@ export class ConsoleLink {
         return;
       case "localFsProgress":
         for (const l of this.localFsProgressListeners) l(msg);
+        return;
+      case "presence":
+        for (const l of this.presenceListeners) l(msg.updates);
         return;
     }
   }
@@ -395,6 +414,16 @@ export class ConsoleLink {
     return () => void this.onlineListeners.delete(cb);
   }
 
+  watchPresence(targets: PresenceTarget[]): void {
+    if (!this.connected) return;
+    void this.notify({ cmd: "watchPresence", targets } as unknown as Command).catch(() => {});
+  }
+
+  onPresence(cb: (updates: PresenceUpdate[]) => void): () => void {
+    this.presenceListeners.add(cb);
+    return () => void this.presenceListeners.delete(cb);
+  }
+
   view(canvas: HTMLCanvasElement, out: ViewOutput): MediaView {
     const id = this.nextView++;
     const offscreen = canvas.transferControlToOffscreen();
@@ -414,7 +443,15 @@ export class ConsoleLink {
         this.post({ t: "canvas", id, stream, canvas: offscreen, firstSeq }, [offscreen]);
       },
       setLayout: (stream, area, enhance) => this.post({ t: "layout", id, stream, area, enhance }),
+      requestThumb: () => this.post({ t: "thumb", id }),
       dispose: () => {
+        if (out.onThumb) {
+          const cb = out.onThumb;
+          this.dyingThumbs.set(id, cb);
+          setTimeout(() => {
+            if (this.dyingThumbs.get(id) === cb) this.dyingThumbs.delete(id);
+          }, 5000);
+        }
         this.views.delete(id);
         this.post({ t: "drop", id });
       },

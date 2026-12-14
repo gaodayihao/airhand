@@ -80,6 +80,40 @@ export class VideoPlayer {
     this.last = null;
   }
 
+  /** 从最近解码的画面截取缩略图（在 Worker 里直接读 VideoFrame，不受 OffscreenCanvas 移交限制） */
+  async captureThumb(maxW = 480, maxH = 270): Promise<Blob | null> {
+    const frame = this.last;
+    if (!frame || typeof OffscreenCanvas === "undefined") return null;
+    const fw = frame.displayWidth;
+    const fh = frame.displayHeight;
+    if (fw <= 0 || fh <= 0) return null;
+    const scale = Math.min(maxW / fw, maxH / fh, 1);
+    const w = Math.max(1, Math.round(fw * scale));
+    const h = Math.max(1, Math.round(fh * scale));
+    const out = new OffscreenCanvas(w, h);
+    const ctx = out.getContext("2d", { alpha: false });
+    if (!ctx) return null;
+    try {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(frame, 0, 0, w, h);
+    } catch {
+      return null;
+    }
+    try {
+      const webp = await out.convertToBlob({ type: "image/webp", quality: 0.68 });
+      if (webp.size > 0) return webp;
+    } catch {
+      // 回退到 JPEG
+    }
+    try {
+      const jpeg = await out.convertToBlob({ type: "image/jpeg", quality: 0.72 });
+      return jpeg.size > 0 ? jpeg : null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * 画面怎么显示：显示区域 `area`（设备像素；null = 1:1 显示）、增强的强度（off = 不增强，由浏览器缩放）。
    * 变了就用最后一帧马上重画（画面静止时被控端不再发新的帧）

@@ -408,3 +408,70 @@ export const IconHardDrive = (p: P) =>
       <path d="M3.5 14h17M7.5 16.5h.01M10.5 16.5h.01" />
     </>,
   );
+/** 置顶图钉 */
+export const IconPin = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M12 17v5" />
+      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+    </>,
+  );
+/** 更多操作（三点） */
+export const IconMore = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="12" cy="5.5" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="18.5" r="1.3" fill="currentColor" stroke="none" />
+    </>,
+  );
+/** 播放 / 连接三角 */
+export const IconPlay = ({ size = 18, ...rest }: P) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden {...rest}>
+    <polygon points="6.5 4 20 12 6.5 20 6.5 4" />
+  </svg>
+);
+/** Windows 图标 */
+export const IconWindows = ({ size = 18, ...rest }: P) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden {...rest}>
+    <path d="M3 5.5 10.5 4.4v7.1H3V5.5Zm8.6-1.3L21 2.8v8.7h-9.4V4.2ZM3 12.6h7.5v7.1L3 18.6v-6Zm8.6 0H21v8.7l-9.4-1.4v-7.3Z" />
+  </svg>
+);
+/** macOS / Apple 图标 */
+export const IconApple = ({ size = 18, ...rest }: P) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden {...rest}>
+    <path d="M16.5 12.6c0-2.1 1.7-3.1 1.8-3.2-1-1.4-2.5-1.6-3-1.7-1.3-.1-2.5.8-3.1.8-.6 0-1.6-.8-2.7-.7-1.4 0-2.7.8-3.4 2.1-1.5 2.6-.4 6.4 1 8.4.7 1 1.5 2.1 2.6 2.1 1 0 1.4-.7 2.7-.7s1.6.7 2.7.7c1.1 0 1.9-1 2.5-2 .8-1.2 1.1-2.3 1.1-2.4-.1 0-2.2-.8-2.2-3.4ZM14.4 6.2c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6 1 .1 2-.5 2.5-1.2Z" />
+  </svg>
+);
+/** Android / 手机图标 */
+export const IconPhone = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="6" y="2.5" width="12" height="19" rx="2.4" />
+      <path d="M10.5 18.2h3" />
+    </>,
+  );
+/** Linux 终端机图标 */
+export const IconLinux = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2.4" />
+      <path d="M7.5 9.5 10.5 12l-3 2.5M12.5 14.5h4" />
+    </>,
+  );
+/** 远程协助图标 */
+export const IconAssist = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="m16 18 4-4-4-4" />
+      <path d="M20 14H9a4 4 0 0 1-4-4V5" />
+      <circle cx="5" cy="5" r="2" />
+    </>,
+  );
+/** 侧栏菜单图标 */
+export const IconMenu = (p: P) => base(p, <path d="M4 6.5h16M4 12h16M4 17.5h16" />);

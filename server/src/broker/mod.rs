@@ -80,7 +80,7 @@ mod tokens;
 
 use limits::{Limiter, limiter_key};
 use lock::{Rank, Ranked};
-use registry::{HostConn, HostEntry, Reserved, Waiter};
+use registry::{HostConn, HostEntry, PresenceWatcher, Reserved, Waiter};
 use relay::Session;
 
 /// 握手、等第一条消息、等会话头最多等这么久
@@ -156,6 +156,8 @@ pub struct Broker {
     bindings: Ranked<Bindings>,
     /// 控制码 → 等它上线的控制端
     waiters: Ranked<HashMap<u32, Vec<Waiter>>>,
+    /// 控制码 → 订阅它在线状态的控制端
+    presence: Ranked<HashMap<u32, Vec<PresenceWatcher>>>,
     /// 猜错控制码（按 [`limiter_key`]）
     failures: Limiter,
     /// 批准了的连接请求（按 [`limiter_key`] 和控制码）
@@ -203,6 +205,7 @@ impl Broker {
             sessions: Ranked::default_with(Rank::Sessions),
             bindings: Ranked::new(Rank::Bindings, bindings),
             waiters: Ranked::default_with(Rank::Waiters),
+            presence: Ranked::default_with(Rank::Presence),
             failures: Limiter::new(Rank::Failures, limits::FAIL_WINDOW),
             connects: Limiter::new(Rank::Connects, limits::CONNECT_WINDOW),
             new_codes: Limiter::new(Rank::NewCodes, limits::NEW_CODE_WINDOW),

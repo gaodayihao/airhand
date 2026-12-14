@@ -62,6 +62,7 @@ import { bestCodec, codecUsable } from "./codec";
 import type { MediaView } from "./console";
 import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
+import { blobToDataUrl } from "./home-prefs";
 import { store } from "./store";
 import { fitSize, viewMaxShort } from "./fit";
 import { renderPlan, type Area, type EnhanceLevel } from "./enhance";
@@ -297,6 +298,8 @@ export class RemoteSession implements GamepadTarget {
   /** 最近一次开始连接、最近一次收到对方上线通知的时刻 */
   private attemptAt = 0;
   private onlineAt = -1;
+  private thumbAt = -Infinity;
+  private thumbTimer: number | undefined;
 
 
   // 声音：解码在 Worker 里，解出来的直接交给音频线程
@@ -404,10 +407,21 @@ export class RemoteSession implements GamepadTarget {
       undecodable: (codec) => this.onUndecodable(codec),
       recovered: () => {
         if (this.notice?.kind === "h264Undecodable") { this.notice = null; this.emit(); }
+        if (!this.application && this.thumbAt === -Infinity && this.thumbTimer === undefined) {
+          this.thumbTimer = window.setTimeout(() => {
+            this.thumbTimer = undefined;
+            this.maybeSaveThumbnail(true);
+          }, 2000);
+        }
       },
       stats: (decodeMs, sync) => {
         this.decodeMs = decodeMs;
         this.videoSync = sync;
+      },
+      onThumb: (blob) => {
+        void blobToDataUrl(blob).then((url) => {
+          if (url) store.setDeviceThumb(this.code, url);
+        });
       },
     });
     this.input = this.newInput(
@@ -754,7 +768,18 @@ export class RemoteSession implements GamepadTarget {
     this.retryNow();
   }
 
+  private maybeSaveThumbnail(force = false) {
+    if (this.disposed || this.state !== "live" || this.application) return;
+    const now = performance.now();
+    if (!force && now - this.thumbAt < 30_000) return;
+    this.thumbAt = now;
+    this.view.requestThumb?.();
+  }
+
   dispose() {
+    clearTimeout(this.thumbTimer);
+    this.thumbTimer = undefined;
+    this.maybeSaveThumbnail(true);
     this.disposed = true;
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);
@@ -1543,6 +1568,7 @@ export class RemoteSession implements GamepadTarget {
   /** 不可见（例如切到其它会话）时降帧率和码率，节省带宽 */
   setVisible(v: boolean) {
     if (this.visible === v) return;
+    if (!v) this.maybeSaveThumbnail(false);
     this.visible = v;
     this.pushSettings();
     if (v) this.view.requestKeyframe();

@@ -2,10 +2,11 @@
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import { api, type AppInfo, type Codec, type ExtensionResolution, type HostState, type PrivacyMode, type Problem, type QualitySettings, type SavedDevice, type SecurityPrefs, type ServerState, type UpdateStatus } from "./api";
+import { api, type AppInfo, type Codec, type ExtensionResolution, type HostState, type PresenceUpdate, type PrivacyMode, type Problem, type QualitySettings, type SavedDevice, type SecurityPrefs, type ServerState, type UpdateStatus } from "./api";
 import type { ResolutionDraft } from "./connection-form";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
+import { loadDeviceThumbs, loadPinnedCodes, removeDeviceThumb, saveDeviceThumb, savePinnedCodes, togglePinnedCode } from "./home-prefs";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import { DEFAULT_PRIVACY_PRESET, parsePreferredMode, parsePrivacyPreset, type PrivacyPresetId } from "./privacy";
@@ -20,8 +21,11 @@ export type Session = RemoteSession | TerminalSession | FileSession;
 /** 桌面会话（多屏总览、弹出窗口、画面的设置只管它们） */
 export const isDesktop = (s: Session): s is RemoteSession => s.kind === "desktop";
 
-/** "home" = 主页（本机 + 连接 + 我的设备），"grid" = 多屏总览，"settings" = 设置，其余为会话 id */
+/** "home" = 主页（侧栏 + 设备详情 / 全部设备 / 远程协助），"grid" = 多屏总览，"settings" = 设置，其余为会话 id */
 export type View = "home" | "grid" | "settings" | string;
+
+/** 主页右栏的视图：auto 会在有保存设备时显示设备详情、无设备时显示远程协助/连接新设备 */
+export type HomeSection = "auto" | "detail" | "grid" | "assist";
 
 /** 设置页的各部分 */
 export type SettingsSection = "general" | "host" | "server" | "updates" | "about";
@@ -74,6 +78,11 @@ interface State {
   draft: Draft;
   /** 每次要求把键盘放到主页的控制码输入框时加一（Ctrl+T、点 +） */
   homeFocus: number;
+  homeSection: HomeSection;
+  selectedDeviceCode: string | null;
+  pinnedCodes: string[];
+  deviceThumbs: Record<string, string>;
+  devicePresence: Record<string, boolean>;
   recent: Recent[];
   /** 我的设备：连接过的电脑，最近连过的在前面 */
   devices: SavedDevice[];
@@ -267,6 +276,11 @@ let state: State = {
   settingsSection: "general",
   draft: emptyDraft(),
   homeFocus: 0,
+  homeSection: "auto",
+  selectedDeviceCode: null,
+  pinnedCodes: typeof loadPinnedCodes === "function" ? loadPinnedCodes() : [],
+  deviceThumbs: typeof loadDeviceThumbs === "function" ? loadDeviceThumbs() : {},
+  devicePresence: {},
   recent: [],
   devices: [],
   devicesSaved: false,
@@ -367,7 +381,26 @@ export const store = {
   },
   /** 在等的被控端重新上线了（见 RemoteSession.hostOnline） */
   hostOnline: (code: number) => {
+    const k = String(code).padStart(6, "0");
+    if (state.devicePresence[k] !== true) {
+      set({ devicePresence: { ...state.devicePresence, [k]: true } });
+    }
     for (const s of state.sessions) s.hostOnline(code);
+  },
+  setPresence: (updates: PresenceUpdate[]) => {
+    if (updates.length === 0) return;
+    const next = { ...state.devicePresence };
+    let changed = false;
+    for (const u of updates) {
+      if (next[u.code] !== u.online) {
+        next[u.code] = u.online;
+        changed = true;
+      }
+    }
+    if (changed) set({ devicePresence: next });
+  },
+  clearPresence: () => {
+    if (Object.keys(state.devicePresence).length > 0) set({ devicePresence: {} });
   },
   setApp: (app: AppInfo) => set({ app }),
   setHost: (host: HostState) => set({ host }),
@@ -454,7 +487,23 @@ export const store = {
   // ── 标签 ──
 
   /** 回到主页，键盘放到控制码的输入框里（Ctrl+T、标签栏的 +） */
-  goHome: () => set({ view: "home", immersive: false, homeFocus: state.homeFocus + 1 }),
+  goHome: () => set({ view: "home", immersive: false, homeSection: "assist", homeFocus: state.homeFocus + 1 }),
+  setHomeSection: (homeSection: HomeSection) => set({ view: "home", immersive: false, homeSection }),
+  selectHomeDevice: (code: string) =>
+    set({ view: "home", immersive: false, homeSection: "detail", selectedDeviceCode: code }),
+  togglePinDevice: (code: string) => {
+    const pinnedCodes = togglePinnedCode(state.pinnedCodes, code);
+    savePinnedCodes(pinnedCodes);
+    set({ pinnedCodes });
+  },
+  setDeviceThumb: (code: string, dataUrl: string) => {
+    const deviceThumbs = saveDeviceThumb(state.deviceThumbs, code, dataUrl);
+    if (deviceThumbs !== state.deviceThumbs) set({ deviceThumbs });
+  },
+  removeDeviceThumb: (code: string) => {
+    const deviceThumbs = removeDeviceThumb(state.deviceThumbs, code);
+    if (deviceThumbs !== state.deviceThumbs) set({ deviceThumbs });
+  },
   patchDraft: (patch: Partial<Draft>) => set({ draft: { ...state.draft, ...patch } }),
   /** 打开设置（`section`：直接到那一部分）。再打开一次是关掉 */
   openSettings: (section?: SettingsSection) => {

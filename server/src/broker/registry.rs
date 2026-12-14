@@ -3,7 +3,7 @@
 //! 被控端掉线后控制码保留一段时间（[`RESERVE_TTL`]），固定的控制码（[`crate::codes`]）一直保留。
 //! 控制端发起的会话登记到 [`super::relay`]，由它转发两端的通道和数据报。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use airhand_link::wire::read_msg;
 use airhand_proto::handshake::MAX_MSG;
 use airhand_proto::signal::{
-    ClientMsg, ConnectError, Peer, Reclaim, ResumeToken, ServerMsg, SessionGrant,
+    ClientMsg, ConnectError, Peer, PresenceTarget, PresenceUpdate, Reclaim, ResumeToken, ServerMsg,
+    SessionGrant,
 };
 use airhand_proto::{CODE_MAX, CODE_MIN, MAX_SIGNAL_MSG};
 use anyhow::{Result, bail};
@@ -31,6 +32,9 @@ pub(super) const RESERVE_TTL: Duration = Duration::from_secs(10 * 60);
 
 /// 每条控制端连接最多同时等这么多个被控端上线，再多就忘掉最早的
 pub(super) const MAX_WAITING: usize = 32;
+
+/// 每条控制端连接最多同时订阅这么多台已保存设备的在线状态
+pub(super) const MAX_PRESENCE_WATCH: usize = 64;
 
 pub(super) struct HostEntry {
     conn_id: u64,
@@ -57,6 +61,13 @@ pub(super) struct Reserved {
 pub(super) struct Waiter {
     conn_id: u64,
     tx: SignalTx,
+}
+
+/// 订阅被控端在线状态的控制端（带着本服务器为该控制码签发的重连凭证）。
+pub(super) struct PresenceWatcher {
+    conn_id: u64,
+    tx: SignalTx,
+    token: ResumeToken,
 }
 
 /// 发起连接请求的控制端（一条连接）
@@ -148,6 +159,15 @@ impl Refused {
 
 /// 连接 `conn_id` 不再等 `code` 上线了
 fn forget_waiter(all: &mut HashMap<u32, Vec<Waiter>>, code: u32, conn_id: u64) {
+    if let Some(list) = all.get_mut(&code) {
+        list.retain(|w| w.conn_id != conn_id);
+        if list.is_empty() {
+            all.remove(&code);
+        }
+    }
+}
+
+fn forget_presence(all: &mut HashMap<u32, Vec<PresenceWatcher>>, code: u32, conn_id: u64) {
     if let Some(list) = all.get_mut(&code) {
         list.retain(|w| w.conn_id != conn_id);
         if list.is_empty() {
@@ -379,6 +399,21 @@ impl Broker {
                 let _ = w.tx.send(ServerMsg::HostOnline { code });
             }
         }
+
+        // 通知订阅了该控制码在线状态、且凭证仍然有效的控制端；已失效的订阅顺手清理
+        let mut presence = self.presence.lock();
+        if let Some(list) = presence.get_mut(&code) {
+            let expected = self.resume_token(code, &secret);
+            list.retain(|w| ct_eq(&expected, &w.token));
+            for w in list.iter() {
+                let _ = w.tx.send(ServerMsg::Presence {
+                    updates: vec![PresenceUpdate { code, online: true }],
+                });
+            }
+            if list.is_empty() {
+                presence.remove(&code);
+            }
+        }
     }
 
     /// 保留期过了的控制码不再保留（[`Broker::janitor`]）
@@ -401,17 +436,41 @@ impl Broker {
             return;
         }
         let h = hosts.remove(&code).unwrap();
-        if h.released {
-            return;
+        let was_ready = h.ready;
+        if !h.released {
+            self.reserved.lock().insert(
+                code,
+                Reserved {
+                    secrets: h.secrets,
+                    until: Instant::now() + RESERVE_TTL,
+                },
+            );
+            self.bindings.lock().touch(code);
         }
-        self.reserved.lock().insert(
-            code,
-            Reserved {
-                secrets: h.secrets,
-                until: Instant::now() + RESERVE_TTL,
-            },
-        );
-        self.bindings.lock().touch(code);
+        if was_ready {
+            let mut presence = self.presence.lock();
+            if h.released {
+                if let Some(list) = presence.remove(&code) {
+                    for w in list {
+                        let _ = w.tx.send(ServerMsg::Presence {
+                            updates: vec![PresenceUpdate {
+                                code,
+                                online: false,
+                            }],
+                        });
+                    }
+                }
+            } else if let Some(list) = presence.get(&code) {
+                for w in list {
+                    let _ = w.tx.send(ServerMsg::Presence {
+                        updates: vec![PresenceUpdate {
+                            code,
+                            online: false,
+                        }],
+                    });
+                }
+            }
+        }
     }
 
     /// 被控端放弃控制码（更换控制码）：作废（[`crate::codes::Bindings::retire`]），断开后也不保留。
@@ -462,6 +521,10 @@ impl Broker {
             }
             bindings.barrier()
         });
+        drop(bindings);
+        if owner == Owner::Current {
+            self.presence.lock().remove(&code);
+        }
         Ok(Some((secrets.cur, barrier)))
     }
 
@@ -484,33 +547,41 @@ impl Broker {
         };
         // 这条连接在等哪些被控端上线（最早的在前面）
         let mut waiting: Vec<u32> = Vec::new();
+        // 这条连接正在订阅哪些控制码的在线状态
+        let mut watched: Vec<u32> = Vec::new();
         let result = async {
             while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
-                let ClientMsg::Connect {
-                    req_id,
-                    code,
-                    resume,
-                    init,
-                } = msg
-                else {
-                    warn!(%peer, "invalid message from controller");
-                    continue;
-                };
-                // 握手的第一条消息原样交给被控端：太大的话被控端读不了通知（我们的客户端不会发这么大的）
-                if init.len() > MAX_MSG {
-                    bail!("an oversized handshake message");
-                }
-                let result = self.connect(&ctrl, code, resume, init, &mut waiting);
-                if let Err(denied) = result {
-                    if denied == Denied::Unknown {
-                        self.record_failure(ctrl.ip);
-                        // 放慢猜码速度
-                        tokio::time::sleep(Duration::from_millis(400)).await;
+                match msg {
+                    ClientMsg::Connect {
+                        req_id,
+                        code,
+                        resume,
+                        init,
+                    } => {
+                        // 握手的第一条消息原样交给被控端：太大的话被控端读不了通知（我们的客户端不会发这么大的）
+                        if init.len() > MAX_MSG {
+                            bail!("an oversized handshake message");
+                        }
+                        let result = self.connect(&ctrl, code, resume, init, &mut waiting);
+                        if let Err(denied) = result {
+                            if denied == Denied::Unknown {
+                                self.record_failure(ctrl.ip);
+                                // 放慢猜码速度
+                                tokio::time::sleep(Duration::from_millis(400)).await;
+                            }
+                            info!(%peer, code, "connect request refused: {}", denied.describe());
+                        }
+                        let result = result.map_err(Denied::error);
+                        let _ = tx.send(ServerMsg::connect_result(req_id, result));
                     }
-                    info!(%peer, code, "connect request refused: {}", denied.describe());
+                    ClientMsg::WatchPresence { targets } => {
+                        let updates = self.watch_presence(&ctrl, targets, &mut watched);
+                        let _ = tx.send(ServerMsg::Presence { updates });
+                    }
+                    _ => {
+                        warn!(%peer, "invalid message from controller");
+                    }
                 }
-                let result = result.map_err(Denied::error);
-                let _ = tx.send(ServerMsg::connect_result(req_id, result));
             }
             anyhow::Ok(())
         }
@@ -519,7 +590,58 @@ impl Broker {
         for code in waiting {
             forget_waiter(&mut all, code, conn_id);
         }
+        drop(all);
+        let mut presence = self.presence.lock();
+        for code in watched {
+            forget_presence(&mut presence, code, conn_id);
+        }
         result
+    }
+
+    fn watch_presence(
+        &self,
+        ctrl: &Ctrl,
+        targets: Vec<PresenceTarget>,
+        watched: &mut Vec<u32>,
+    ) -> Vec<PresenceUpdate> {
+        let hosts = self.hosts.lock();
+        let mut presence = self.presence.lock();
+        for code in watched.drain(..) {
+            forget_presence(&mut presence, code, ctrl.conn_id);
+        }
+        let mut seen = HashSet::new();
+        let mut updates = Vec::new();
+        for target in targets.into_iter().take(MAX_PRESENCE_WATCH) {
+            if !seen.insert(target.code) {
+                continue;
+            }
+            if !self.vouches(target.code, &target.resume) {
+                continue;
+            }
+            let online = match hosts.get(&target.code) {
+                Some(h) if h.ready => {
+                    if !ct_eq(&self.resume_token(target.code, &h.secrets.cur), &target.resume) {
+                        continue;
+                    }
+                    true
+                }
+                _ => false,
+            };
+            let list = presence.entry(target.code).or_default();
+            if !list.iter().any(|w| w.conn_id == ctrl.conn_id) {
+                list.push(PresenceWatcher {
+                    conn_id: ctrl.conn_id,
+                    tx: ctrl.tx.clone(),
+                    token: target.resume,
+                });
+            }
+            watched.push(target.code);
+            updates.push(PresenceUpdate {
+                code: target.code,
+                online,
+            });
+        }
+        updates
     }
 
     /// `resume` 是控制端带来的重连凭证（见 [`Broker::resume_token`]）。

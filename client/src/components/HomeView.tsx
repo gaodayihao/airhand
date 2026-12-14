@@ -1,24 +1,91 @@
-// 桌面端把本机和连接表单并列；控制端没有被控服务，用相同位置展示最近连接。
+// 桌面端：左侧固定导航栏（我的设备 / 全部设备 / 远程协助 & 本机码条）+ 右侧主舞台。
 import { useEffect, useState } from "react";
 import { api, type HostState } from "../lib/api";
 import { fmtCode, hostAction } from "../lib/actions";
+import { sortDevicesWithPins } from "../lib/home-prefs";
 import { useT, type MsgKey } from "../lib/i18n";
 import { problemText } from "../lib/messages";
-import { store, useStore } from "../lib/store";
+import { store, useStore, type HomeSection } from "../lib/store";
 import { ConnectCard } from "./ConnectCard";
+import { DeviceDetailView } from "./DeviceDetailView";
 import { DeviceList } from "./DeviceList";
-import { IconCheck, IconCopy, IconInfo, IconMonitor, IconRefresh, IconShieldCheck, IconWarn } from "./Icons";
+import { HomeSidebar } from "./HomeSidebar";
+import { IconCheck, IconCopy, IconInfo, IconMenu, IconMonitor, IconRefresh, IconShieldCheck, IconWarn } from "./Icons";
 import { PairingCode } from "./PairingCode";
 
 export function HomeView() {
+  const t = useT();
   const host = useStore((s) => s.host);
+  const devices = useStore((s) => s.devices);
+  const pinnedCodes = useStore((s) => s.pinnedCodes);
+  const homeSection = useStore((s) => s.homeSection);
+  const selectedCode = useStore((s) => s.selectedDeviceCode);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
   const showHost = !!api.host && (host === null || host.available);
+  const sorted = sortDevicesWithPins(devices, pinnedCodes);
+  const resolvedDevice =
+    (selectedCode ? sorted.find((d) => d.code === selectedCode) : undefined) ?? sorted[0] ?? null;
+
+  let effectiveSection: Exclude<HomeSection, "auto">;
+  if (homeSection === "auto") {
+    effectiveSection = resolvedDevice ? "detail" : "assist";
+  } else if (homeSection === "detail" && !resolvedDevice) {
+    effectiveSection = "assist";
+  } else {
+    effectiveSection = homeSection;
+  }
+
   return (
     <div className="home">
-      <div className={`home-inner ${showHost ? "with-host" : "controller-only"}`}>
-        <ConnectCard />
-        {showHost && <ThisDevice host={host} />}
-        <DeviceList />
+      <div className="home-shell">
+        <div className="home-mobile-bar">
+          <button
+            type="button"
+            className="ghost-btn small"
+            aria-expanded={mobileNavOpen}
+            aria-label={t("home.sidebarToggle")}
+            onClick={() => setMobileNavOpen((v) => !v)}
+          >
+            <IconMenu size={16} />
+            <span>{t("devices.title")}</span>
+          </button>
+          <button
+            type="button"
+            className="primary-btn small"
+            onClick={() => {
+              store.setHomeSection("assist");
+              setMobileNavOpen(false);
+            }}
+          >
+            {t("home.connectNew")}
+          </button>
+        </div>
+
+        <HomeSidebar
+          effectiveSection={effectiveSection}
+          activeCode={resolvedDevice?.code ?? null}
+          showHost={showHost}
+          mobileOpen={mobileNavOpen}
+          onCloseMobile={() => setMobileNavOpen(false)}
+        />
+
+        <div className="home-stage">
+          {effectiveSection === "detail" && resolvedDevice ? (
+            <DeviceDetailView device={resolvedDevice} />
+          ) : effectiveSection === "grid" ? (
+            <DeviceList />
+          ) : (
+            <div className="assist-stack">
+              <header className="assist-head">
+                <h1 className="assist-title">{t(showHost ? "assist.title" : "connect.title")}</h1>
+                <p className="assist-sub">{t(showHost ? "assist.subtitle" : "assist.subtitleWeb")}</p>
+              </header>
+              {showHost && <ThisDevice host={host} />}
+              <ConnectCard />
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -44,10 +111,12 @@ function ThisDevice({ host }: { host: HostState | null }) {
   return (
     <section className="card host-card" aria-labelledby="host-title">
       <header className="card-head">
-        <h2 id="host-title" className="card-title"><IconMonitor size={21} />{t("host.title")}</h2>
+        <div className="host-head-left">
+          <h2 id="host-title" className="card-title"><IconMonitor size={21} />{t("host.title")}</h2>
+          {name && <span className="host-name ellipsis" title={name}>{name}</span>}
+        </div>
         <span className={`status-pill ${status.tone}`}><span className="dot" />{t(status.label)}</span>
       </header>
-      {name && <p className="host-name ellipsis" title={name}>{name}</p>}
       {running && host.controllers.length > 0 && <Controllers host={host} />}
       {host && <HostAlerts host={host} />}
       {running && <Codes host={host} />}
