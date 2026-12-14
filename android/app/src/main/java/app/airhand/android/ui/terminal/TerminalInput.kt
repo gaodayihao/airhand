@@ -197,10 +197,15 @@ class TerminalInputView(context: Context, private val keys: TerminalKeys) : View
 
     fun hideKeyboard() {
         showPending = false
+        val wasWanted = wanted
         wanted = false
+        keys.composing = ""
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(windowToken, 0)
-        keys.composing = ""
+        (context as? android.app.Activity)?.window?.let {
+            WindowCompat.getInsetsController(it, this).hide(WindowInsetsCompat.Type.ime())
+        }
+        if (wasWanted || imm.isActive(this)) imm.restartInput(this)
     }
 
     /** 焦点交给 Compose 的本地编辑框，不关闭整个窗口的输入法。 */

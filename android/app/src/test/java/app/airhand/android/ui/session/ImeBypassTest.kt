@@ -47,4 +47,18 @@ class ImeBypassTest {
         b.clear()
         assertFalse(up(KeyEvent.KEYCODE_META_LEFT))
     }
+
+    /** 软键盘关闭时（!keyboardWanted）所有普通键都在输入法之前发，切换开关时抬起依然跟着按下走 */
+    @Test
+    fun releaseFollowsDownAcrossKeyboardWantedToggle() {
+        // 软键盘关着时按下普通键和空格：在输入法之前发；即使抬起前打开了软键盘，抬起也继续提前发
+        assertTrue(down(KeyEvent.KEYCODE_K, true))
+        assertTrue(down(KeyEvent.KEYCODE_SPACE, true))
+        assertTrue(up(KeyEvent.KEYCODE_K))
+        assertTrue(up(KeyEvent.KEYCODE_SPACE))
+
+        // 软键盘开着时按下普通键给了输入法，即使抬起前关掉了软键盘，抬起依然交给输入法
+        assertFalse(down(KeyEvent.KEYCODE_K, false))
+        assertFalse(up(KeyEvent.KEYCODE_K))
+    }
 }
