@@ -222,7 +222,8 @@ final class RemoteSession {
             sentAudio = withAudio
             // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
             let cmd = Commands.connect(code: code, resume: resume, settings: settings, hostKey: hostKey, pairing: pairing, audio: withAudio,
-                                       privacy: privacy, viewOnly: requestedViewOnly, extensionSize: extensionSize)
+                                       privacy: privacy, viewOnly: requestedViewOnly, extensionSize: extensionSize,
+                                       pathMode: AppSettings.load().pathMode)
             let r = Json.parse(Native.ctlCall(h, Json.string(cmd))) ?? ["err": ["kind": "failed", "detail": "bad reply"]]
             if closed {
                 if let ok = r.obj("ok"), let s = ok.int("sid") { _ = Native.ctlCall(h, Json.string(Commands.disconnect(UInt32(s)))) }

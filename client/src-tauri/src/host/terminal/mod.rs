@@ -168,6 +168,7 @@ impl Platform for TerminalSession {
             shown: Vec::new(),
             streams: 0,
             capture_method: None,
+            key_locks: false,
         }))?;
         Ok(())
     }

@@ -51,6 +51,11 @@ struct SettingsView: View {
                                 .font(.caption).foregroundStyle(Theme.sub)
                         }
                     }
+                    Picker(L.t("path_mode"), selection: $app.settings.pathMode) {
+                        Text(L.t("path_mode_auto")).tag("auto")
+                        Text(L.t("path_mode_direct")).tag("direct")
+                        Text(L.t("path_mode_relay")).tag("relay")
+                    }
                 } header: {
                     Text(L.t("settings_server"))
                 } footer: {

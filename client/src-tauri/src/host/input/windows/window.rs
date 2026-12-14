@@ -133,6 +133,24 @@ impl WindowInput {
                 }
                 send(&batch);
             }
+            InputEvent::KeyLocks { caps, num } if state == State::Active => {
+                let toggles = [
+                    (*caps, "CapsLock", super::capslock_on as fn() -> bool),
+                    (*num, "NumLock", super::numlock_on as fn() -> bool),
+                ];
+                let mut batch = Vec::new();
+                for (want, code, current) in toggles {
+                    if let Some(want) = want
+                        && current() != want
+                        && let Some(key) = keymap::lookup(code)
+                    {
+                        let ctrl = super::Control::Key(key);
+                        batch.push(ctrl.fallback(true));
+                        batch.push(ctrl.fallback(false));
+                    }
+                }
+                send(&batch);
+            }
             // 不转发相对鼠标、手柄、系统操作等桌面级输入。
             _ => {}
         }

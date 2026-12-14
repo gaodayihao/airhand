@@ -11,6 +11,7 @@ import {
 import { ConnectionAttempt } from "./connection-attempt";
 import { FileManagerController } from "./file_manager";
 import type { SessionState } from "./session";
+import { store } from "./store";
 
 const NO_SERVER_RETRY_MS = 5_000;
 const WAIT_CHECK_MS = 60_000;
@@ -106,6 +107,7 @@ export class FileSession {
           settings: { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" },
           audio: false,
           fileTransfer: true,
+          pathMode: store.get().pathMode,
         },
         null,
         onEvent,

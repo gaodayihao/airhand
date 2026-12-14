@@ -9,13 +9,22 @@ import org.junit.Test
 class KeyboardControllerTest {
     private val sent = ArrayList<String>()
     private var swap = false
-    private val kb = KeyboardController({ swap }) { events -> events.forEach { sent += describe(it) } }
+    private var keyLocks = false
+    private val kb = KeyboardController({ swap }, { keyLocks }) { events -> events.forEach { sent += describe(it) } }
 
     private fun describe(e: Any): String {
         if (e !is JSONObject) return e.toString()
         return when (e.optString("type")) {
             "key" -> "${e.getString("code")}${if (e.getBoolean("down")) "↓" else "↑"}"
             "text" -> "text:${e.getString("text")}"
+            "keyLocks" -> buildString {
+                append("locks(")
+                val parts = ArrayList<String>()
+                if (e.has("caps")) parts += "caps=${e.getBoolean("caps")}"
+                if (e.has("num")) parts += "num=${e.getBoolean("num")}"
+                append(parts.joinToString(","))
+                append(")")
+            }
             else -> e.toString()
         }
     }
@@ -152,5 +161,49 @@ class KeyboardControllerTest {
         kb.keyUp("KeyW")
         kb.keyUp("ControlLeft")
         assertEquals(listOf("MetaLeft↓", "KeyW↓", "KeyW↑", "MetaLeft↑"), sent)
+    }
+
+    @Test
+    fun hardwareCapsAndNumLockSyncAndResetOnRelease() {
+        keyLocks = true
+        // 普通字母键会先惰性对齐 CapsLock；紧凑键盘不会因 META_NUM_LOCK_ON == 0 而关掉被控端 NumLock
+        kb.keyDown("KeyA", KeyEvent.META_CAPS_LOCK_ON, hardware = true)
+        kb.keyUp("KeyA", KeyEvent.META_CAPS_LOCK_ON, hardware = true)
+        assertEquals(listOf("locks(caps=true)", "KeyA↓", "KeyA↑"), sent)
+        sent.clear()
+
+        // 按下 CapsLock：若系统在抬起时才更新 metaState，抬起仍会同步最新状态
+        kb.keyDown("CapsLock", KeyEvent.META_CAPS_LOCK_ON, hardware = true)
+        kb.keyUp("CapsLock", 0, hardware = true)
+        assertEquals(listOf("locks(caps=false)"), sent)
+        sent.clear()
+
+        // 小键盘按键或 NumLock 键会同步 NumLock 状态
+        kb.keyDown("Numpad1", 0, hardware = true)
+        kb.keyUp("Numpad1", 0, hardware = true)
+        kb.keyDown("NumLock", KeyEvent.META_NUM_LOCK_ON, hardware = true)
+        kb.keyUp("NumLock", KeyEvent.META_NUM_LOCK_ON, hardware = true)
+        assertEquals(listOf("locks(num=false)", "Numpad1↓", "Numpad1↑", "locks(num=true)", "locks(num=true)"), sent)
+        sent.clear()
+
+        // 失焦 releaseKeys 重置缓存，回来按下一个键时重新对齐
+        kb.releaseKeys()
+        kb.keyDown("KeyB", 0, hardware = true)
+        kb.keyUp("KeyB", 0, hardware = true)
+        assertEquals(listOf("locks(caps=false)", "KeyB↓", "KeyB↑"), sent)
+    }
+
+    @Test
+    fun virtualKeyboardAndLegacyHostDoNotEmitKeyLocks() {
+        keyLocks = true
+        kb.keyDown("KeyA", 0, hardware = false)
+        kb.keyUp("KeyA", 0, hardware = false)
+        assertEquals(listOf("KeyA↓", "KeyA↑"), sent)
+        sent.clear()
+
+        keyLocks = false
+        kb.keyDown("CapsLock", KeyEvent.META_CAPS_LOCK_ON, hardware = true)
+        kb.keyUp("CapsLock", KeyEvent.META_CAPS_LOCK_ON, hardware = true)
+        assertEquals(listOf("CapsLock↓", "CapsLock↑"), sent)
     }
 }

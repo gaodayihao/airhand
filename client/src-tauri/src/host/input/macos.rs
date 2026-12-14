@@ -47,6 +47,11 @@ const FLAG_CAPS: u64 = 0x0001_0000;
 /// 只放过带着它的
 pub(crate) const INJECTED: i64 = 0x4169_7248; // "AirH"
 
+/// 本机现在的 Caps Lock 是不是锁定状态。
+pub(crate) fn capslock_on() -> bool {
+    CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).0 & FLAG_CAPS != 0
+}
+
 /// 修饰键 `keycode` 按着（Caps Lock：锁定）时事件标志里的那一位（设备无关的）；不是修饰键时为 `None`。
 /// 修饰键的按下、松开都是 `FlagsChanged` 事件，看这一位才知道是哪一种
 pub(crate) fn modifier_mask(keycode: u16) -> Option<u64> {
@@ -150,6 +155,16 @@ impl MacInjector {
                 }
                 InputEvent::Text { text } => self.type_text(text),
                 InputEvent::ReleaseAll => self.release_all(),
+                InputEvent::KeyLocks { caps, .. } => {
+                    if let Some(target) = *caps {
+                        let current = capslock_on();
+                        self.caps = target;
+                        if current != target {
+                            self.key(0x39, true, false);
+                            self.key(0x39, false, false);
+                        }
+                    }
+                }
                 // 桌面被控端不声明触摸和系统操作（HostHello），控制端不会发；手柄由会话交给虚拟手柄（见 gamepad），不到这里
                 InputEvent::Touch { .. }
                 | InputEvent::System { .. }

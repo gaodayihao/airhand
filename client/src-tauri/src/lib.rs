@@ -1041,6 +1041,40 @@ fn set_remote_canvas_focus(app: AppHandle, label: String, focused: bool) {
     keyboard_hook::set_canvas_focus(&app, &label, focused);
 }
 
+#[derive(serde::Serialize)]
+struct KeyLocksState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caps: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    num: Option<bool>,
+}
+
+/// 查询本机当前的 Caps Lock / Num Lock 状态，供桌面控制端在建立会话或重新聚焦时同步给被控端
+#[tauri::command]
+fn get_key_locks() -> KeyLocksState {
+    #[cfg(windows)]
+    {
+        KeyLocksState {
+            caps: Some(host::input::capslock_on()),
+            num: Some(host::input::numlock_on()),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        KeyLocksState {
+            caps: Some(host::input::capslock_on()),
+            num: None,
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        KeyLocksState {
+            caps: None,
+            num: None,
+        }
+    }
+}
+
 /// 自动更新的状态（控制台的设置里显示；之后的变化是 `update-changed` 事件）
 #[tauri::command]
 fn update_status(state: tauri::State<'_, AppState>) -> update::UpdateStatus {
@@ -1216,6 +1250,7 @@ pub fn run() {
             locate_global_pointer,
             set_keyboard_hook_enabled,
             set_remote_canvas_focus,
+            get_key_locks,
             devices_load,
             devices_save,
             server_config,

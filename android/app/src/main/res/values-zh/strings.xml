@@ -194,6 +194,13 @@
     <string name="fingerprint_learned">未设置，已记住第一次连接时的证书（%1$s…）</string>
     <string name="fingerprint_hint">服务器日志里打印的 SHA-256 指纹（64 位十六进制，可以带冒号）。留空则第一次连接时记住服务器的证书，之后证书变了就拒绝连接（重新保存一次会忘掉记住的证书）</string>
     <string name="fingerprint_invalid">指纹应为 64 位十六进制数字</string>
+    <string name="path_mode">连接路径</string>
+    <string name="path_mode_auto">自动（推荐）</string>
+    <string name="path_mode_auto_desc">优先直连；仅在直连失联或明显慢于中转时自动切换</string>
+    <string name="path_mode_direct">优先锁定直连</string>
+    <string name="path_mode_direct_desc">打通直连后锁定走直连，不因延迟抖动切回中继；仅在直连彻底断开时回退</string>
+    <string name="path_mode_relay">强制中继</string>
+    <string name="path_mode_relay_desc">跳过打洞与直连探测，全程只走中转服务器</string>
     <string name="settings_this_device">本机</string>
     <string name="device_name">设备名称</string>
     <string name="device_name_hint">连接时对方看到的名字</string>

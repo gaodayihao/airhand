@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use airhand_proto::SessionLane;
-use airhand_proto::session::{DirectOffer, HostDatagram, HostMsg};
+use airhand_proto::session::{DirectOffer, HostDatagram, HostMsg, PathMode};
 use anyhow::{Context, Result};
 use quinn::{Connection, Endpoint, RecvStream};
-use tokio::sync::{Notify, Semaphore, mpsc};
+use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
@@ -182,6 +182,8 @@ pub(crate) struct Session {
     pub keyframe: mpsc::WeakSender<Request>,
     /// 会话开始了（发了 Hello）才开始：之前不把本机的地址告诉控制端
     pub started: Arc<Notify>,
+    /// 连接路径偏好（自动 / 优先锁定直连 / 强制中继）
+    pub path_mode: watch::Receiver<PathMode>,
 }
 
 /// 会话的直连任务（见模块说明）。会话结束时被丢掉
@@ -190,6 +192,13 @@ pub(crate) async fn run(mut s: Session) {
     let mut round = 0;
     let mut failures = 0;
     loop {
+        if *s.path_mode.borrow() == PathMode::Relay {
+            debug!(session_id = s.session_id, "path mode is relay, pausing direct attempts");
+            if s.path_mode.wait_for(|m| *m != PathMode::Relay).await.is_err() {
+                return;
+            }
+            failures = 0;
+        }
         round += 1;
         let hub = s.link.hub.clone();
         let ours = candidates(&hub.endpoint, &hub.relay, &hub.punch, s.link.observed, round).await;
@@ -335,7 +344,7 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
     }
     // 直连已接上，但还没有量过往返时延，媒体仍走中转。
     select_media(s, Via::Relay);
-    let mut sel = Selector::default();
+    let mut sel = Selector::with_mode(*s.path_mode.borrow());
     // 往这条直连上写画面失败了（之前报告的都是别的直连的）
     let mut broken = s.paths.broken();
     let mut tick = tokio::time::interval(PROBE_EVERY);
@@ -359,7 +368,22 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
                 if r.is_err() {
                     break;
                 }
-                Some(sel.broken(Instant::now()))
+                if *s.path_mode.borrow() == PathMode::Direct {
+                    None
+                } else {
+                    Some(sel.broken(Instant::now()))
+                }
+            }
+            r = s.path_mode.changed() => {
+                if r.is_err() {
+                    break;
+                }
+                let mode = *s.path_mode.borrow_and_update();
+                if mode == PathMode::Relay {
+                    info!(session_id = s.session_id, "switched to forced relay, closing direct path");
+                    break;
+                }
+                sel.set_mode(mode, Instant::now())
             }
             e = conn.closed() => {
                 info!(session_id = s.session_id, "direct path closed: {e}");

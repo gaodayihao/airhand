@@ -255,6 +255,8 @@ pub enum SessionEvent {
         actions: Vec<SystemAction>,
         #[serde(skip_serializing_if = "Option::is_none")]
         capture_method: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        key_locks: bool,
     },
     /// 第 `stream` 路画面的编码器（重新）建好了
     Encoder {
@@ -876,6 +878,7 @@ pub(super) async fn run(
                         touch: h.touch,
                         actions: h.actions.into_iter().filter(|a| a.is_known()).collect(),
                         capture_method: h.capture_method,
+                        key_locks: h.key_locks,
                     });
                 }
                 HostMsg::Applications {
@@ -1634,9 +1637,11 @@ mod tests {
             touch: true,
             actions: vec![SystemAction::Back, SystemAction::QuickSettings],
             capture_method: Some("X11".into()),
+            key_locks: true,
         };
         let v = serde_json::to_value(&h).unwrap();
         assert_eq!(v["captureMethod"], json!("X11"));
+        assert_eq!(v["keyLocks"], json!(true));
         assert_eq!(v["platform"], json!("android"));
         assert_eq!(v["touch"], json!(true));
         assert_eq!(v["actions"], json!(["back", "quickSettings"]));

@@ -15,6 +15,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use airhand_proto::session::PathMode;
 use tokio::time::Instant;
 
 use super::Via;
@@ -30,19 +31,19 @@ pub const PREFER_DIRECT_MS: f64 = 2.0;
 /// 直连一直不比中转慢这么久才换过去（第一次除外）
 pub const SWITCH_AFTER: Duration = Duration::from_secs(2);
 /// 中转一直明显更快这么久才换回中转
-pub const SWITCH_BACK_AFTER: Duration = Duration::from_secs(3);
+pub const SWITCH_BACK_AFTER: Duration = Duration::from_secs(5);
 /// 直连出过问题之后这么久不换回去
 pub const HOLD_AFTER_LOSS: Duration = Duration::from_secs(5);
 
-/// 一条路这么久没有回声就算断了：至少 1 秒，往返时延长的路按 4 个往返算
+/// 一条路这么久没有回声就算断了：至少 3 秒（避免局域网 Wi-Fi 1 秒抖动误切回中转），往返时延长的路按 4 个往返算
 pub fn dead_after(rtt_ms: Option<f64>) -> Duration {
     let rtt = Duration::from_secs_f64(rtt_ms.unwrap_or(0.0) / 1000.0);
-    (rtt * 4).max(Duration::from_secs(1))
+    (rtt * 4).max(Duration::from_secs(3))
 }
 
-/// 中转要比直连快这么多（毫秒）才换回去：至少 5 ms，或者中转往返时延的 10%
+/// 中转要比直连快这么多（毫秒）才换回去：至少 20 ms，或者中转往返时延的 25%
 pub fn back_margin(relay_ms: f64) -> f64 {
-    (relay_ms * 0.1).max(5.0)
+    (relay_ms * 0.25).max(20.0)
 }
 
 /// 换路
@@ -85,6 +86,7 @@ impl Path {
 
 /// 一条直连从通了到断了，画面、声音走哪条路（见模块说明）
 pub struct Selector {
+    mode: PathMode,
     relay: Path,
     direct: Path,
     media: Via,
@@ -98,7 +100,14 @@ pub struct Selector {
 
 impl Default for Selector {
     fn default() -> Self {
+        Self::with_mode(PathMode::Auto)
+    }
+}
+
+impl Selector {
+    pub fn with_mode(mode: PathMode) -> Self {
         Self {
+            mode: mode.or_auto(),
             relay: Path::default(),
             direct: Path::default(),
             media: Via::Relay,
@@ -107,9 +116,36 @@ impl Default for Selector {
             used_direct: false,
         }
     }
-}
 
-impl Selector {
+    pub fn mode(&self) -> PathMode {
+        self.mode
+    }
+
+    /// 切换路径偏好（自动 / 优先锁定直连 / 强制中继）
+    pub fn set_mode(&mut self, mode: PathMode, now: Instant) -> Option<Switch> {
+        let mode = mode.or_auto();
+        self.mode = mode;
+        self.better_since = None;
+        match mode {
+            PathMode::Relay if self.media == Via::Direct => {
+                self.media = Via::Relay;
+                Some(Switch {
+                    to: Via::Relay,
+                    lost: false,
+                })
+            }
+            PathMode::Direct if self.media == Via::Relay && self.direct.alive(now) => {
+                self.media = Via::Direct;
+                self.used_direct = true;
+                Some(Switch {
+                    to: Via::Direct,
+                    lost: false,
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// 现在走哪条路
     pub fn media(&self) -> Via {
         self.media
@@ -151,45 +187,71 @@ impl Selector {
     /// 每次探测之后看一看要不要换路
     pub fn decide(&mut self, now: Instant) -> Option<Switch> {
         let direct_alive = self.direct.alive(now);
-        let (to, lost) = match self.media {
-            Via::Direct if !direct_alive => (Via::Relay, true),
-            Via::Direct => {
-                let (Some(d), Some(r)) = (self.direct.rtt(), self.relay.rtt()) else {
-                    self.better_since = None;
-                    return None;
-                };
-                if !(self.relay.alive(now) && r + back_margin(r) < d) {
-                    self.better_since = None;
+        let (to, lost) = match self.mode {
+            PathMode::Relay => {
+                self.better_since = None;
+                if self.media == Via::Direct {
+                    (Via::Relay, false)
+                } else {
                     return None;
                 }
-                let since = *self.better_since.get_or_insert(now);
-                if now.saturating_duration_since(since) < SWITCH_BACK_AFTER {
-                    return None;
-                }
-                (Via::Relay, false)
             }
-            Via::Relay => {
-                let held = self.hold_until.is_some_and(|t| now < t);
-                let Some(d) = self.direct.rtt().filter(|_| direct_alive && !held) else {
-                    self.better_since = None;
-                    return None;
-                };
-                // 中转上的探测没有回声（量不出来）：直连通着就走直连
-                let better = match self.relay.rtt() {
-                    Some(r) if self.relay.alive(now) => d <= r + PREFER_DIRECT_MS,
-                    _ => true,
-                };
-                if !better {
+            PathMode::Direct => match self.media {
+                // 锁定直连模式：一旦切上直连，不因 RTT 对比或短暂探测超时切回中继（仅连接真断才退回）
+                Via::Direct => {
                     self.better_since = None;
                     return None;
                 }
-                let since = *self.better_since.get_or_insert(now);
-                if self.used_direct && now.saturating_duration_since(since) < SWITCH_AFTER {
-                    return None;
+                Via::Relay => {
+                    let held = self.hold_until.is_some_and(|t| now < t);
+                    if !(direct_alive && !held) {
+                        self.better_since = None;
+                        return None;
+                    }
+                    self.used_direct = true;
+                    (Via::Direct, false)
                 }
-                self.used_direct = true;
-                (Via::Direct, false)
-            }
+            },
+            _ => match self.media {
+                Via::Direct if !direct_alive => (Via::Relay, true),
+                Via::Direct => {
+                    let (Some(d), Some(r)) = (self.direct.rtt(), self.relay.rtt()) else {
+                        self.better_since = None;
+                        return None;
+                    };
+                    if !(self.relay.alive(now) && r + back_margin(r) < d) {
+                        self.better_since = None;
+                        return None;
+                    }
+                    let since = *self.better_since.get_or_insert(now);
+                    if now.saturating_duration_since(since) < SWITCH_BACK_AFTER {
+                        return None;
+                    }
+                    (Via::Relay, false)
+                }
+                Via::Relay => {
+                    let held = self.hold_until.is_some_and(|t| now < t);
+                    let Some(d) = self.direct.rtt().filter(|_| direct_alive && !held) else {
+                        self.better_since = None;
+                        return None;
+                    };
+                    // 中转上的探测没有回声（量不出来）：直连通着就走直连
+                    let better = match self.relay.rtt() {
+                        Some(r) if self.relay.alive(now) => d <= r + PREFER_DIRECT_MS,
+                        _ => true,
+                    };
+                    if !better {
+                        self.better_since = None;
+                        return None;
+                    }
+                    let since = *self.better_since.get_or_insert(now);
+                    if self.used_direct && now.saturating_duration_since(since) < SWITCH_AFTER {
+                        return None;
+                    }
+                    self.used_direct = true;
+                    (Via::Direct, false)
+                }
+            },
         };
         self.media = to;
         self.better_since = None;
@@ -299,7 +361,8 @@ mod tests {
         let mut now = Instant::now();
         run(&mut s, &mut now, 3, Some(50.0), Some(20.0));
         assert_eq!(s.media(), Via::Direct);
-        let switches = run(&mut s, &mut now, 4, Some(50.0), None);
+        let dead_ticks = (dead_after(Some(20.0)).as_millis() / PROBE_EVERY.as_millis()) as usize + 1;
+        let switches = run(&mut s, &mut now, dead_ticks, Some(50.0), None);
         assert_eq!(switches, [to(Via::Relay, true)]);
         // 很快又通了：先等 HOLD_AFTER_LOSS
         let ticks = (HOLD_AFTER_LOSS.as_millis() / PROBE_EVERY.as_millis()) as usize;
@@ -325,12 +388,32 @@ mod tests {
         assert!(run(&mut s, &mut now, 20, None, Some(25.0)).is_empty());
     }
 
+    /// 优先锁定直连模式：只要直连通着就切过去并锁住，不因中转更低 RTT 或短时探测丢包切回中转
+    #[test]
+    fn direct_mode_locks_to_direct_despite_rtt_or_probe_jitter() {
+        let mut s = Selector::with_mode(PathMode::Direct);
+        let mut now = Instant::now();
+        // 即使直连比中转慢，只要直连有回声就立刻切过去
+        let sw = run(&mut s, &mut now, 1, Some(10.0), Some(80.0));
+        assert_eq!(sw, [to(Via::Direct, false)]);
+        // 持续比中转慢很多或探测短暂丢声，依然锁在直连
+        assert!(run(&mut s, &mut now, 80, Some(10.0), Some(150.0)).is_empty());
+        assert!(run(&mut s, &mut now, 20, Some(10.0), None).is_empty());
+        assert_eq!(s.media(), Via::Direct);
+
+        // 动态切到强制中继：立即切回中继；切回锁定直连：若直连仍活着立刻切回
+        assert_eq!(s.set_mode(PathMode::Relay, now), Some(to(Via::Relay, false)));
+        assert_eq!(s.media(), Via::Relay);
+        assert!(run(&mut s, &mut now, 10, Some(50.0), Some(10.0)).is_empty());
+        assert_eq!(s.media(), Via::Relay);
+    }
+
     #[test]
     fn timeouts_scale_with_the_path() {
-        assert_eq!(dead_after(None), Duration::from_secs(1));
-        assert_eq!(dead_after(Some(20.0)), Duration::from_secs(1));
-        assert_eq!(dead_after(Some(500.0)), Duration::from_secs(2));
-        assert_eq!(back_margin(20.0), 5.0);
-        assert_eq!(back_margin(300.0), 30.0);
+        assert_eq!(dead_after(None), Duration::from_secs(3));
+        assert_eq!(dead_after(Some(20.0)), Duration::from_secs(3));
+        assert_eq!(dead_after(Some(1000.0)), Duration::from_secs(4));
+        assert_eq!(back_margin(20.0), 20.0);
+        assert_eq!(back_margin(300.0), 75.0);
     }
 }

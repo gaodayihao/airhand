@@ -1087,6 +1087,7 @@ impl Platform for Desktop {
                 }
                 .into(),
             ),
+            key_locks: !self.view_only,
         }))?;
         // 门户的屏幕列表要等本机用户选好才有，先发 Hello，不让授权对话框阻塞握手。
         #[cfg(target_os = "linux")]
@@ -1160,32 +1161,8 @@ impl Platform for Desktop {
             ending::set_session_lock_on_end(self.session_id, self.lock_on_end_at_start);
         }
         #[cfg(windows)]
-        let displays = self.stream_displays();
-        #[cfg(windows)]
         if let Some(injector) = &mut self.injector {
             injector.prepare();
-            // 小键盘注入的是物理扫描码：NumLock 关着时，Windows 会把数字键当成 Home / 方向键。
-            // macOS 控制端没有 NumLock 键（小键盘的 Clear 发过来的是 NumLock），会话确认后
-            // 这里把被控端的 NumLock 打开；已经开着就不动，免得反过来关掉。
-            if !super::input::numlock_on() {
-                info!(
-                    session_id = self.session_id,
-                    "turning NumLock on for keypad input"
-                );
-                injector.handle(
-                    vec![
-                        InputEvent::Key {
-                            code: "NumLock".into(),
-                            down: true,
-                        },
-                        InputEvent::Key {
-                            code: "NumLock".into(),
-                            down: false,
-                        },
-                    ],
-                    &displays,
-                );
-            }
         }
         // 这个控制端的手柄（断线重连的：还插着的那几个）从现在起归这个会话
         if !self.view_only {

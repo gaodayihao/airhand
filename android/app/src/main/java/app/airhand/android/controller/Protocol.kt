@@ -7,6 +7,7 @@ import app.airhand.android.core.PrivacyMode
 import app.airhand.android.core.PrivacyPresets
 import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
+import app.airhand.android.data.PathMode
 import app.airhand.android.data.SavedDevice
 import org.json.JSONArray
 import org.json.JSONObject
@@ -171,9 +172,11 @@ object Commands {
         fileTransfer: Boolean = false,
         viewOnly: Boolean = false,
         extension: ExtensionResolution? = null,
+        pathMode: PathMode = PathMode.AUTO,
     ): JSONObject = options(
         resume, settings, hostKey, pairing, audio,
         privacyMode, privacyPreset, hostMute, restoreAudioOnEnd, lockOnEnd,
+        pathMode,
     ).put("cmd", "connect").put("code", code)
         .apply {
             if (terminal) put("terminal", true)
@@ -194,6 +197,7 @@ object Commands {
         hostMute: Boolean = false,
         restoreAudioOnEnd: Boolean = false,
         lockOnEnd: Boolean = false,
+        pathMode: PathMode = PathMode.AUTO,
     ): JSONObject =
         JSONObject()
             .put("resume", Resume.toJson(resume))
@@ -206,6 +210,9 @@ object Commands {
             .put("hostMute", hostMute)
             .put("restoreAudioOnEnd", restoreAudioOnEnd)
             .put("lockOnEnd", lockOnEnd)
+            .apply {
+                if (pathMode != PathMode.AUTO) put("pathMode", pathMode.id)
+            }
 
     fun input(sid: Int, events: JSONArray): JSONObject = cmd("input", sid).put("events", events)
     fun settings(sid: Int, q: Quality): JSONObject = cmd("settings", sid).put("settings", q.toJson())
@@ -226,6 +233,7 @@ object Commands {
             .put("lockOnEnd", lockOnEnd)
     fun clipboard(sid: Int, text: String): JSONObject = cmd("clipboard", sid).put("text", text)
     fun unlock(sid: Int, password: String): JSONObject = cmd("unlock", sid).put("password", password)
+    fun pathMode(sid: Int, mode: PathMode): JSONObject = cmd("pathMode", sid).put("mode", mode.id)
     fun disconnect(sid: Int): JSONObject = cmd("disconnect", sid)
 
     // ── 远程终端（见 [TerminalSession] 和 Rust 的 airhand_proto::terminal）──

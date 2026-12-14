@@ -244,6 +244,9 @@ pub struct ControllerIntro {
     /// 请求无画面独立文件传输会话（不采屏、不采音、不开隐私屏、不自动静音）
     #[cbor(n(13), skip_if = "crate::session::is_false")]
     pub file_transfer: bool,
+    /// 开始时连接路径偏好（自动 / 优先锁定直连 / 强制中继；之后的变化是 `ControllerMsg::PathMode`）
+    #[cbor(n(14), skip_if = "crate::session::PathMode::is_auto", default)]
+    pub path_mode: crate::session::PathMode,
 }
 
 /// 扩展屏的实际像素数，与视频编码的短边上限无关。允许竖屏，最多一块 8K 屏。
@@ -478,6 +481,7 @@ mod tests {
             restore_audio_on_end: true,
             lock_on_end: false,
             file_transfer: true,
+            path_mode: crate::session::PathMode::Direct,
         };
         let bytes = minicbor::to_vec(&intro).unwrap();
         let back: ControllerIntro = minicbor::decode(&bytes).unwrap();

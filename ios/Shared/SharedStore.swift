@@ -86,6 +86,8 @@ struct AppSettings: Codable, Equatable {
     var preferTerminal: Bool = false
     var preferViewOnly: Bool = false
     var preferExtension: Bool = false
+    /// 连接路径偏好：auto / direct / relay
+    var pathMode: String = "auto"
 
     init() {}
 
@@ -112,6 +114,7 @@ struct AppSettings: Codable, Equatable {
         preferTerminal = (try? c.decode(Bool.self, forKey: .preferTerminal)) ?? d.preferTerminal
         preferViewOnly = (try? c.decode(Bool.self, forKey: .preferViewOnly)) ?? d.preferViewOnly
         preferExtension = (try? c.decode(Bool.self, forKey: .preferExtension)) ?? d.preferExtension
+        pathMode = (try? c.decode(String.self, forKey: .pathMode)).flatMap { ["auto", "direct", "relay"].contains($0) ? $0 : nil } ?? d.pathMode
     }
 
     static func load() -> AppSettings { SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings() }

@@ -62,6 +62,13 @@ export default {
   "server.useDefaultHint": "填上编译进程序的服务器地址和指纹",
   "server.save": "保存",
   "server.webHint": "网页控制台的服务器由部署时的设置决定（AIRHAND_SERVER），不能在这里修改",
+  "pathMode.title": "连接路径",
+  "pathMode.auto": "自动",
+  "pathMode.direct": "强制直连",
+  "pathMode.relay": "强制中继",
+  "pathMode.desc.auto": "优先直连；当直连失联或明显慢于中转时自动切换，适合大多数网络",
+  "pathMode.desc.direct": "打通直连后锁定走直连，不因延迟波动切回中继；仅在直连彻底断开时回退",
+  "pathMode.desc.relay": "跳过打洞与直连探测，全程只走中转服务器",
 
   // 本机（仅桌面端）
   "host.title": "本机",

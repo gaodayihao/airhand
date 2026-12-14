@@ -89,6 +89,7 @@ import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
 import app.airhand.android.data.AppLanguage
+import app.airhand.android.data.PathMode
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
@@ -245,6 +246,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                             else -> stringResource(R.string.fingerprint_none)
                         },
                     ) { dialog = "fingerprint" }
+                    Item(Icons.Outlined.Sync, stringResource(R.string.path_mode), pathModeName(s.pathMode)) { dialog = "pathMode" }
                     Text(
                         Messages.server(ctx, server),
                         style = MaterialTheme.typography.bodySmall,
@@ -347,6 +349,22 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                 dialog = null
                 // 第一次连接时记下的指纹也不要了：填了指纹就用填的，清空了就下次连接时重新记
                 app.updateSettings { it.copy(fingerprint = v.trim(), trustedServer = "", trustedFp = "") }
+            },
+        )
+        "pathMode" -> ChoiceDialog(
+            title = stringResource(R.string.path_mode),
+            options = PathMode.entries,
+            selected = s.pathMode,
+            label = { m ->
+                Column {
+                    Text(pathModeName(m))
+                    Text(pathModeDesc(m), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            onDismiss = { dialog = null },
+            onSelect = { m ->
+                dialog = null
+                app.updateSettings { it.copy(pathMode = m) }
             },
         )
         "name" -> EditTextDialog(
@@ -659,6 +677,24 @@ private fun Toggle(icon: ImageVector, title: String, desc: String, value: Boolea
             .padding(horizontal = 4.dp),
     )
 }
+
+@Composable
+fun pathModeName(m: PathMode): String = stringResource(
+    when (m) {
+        PathMode.AUTO -> R.string.path_mode_auto
+        PathMode.DIRECT -> R.string.path_mode_direct
+        PathMode.RELAY -> R.string.path_mode_relay
+    },
+)
+
+@Composable
+fun pathModeDesc(m: PathMode): String = stringResource(
+    when (m) {
+        PathMode.AUTO -> R.string.path_mode_auto_desc
+        PathMode.DIRECT -> R.string.path_mode_direct_desc
+        PathMode.RELAY -> R.string.path_mode_relay_desc
+    },
+)
 
 @Composable
 fun touchModeName(m: TouchMode): String = stringResource(

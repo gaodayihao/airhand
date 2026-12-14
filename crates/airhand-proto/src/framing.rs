@@ -438,6 +438,7 @@ mod tests {
             shown: vec![0],
             streams: 1,
             capture_method: None,
+            key_locks: false,
         })));
         let mut r = &wire[..];
         let b: HostMsg = next(&mut r);

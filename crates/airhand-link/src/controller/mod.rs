@@ -98,8 +98,8 @@ use airhand_proto::handshake::{
 };
 use airhand_proto::media;
 use airhand_proto::session::{
-    ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT, PrivacyMode,
-    QualitySettings, StreamView, sanitize_privacy_preset,
+    ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT, PathMode,
+    PrivacyMode, QualitySettings, StreamView, sanitize_privacy_preset,
 };
 use airhand_proto::signal::{
     ClientMsg, PresenceTarget, PresenceUpdate, ResumeToken, ServerMsg, SessionGrant,
@@ -339,6 +339,8 @@ pub enum Command {
         sid: u32,
         req: airhand_proto::fs::FsRequest,
     },
+    /// 切换媒体连接路径偏好（自动 / 优先锁定直连 / 强制中继）
+    PathMode { sid: u32, mode: PathMode },
 }
 
 impl std::fmt::Debug for Command {
@@ -472,6 +474,11 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("req", req)
                 .finish(),
+            Self::PathMode { sid, mode } => f
+                .debug_struct("PathMode")
+                .field("sid", sid)
+                .field("mode", mode)
+                .finish(),
         }
     }
 }
@@ -514,7 +521,8 @@ impl Command {
             | Command::TerminalClose { sid, .. }
             | Command::Unlock { sid, .. }
             | Command::SecurityConfig { sid, .. }
-            | Command::FileManager { sid, .. } => *sid,
+            | Command::FileManager { sid, .. }
+            | Command::PathMode { sid, .. } => *sid,
         }
     }
 }
@@ -574,6 +582,9 @@ pub struct ConnectOptions {
     /// 独立扩展屏会话；首次连接和重连都在握手中传入像素尺寸。
     #[serde(default)]
     pub extension: Option<airhand_proto::handshake::ExtensionResolution>,
+    /// 连接路径偏好（自动 / 优先锁定直连 / 强制中继）
+    #[serde(default)]
+    pub path_mode: PathMode,
 }
 
 #[derive(Clone)]
@@ -735,6 +746,7 @@ impl ControllerService {
         intro.restore_audio_on_end = !opts.view_only && opts.extension.is_none() && opts.restore_audio_on_end;
         intro.lock_on_end = !opts.view_only && opts.extension.is_none() && opts.lock_on_end;
         intro.file_transfer = opts.file_transfer;
+        intro.path_mode = opts.path_mode.or_auto();
         intro.mode = match (
             opts.terminal,
             opts.application,
@@ -1143,6 +1155,7 @@ impl ControllerService {
                 }
                 return s.tx.send(msg);
             }
+            Command::PathMode { sid, mode } => (sid, ControllerMsg::PathMode(mode.or_auto())),
         };
         self.send(msg.0, msg.1)
     }

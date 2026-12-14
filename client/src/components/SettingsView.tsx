@@ -7,13 +7,13 @@
 // * 更新（桌面版，有更新源的构建才有）；
 // * 关于：版本、配置文件、快捷键、卸载（macOS）、退出 Airhand。
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { api, toProblem, type HostState, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
+import { api, toProblem, type HostState, type PathMode, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { hostAction } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang, type MsgKey } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
 import { OS } from "../lib/platform";
 import { normalizeFingerprint, validServer } from "../lib/server-config";
-import { serverStatus, store, useStore, type SettingsSection } from "../lib/store";
+import { serverStatus, store, useStore, PATH_MODES, type SettingsSection } from "../lib/store";
 import { THEMES, setThemePref, useResolvedTheme, useThemePref, type ThemePref } from "../lib/theme";
 import {
   IconArrowLeft,
@@ -541,6 +541,7 @@ function ServerPage() {
   const problem = useStore((s) => s.serverProblem);
   const switching = useStore((s) => s.switchingServer);
   const app = useStore((s) => s.app);
+  const pathMode = useStore((s) => s.pathMode);
   const [editing, setEditing] = useState(false);
   // 刚换了服务器设置、和控制端服务断开的那一下也写"正在连接"
   const state = switching && server.state === "disconnected" ? "connecting" : server.state;
@@ -606,6 +607,20 @@ function ServerPage() {
               )}
             </Row>
           ))}
+        <Row title={t("pathMode.title")} desc={t(`pathMode.desc.${pathMode}`)}>
+          <div className="segmented" role="group" aria-label={t("pathMode.title")}>
+            {PATH_MODES.map((m: PathMode) => (
+              <button
+                key={m}
+                className={pathMode === m ? "active" : ""}
+                aria-pressed={pathMode === m}
+                onClick={() => store.setPathMode(m)}
+              >
+                {t(`pathMode.${m}`)}
+              </button>
+            ))}
+          </div>
+        </Row>
       </Group>
     </>
   );

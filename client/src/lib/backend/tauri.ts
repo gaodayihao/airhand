@@ -132,6 +132,10 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return invoke<string>("clipboard_text");
   }
 
+  getKeyLocks() {
+    return invoke<{ caps?: boolean; num?: boolean }>("get_key_locks").catch(() => null);
+  }
+
   loadDevices() {
     return invoke<SavedDevice[]>("devices_load");
   }

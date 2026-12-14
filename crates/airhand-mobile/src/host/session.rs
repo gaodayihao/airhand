@@ -196,6 +196,7 @@ impl Platform for Phone {
                 shown: vec![0],
                 streams: 1,
                 capture_method: None,
+                key_locks: !self.view_only && info.platform != airhand_proto::session::Platform::Ios,
             }))?;
             // iOS 本来就只能看（系统不允许注入触摸），不是缺了什么权限
             if !self.view_only

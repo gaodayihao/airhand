@@ -226,6 +226,7 @@ impl Platform for Application {
             touch: false,
             actions: vec![],
             capture_method: Some("WGC".into()),
+            key_locks: true,
         }))?;
         Ok(())
     }

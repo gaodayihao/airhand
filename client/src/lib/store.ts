@@ -2,7 +2,7 @@
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import { api, type AppInfo, type Codec, type ExtensionResolution, type HostState, type PresenceUpdate, type PrivacyMode, type Problem, type QualitySettings, type SavedDevice, type SecurityPrefs, type ServerState, type UpdateStatus } from "./api";
+import { api, type AppInfo, type Codec, type ExtensionResolution, type HostState, type PathMode, type PresenceUpdate, type PrivacyMode, type Problem, type QualitySettings, type SavedDevice, type SecurityPrefs, type ServerState, type UpdateStatus } from "./api";
 import type { ResolutionDraft } from "./connection-form";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
@@ -131,6 +131,8 @@ interface State {
   restoreAudioOnEnd: boolean;
   /** 远程结束后让被控端锁屏（默认开） */
   lockOnEnd: boolean;
+  /** 默认连接路径偏好（自动 / 优先锁定直连 / 强制中继） */
+  pathMode: PathMode;
 }
 
 const MAX_RECENT = 8;
@@ -145,6 +147,18 @@ const HOST_MUTE_KEY = "airhand.hostMute";
 const RESTORE_AUDIO_KEY = "airhand.restoreAudioOnEnd";
 const LOCK_ON_END_KEY = "airhand.lockOnEnd";
 const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
+const PATH_MODE_KEY = "airhand.pathMode";
+
+export const PATH_MODES: readonly PathMode[] = ["auto", "direct", "relay"];
+
+function loadPathMode(): PathMode {
+  try {
+    const v = globalThis.localStorage?.getItem(PATH_MODE_KEY);
+    return PATH_MODES.find((m) => m === v) ?? "auto";
+  } catch {
+    return "auto";
+  }
+}
 
 /** 没设置过或无法读取时，仍然从顶部唤出。 */
 function loadToolbarEdge(): ToolbarEdge {
@@ -304,6 +318,7 @@ let state: State = {
   hostMute: loadHostMute(),
   restoreAudioOnEnd: loadRestoreAudioOnEnd(),
   lockOnEnd: loadLockOnEnd(),
+  pathMode: loadPathMode(),
 };
 
 const listeners = new Set<() => void>();
@@ -482,6 +497,12 @@ export const store = {
     saveLocal(LOCK_ON_END_KEY, lockOnEnd ? "1" : "0");
     set({ lockOnEnd });
     persistSecurity();
+  },
+  setPathMode: (pathMode: PathMode) => {
+    if (pathMode === state.pathMode) return;
+    saveLocal(PATH_MODE_KEY, pathMode);
+    set({ pathMode });
+    for (const s of state.sessions.filter(isDesktop)) s.setPathMode(pathMode);
   },
 
   // ── 标签 ──

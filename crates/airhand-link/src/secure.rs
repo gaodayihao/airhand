@@ -1025,6 +1025,7 @@ pub fn controller_intro(
         restore_audio_on_end: false,
         lock_on_end: false,
         file_transfer: false,
+        path_mode: airhand_proto::session::PathMode::Auto,
     }
 }
 

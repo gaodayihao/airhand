@@ -768,6 +768,7 @@ mod tests {
             lock_on_end: false,
             mode: Default::default(),
             file_transfer: false,
+            path_mode: Default::default(),
         }
     }
 

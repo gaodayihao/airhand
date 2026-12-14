@@ -68,6 +68,15 @@ enum class TouchMode(val id: String) {
     }
 }
 
+/** 连接路径偏好：自动 / 优先锁定直连 / 强制中继 */
+enum class PathMode(val id: String) {
+    AUTO("auto"), DIRECT("direct"), RELAY("relay");
+
+    companion object {
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
 /** 电视上画面怎样放进屏幕：自动裁黑边 / 完整显示 / 铺满（保持比例，裁掉超出的部分）/ 拉伸 */
 enum class ScaleMode(val id: String) {
     AUTO("auto"), FIT("fit"), FILL("fill"), STRETCH("stretch");
@@ -178,6 +187,8 @@ data class Settings(
     /** 首页选择了仅观看，输入控制码和点设备都按这个方式连接。 */
     val preferViewOnly: Boolean = false,
     val preferExtension: Boolean = false,
+    /** 连接路径偏好（自动 / 优先锁定直连 / 强制中继） */
+    val pathMode: PathMode = PathMode.AUTO,
 ) {
     fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
         Quality(fps, kbps, maxShort, adaptive, effective)
@@ -238,6 +249,7 @@ data class Settings(
         .put("menuHandleY", menuHandleY.toDouble())
         .put("preferViewOnly", preferViewOnly)
         .put("preferExtension", preferExtension)
+        .put("pathMode", pathMode.id)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -306,6 +318,7 @@ data class Settings(
                     .takeIf { it.isFinite() && it in 0f..1f } ?: d.menuHandleY,
                 preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
                 preferExtension = o.optBoolean("preferExtension", d.preferExtension),
+                pathMode = PathMode.of(o.optStringOrNull("pathMode")),
             )
         }
     }

@@ -106,6 +106,7 @@ impl Platform for FileSession {
             shown: Vec::new(),
             streams: 0,
             capture_method: None,
+            key_locks: false,
         }))?;
         self.out.send(&HostMsg::FileManager(Some(
             FsEvent::RateLimitState {

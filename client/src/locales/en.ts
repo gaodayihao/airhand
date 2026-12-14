@@ -58,6 +58,13 @@ const en: Record<MsgKey, Msg> = {
   "server.useDefaultHint": "Fill in the server address and fingerprint built into the program",
   "server.save": "Save",
   "server.webHint": "The web console's server is set when it's deployed (AIRHAND_SERVER) and can't be changed here",
+  "pathMode.title": "Connection path",
+  "pathMode.auto": "Auto",
+  "pathMode.direct": "Force direct",
+  "pathMode.relay": "Force relay",
+  "pathMode.desc.auto": "Uses direct P2P when available and switches to relay only when direct stalls or becomes clearly slower",
+  "pathMode.desc.direct": "Locks onto direct P2P once connected and won't fall back on RTT jitter; only falls back if the direct connection drops",
+  "pathMode.desc.relay": "Skips hole punching and direct probes, always routing media through the relay server",
 
   "host.title": "This device",
   "host.status.online": "Ready to be controlled",

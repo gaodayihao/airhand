@@ -199,6 +199,13 @@
     <string name="fingerprint_learned">Not set, remembered on the first connection (%1$s…)</string>
     <string name="fingerprint_hint">The SHA-256 fingerprint printed in the server log (64 hex digits, colons allowed). Empty = remember the server\'s certificate on the first connection and refuse a different one later (saving again forgets the remembered one)</string>
     <string name="fingerprint_invalid">The fingerprint must be 64 hex digits</string>
+    <string name="path_mode">Connection path</string>
+    <string name="path_mode_auto">Automatic (recommended)</string>
+    <string name="path_mode_auto_desc">Use direct P2P when available and switch to relay only when direct stalls or becomes clearly slower</string>
+    <string name="path_mode_direct">Force direct</string>
+    <string name="path_mode_direct_desc">Lock onto direct P2P once connected without switching back on latency jitter; only falls back if the direct connection drops</string>
+    <string name="path_mode_relay">Force relay</string>
+    <string name="path_mode_relay_desc">Skip hole punching and direct probes, always routing media through the relay server</string>
     <string name="settings_this_device">This device</string>
     <string name="device_name">Device name</string>
     <string name="device_name_hint">The name others see when they connect</string>

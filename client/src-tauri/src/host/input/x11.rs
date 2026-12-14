@@ -153,6 +153,28 @@ impl X11Injector {
                     }
                     self.wheel = (0, 0);
                 }
+                InputEvent::KeyLocks { caps, num } => {
+                    if (caps.is_some() || num.is_some()) && c.xkb {
+                        let locked = c
+                            .x
+                            .conn
+                            .xkb_get_state(xkb::ID::USE_CORE_KBD.into())?
+                            .reply()?
+                            .locked_mods;
+                        let toggles = [
+                            (*caps, "CapsLock", ModMask::LOCK),
+                            (*num, "NumLock", ModMask::M2),
+                        ];
+                        for (want, code, mask) in toggles {
+                            if let Some(want) = want
+                                && locked.contains(mask) != want
+                                && let Some(kc) = evdev::lookup(code).and_then(|k| u8::try_from(k + 8).ok())
+                            {
+                                c.tap(kc, None)?;
+                            }
+                        }
+                    }
+                }
                 // 桌面被控端不声明触摸和系统操作（HostHello），控制端不会发；手柄由会话交给虚拟手柄（见 gamepad），不到这里
                 InputEvent::Touch { .. }
                 | InputEvent::System { .. }

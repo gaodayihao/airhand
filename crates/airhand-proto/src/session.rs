@@ -430,6 +430,30 @@ pub mod gamepad_buttons {
 }
 
 open_enum! {
+    /// 媒体连接路径偏好（自动 / 优先锁定直连 / 强制中继）
+    #[derive(Default)]
+    pub enum PathMode {
+        /// 自动：直连不明显慢于中转时走直连，直连明显变慢或失联时切回中转
+        #[default]
+        Auto = 0 => "auto",
+        /// 优先锁定直连：打通直连后锁定走直连，不因 RTT 波动或短时探测抖动切回中转；仅直连连接断开时回退并重连
+        Direct = 1 => "direct",
+        /// 强制中继：不发起 STUN / 打洞 / 直连探测，全程只走中转
+        Relay = 2 => "relay",
+    }
+}
+
+impl PathMode {
+    pub fn or_auto(self) -> Self {
+        if self.is_known() { self } else { Self::Auto }
+    }
+
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
+
+open_enum! {
     /// 被控端防窥模式（3 选 1）
     #[derive(Default)]
     pub enum PrivacyMode {
@@ -764,6 +788,9 @@ pub struct HostHello {
     /// 屏幕采集方式（例如 "DXGI"、"ScreenCaptureKit"、"X11"），仅用于信息展示；旧版被控端为 None
     #[cbor(n(11), default)]
     pub capture_method: Option<String>,
+    /// 支持键盘锁定状态同步（[`InputEvent::KeyLocks`]）；旧版被控端为 false
+    #[cbor(n(12), default)]
+    pub key_locks: bool,
 }
 
 impl HostHello {
@@ -993,6 +1020,9 @@ pub enum ControllerMsg {
     /// 独立文件管理器请求（见 [`crate::fs`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(102)]
     FileManager(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<FsRequest>),
+    /// 切换媒体连接路径模式（自动 / 优先锁定直连 / 强制中继），会话中实时生效
+    #[n(103)]
+    PathMode(#[n(0)] PathMode),
 }
 
 impl std::fmt::Debug for ControllerMsg {
@@ -1042,6 +1072,7 @@ impl std::fmt::Debug for ControllerMsg {
                 .field("lock_on_end", lock_on_end)
                 .finish(),
             Self::FileManager(req) => f.debug_tuple("FileManager").field(req).finish(),
+            Self::PathMode(mode) => f.debug_tuple("PathMode").field(mode).finish(),
         }
     }
 }
@@ -1067,7 +1098,8 @@ impl ControllerMsg {
             | Self::Extend { .. }
             | Self::Terminal(_)
             | Self::Unlock { .. }
-            | Self::SecurityConfig { .. } => SessionLane::Control,
+            | Self::SecurityConfig { .. }
+            | Self::PathMode(_) => SessionLane::Control,
         }
     }
 }
@@ -1375,6 +1407,18 @@ pub enum InputEvent {
         #[n(0)]
         pad: u8,
     },
+    /// 同步键盘锁定状态（Caps Lock / Num Lock），由控制端上报绝对目标状态，
+    /// 被控端比对本机真实状态后仅在不一致时翻转。`None` 表示不改动该键。
+    /// 只发给在 [`HostHello::key_locks`] 中声明支持的被控端。
+    #[n(11)]
+    KeyLocks {
+        #[cbor(n(0), default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caps: Option<bool>,
+        #[cbor(n(1), default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        num: Option<bool>,
+    },
 }
 
 impl InputEvent {
@@ -1402,6 +1446,17 @@ impl InputEvent {
                     *dy = dy.saturating_add(ndy);
                 }
                 (Some(last), e) if last.same_gamepad_buttons(&e) => *last = e,
+                (
+                    Some(InputEvent::KeyLocks { caps, num }),
+                    InputEvent::KeyLocks { caps: nc, num: nn },
+                ) => {
+                    if nc.is_some() {
+                        *caps = nc;
+                    }
+                    if nn.is_some() {
+                        *num = nn;
+                    }
+                }
                 (_, e) => out.push(e),
             }
         }
@@ -1682,6 +1737,7 @@ mod tests {
             shown: vec![0],
             streams: 9,
             capture_method: None,
+            key_locks: false,
         };
         let back: HostHello = minicbor::decode(&minicbor::to_vec(&hello).unwrap()).unwrap();
         assert_eq!(back.codecs, hello.codecs);
@@ -1689,13 +1745,14 @@ mod tests {
         assert_eq!(back.actions, hello.actions);
         assert!(back.touch);
         assert_eq!(back.shown, [0]);
+        assert!(!back.key_locks);
         // 最多几路不超过本端的上限；不说（0）就是只能看一个
         assert_eq!(back.max_streams(), crate::MAX_STREAMS);
         let one = HostHello { streams: 0, ..back };
         assert_eq!(one.max_streams(), 1);
         assert_eq!(one.capture_method, None);
 
-        // 新字段往返；旧版（没有这些字段）解出来是 None
+        // 新字段往返；旧版（没有这些字段）解出来是 None / false
         let d = DisplayInfo {
             index: 0,
             name: "DISPLAY1".into(),
@@ -1710,10 +1767,12 @@ mod tests {
         assert_eq!(back, d);
         let h = HostHello {
             capture_method: Some("DXGI".into()),
+            key_locks: true,
             ..one
         };
         let back: HostHello = minicbor::decode(&minicbor::to_vec(&h).unwrap()).unwrap();
         assert_eq!(back.capture_method.as_deref(), Some("DXGI"));
+        assert!(back.key_locks);
 
         // 多屏：第 0 路的字段不写（和只有一路时的字节一样），别的路写上
         let ack = |stream| ControllerDatagram::Ack {
@@ -2029,6 +2088,79 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<StreamView>(json!({ "display": 2 })).unwrap(),
             StreamView::display(2)
+        );
+
+        // KeyLocks: JSON + CBOR + coalesce
+        let lock_events = vec![
+            InputEvent::KeyLocks {
+                caps: Some(true),
+                num: None,
+            },
+            InputEvent::KeyLocks {
+                caps: None,
+                num: Some(false),
+            },
+            InputEvent::KeyLocks {
+                caps: Some(false),
+                num: Some(true),
+            },
+        ];
+        for e in &lock_events {
+            let back: InputEvent = minicbor::decode(&minicbor::to_vec(e).unwrap()).unwrap();
+            assert_eq!(&back, e);
+        }
+        assert_eq!(
+            serde_json::to_value(&lock_events).unwrap(),
+            json!([
+                { "type": "keyLocks", "caps": true },
+                { "type": "keyLocks", "num": false },
+                { "type": "keyLocks", "caps": false, "num": true }
+            ])
+        );
+        assert_eq!(
+            serde_json::from_value::<Vec<InputEvent>>(json!([
+                { "type": "keyLocks", "caps": true },
+                { "type": "keyLocks", "num": false },
+                { "type": "keyLocks", "caps": false, "num": true }
+            ]))
+            .unwrap(),
+            lock_events
+        );
+        let mut coalesced = vec![
+            InputEvent::KeyLocks {
+                caps: Some(true),
+                num: None,
+            },
+            InputEvent::KeyLocks {
+                caps: None,
+                num: Some(false),
+            },
+            InputEvent::Key {
+                code: "KeyA".into(),
+                down: true,
+            },
+            InputEvent::KeyLocks {
+                caps: Some(false),
+                num: None,
+            },
+        ];
+        InputEvent::coalesce(&mut coalesced);
+        assert_eq!(
+            coalesced,
+            vec![
+                InputEvent::KeyLocks {
+                    caps: Some(true),
+                    num: Some(false),
+                },
+                InputEvent::Key {
+                    code: "KeyA".into(),
+                    down: true,
+                },
+                InputEvent::KeyLocks {
+                    caps: Some(false),
+                    num: None,
+                },
+            ]
         );
     }
 }

@@ -368,6 +368,7 @@ class RemoteSession(
                     sec.lockOnEnd,
                     viewOnly = viewOnly,
                     extension = extension,
+                    pathMode = sec.pathMode,
                 )
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
@@ -592,6 +593,7 @@ class RemoteSession(
                     platform = OsKind.fromWire(e.optString("platform")),
                     touch = e.optBoolean("touch"),
                     actions = e.optJSONArray("actions").strings().mapNotNull { SystemAction.fromWire(it) },
+                    keyLocks = e.optBoolean("keyLocks", false),
                 )
                 hello.value = h
                 onHello()

@@ -47,6 +47,12 @@ object Input {
     /** 松开所有按着的键和鼠标按钮（对方也把手柄放回原位） */
     fun releaseAll(): JSONObject = event("releaseAll")
 
+    /** 同步键盘锁定状态（Caps Lock / Num Lock），由被控端比对真实状态后按需翻转 */
+    fun keyLocks(caps: Boolean? = null, num: Boolean? = null): JSONObject = event("keyLocks").apply {
+        if (caps != null) put("caps", caps)
+        if (num != null) put("num", num)
+    }
+
     /**
      * 第 `pad` 个手柄现在的样子（XInput 的格式：按钮位、扳机 0-255、摇杆 -32768..32767 且 Y 向上为正，见 [Gamepads]）
      */

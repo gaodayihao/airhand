@@ -154,6 +154,8 @@ data class HostHello(
     val touch: Boolean,
     /** 支持的系统操作（返回、主页……） */
     val actions: List<SystemAction>,
+    /** 支持键盘锁定状态同步（keyLocks） */
+    val keyLocks: Boolean = false,
 )
 
 /** 系统操作，与 Rust 的 `airhand_proto::session::SystemAction` 对应（JSON 里的名字是 camelCase） */

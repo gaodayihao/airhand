@@ -37,6 +37,7 @@ import {
   type SavedDevice,
   type SessionEvent,
   type MicState,
+  type PathMode,
   type Platform,
   type PrivacyMode,
   type PrivacyState,
@@ -179,6 +180,8 @@ export class RemoteSession implements GamepadTarget {
   hostCodecs: Codec[] = ["h264"];
   /** 对方报告的平台（hello 之前为 null，这时按 hostOs 猜） */
   hostPlatform: Platform | null = null;
+  /** 被控端是否支持键盘锁定状态同步（keyLocks） */
+  private hostKeyLocks = false;
   /** 对方支持的系统操作（手机的返回、主页……）；电脑为空 */
   hostActions: SystemAction[] = [];
   encoder: EncoderState | null = null;
@@ -219,6 +222,8 @@ export class RemoteSession implements GamepadTarget {
   /** 对方现在生效的防窥模式 / 隐私屏保预设（对方说的） */
   privacyActiveMode: PrivacyMode = "off";
   privacyActivePreset = "";
+  /** 会话当前的连接路径偏好（默认跟随全局设置，也可在信号卡内热切换） */
+  pathMode: PathMode = store.get().pathMode;
   /** 对方支持隐私屏保 / 关闭显示屏吗（hello 之后对方会说） */
   overlaySupported = false;
   displayOffSupported = false;
@@ -491,6 +496,8 @@ export class RemoteSession implements GamepadTarget {
       this.emit();
     };
     input.shouldSwapCtrlCommand = () => this.hostPlatform === "mac" && this.swapCtrlCommand;
+    input.supportsKeyLocks = () => this.hostKeyLocks;
+    input.readKeyLocks = api.getKeyLocks ? () => api.getKeyLocks!() : null;
     // 让对方"释放所有按键"时它也把手柄放回了原位：之后重新发一遍手柄现在的样子（按着不动的也得告诉它）
     input.onReleaseAll = () => {
       if (this.gamepadClaimed) gamepads.resync(this);
@@ -548,6 +555,7 @@ export class RemoteSession implements GamepadTarget {
       if (this.attempt.accepts(gen)) this.onEvent(ev);
     };
     this.hostPlatform = null;
+    this.hostKeyLocks = false;
     this.stats = initialStats();
     if (this.application) this.clearApplication();
     // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
@@ -601,6 +609,7 @@ export class RemoteSession implements GamepadTarget {
           hostMute: !this.viewOnly && !this.extension && sec.hostMute,
           restoreAudioOnEnd: sec.restoreAudioOnEnd,
           lockOnEnd: sec.lockOnEnd,
+          pathMode: this.pathMode,
           ...(this.extension && { extension: this.extension }),
           ...(this.viewOnly && { viewOnly: true }),
           ...(this.application && { application: true }),
@@ -816,6 +825,8 @@ export class RemoteSession implements GamepadTarget {
         this.hostName = ev.hostname;
         this.hostOs = ev.os;
         this.hostPlatform = ev.platform;
+        this.hostKeyLocks = ev.keyLocks ?? false;
+        for (const input of this.inputs) input.syncKeyLocks?.();
         // 手机点的是触屏，没有鼠标模式（工具栏也不显示）：一律按自动
         if ((ev.platform === "android" || ev.platform === "ios") && this.input.mode !== "auto") {
           for (const input of this.inputs) input.setMode("auto", false);
@@ -1671,6 +1682,15 @@ export class RemoteSession implements GamepadTarget {
     } else {
       this.emit();
     }
+  }
+
+  /** 切换媒体连接路径偏好（自动 / 优先锁定直连 / 强制中继），并同步通知正在运行中的被控端热切换 */
+  setPathMode(mode: PathMode) {
+    this.pathMode = mode;
+    if (this.sid !== null) {
+      this.command({ cmd: "pathMode", sid: this.sid, mode });
+    }
+    this.emit();
   }
 
   /** 把设置里的静音 / 恢复声音 / 锁屏告诉对方（改了其中一项之后调用；还没连上时连接选项里已经带着） */

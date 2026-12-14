@@ -103,6 +103,7 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
 
     override val keyboard = KeyboardController(
         swapCtrlCommand = { session?.let { it.os == OsKind.MAC && it.swapCtrlCommand.value } == true },
+        supportsKeyLocks = { session?.hello?.value?.keyLocks == true },
     ) { events ->
         if (::view.isInitialized) view.noteKeyboardInput()
         session?.input(events, true)

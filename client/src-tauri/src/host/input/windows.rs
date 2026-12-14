@@ -25,8 +25,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, GetKeyState, SendInput, VK_NUMLOCK,
-    VIRTUAL_KEY,
+    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, GetKeyState, SendInput, VK_CAPITAL,
+    VK_NUMLOCK, VIRTUAL_KEY,
 };
 use windows::Win32::UI::Input::Pointer::{
     POINTER_FLAG_CANCELED, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE,
@@ -333,6 +333,32 @@ impl WinInjector {
                     }
                 }
                 InputEvent::ReleaseAll => release(&mut shared, &mut self.own, &mut self.batch),
+                InputEvent::KeyLocks { caps, num } => {
+                    flush(&shared.device, &mut self.batch);
+                    let toggles = [
+                        (*caps, "CapsLock", capslock_on as fn() -> bool),
+                        (*num, "NumLock", numlock_on as fn() -> bool),
+                    ];
+                    for (want, code, current) in toggles {
+                        if let Some(want) = want
+                            && current() != want
+                            && let Some(k) = keymap::lookup(code)
+                        {
+                            self.batch.extend(shared.change(
+                                &mut self.own,
+                                Control::Key(k),
+                                true,
+                                allow_usb,
+                            ));
+                            self.batch.extend(shared.change(
+                                &mut self.own,
+                                Control::Key(k),
+                                false,
+                                allow_usb,
+                            ));
+                        }
+                    }
+                }
                 InputEvent::Touch { .. } => {
                     // 触摸帧走独立的 Synthetic Pointer 通道，先刷掉前面的键鼠批次以保持顺序
                     flush(&shared.device, &mut self.batch);
@@ -519,10 +545,12 @@ fn keybd(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 
-/// 被控端现在的 NumLock 是不是打开的（切换状态在返回值的低位，见 `GetKeyState` 文档）。
-///
-/// 会话建立时用它决定要不要注入一次 NumLock：Mac 控制端没有 NumLock 键，只有这里能保证
-/// 小键盘数字到 Windows 上不会被当成 Home / 方向键。
+/// 本机现在的 CapsLock 是不是打开的（切换状态在返回值的低位，见 `GetKeyState` 文档）。
+pub(crate) fn capslock_on() -> bool {
+    unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 }
+}
+
+/// 本机现在的 NumLock 是不是打开的（切换状态在返回值的低位，见 `GetKeyState` 文档）。
 pub(crate) fn numlock_on() -> bool {
     unsafe { GetKeyState(VK_NUMLOCK.0 as i32) & 1 != 0 }
 }

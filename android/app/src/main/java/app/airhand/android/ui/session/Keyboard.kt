@@ -26,6 +26,8 @@ import app.airhand.android.controller.KeyMap
 class KeyboardController(
     /** 外接键盘的 Ctrl 和 ⌘ 互换（控制 Mac、这台电脑打开了这个开关时） */
     private val swapCtrlCommand: () -> Boolean = { false },
+    /** 被控端是否支持键盘锁定状态同步（keyLocks） */
+    private val supportsKeyLocks: () -> Boolean = { false },
     private val send: (List<Any>) -> Unit,
 ) {
     /** `flag`：按键事件的 `metaState` 里表示这个修饰键按着的位 */
@@ -45,6 +47,10 @@ class KeyboardController(
 
     /** 按下时和补上的修饰键一起按完了的键（见 [keyDown]）：它的抬起不用再发 */
     private val tapped = HashSet<String>()
+
+    /** 上次已同步给被控端的 Caps / Num Lock 状态，失焦时重置以便回来后重新对齐 */
+    private var lastCaps: Boolean? = null
+    private var lastNum: Boolean? = null
 
     /** 输入法正在组字（例如拼音）的内容，还没有发出去，界面上显示出来 */
     var composing by mutableStateOf("")
@@ -99,16 +105,62 @@ class KeyboardController(
     /** 外接键盘 / 输入法发来的按键事件。返回是否处理了 */
     fun key(e: KeyEvent): Boolean {
         val code = KeyMap.code(e.keyCode) ?: return false
+        val hardware = e.device?.isVirtual == false
         when (e.action) {
-            KeyEvent.ACTION_DOWN -> keyDown(code, e.metaState)
-            KeyEvent.ACTION_UP -> keyUp(code)
+            KeyEvent.ACTION_DOWN -> keyDown(code, e.metaState, hardware)
+            KeyEvent.ACTION_UP -> keyUp(code, e.metaState, hardware)
             else -> return false
         }
         return true
     }
 
+    /** 重置锁键同步缓存（窗口失焦、重连后在下次按键时重新对齐） */
+    fun resetLockSync() {
+        lastCaps = null
+        lastNum = null
+    }
+
     /** 外接键盘按下一个键。`metaState`：按键事件说这时按着哪些修饰键 */
-    internal fun keyDown(code: String, metaState: Int = 0) {
+    internal fun keyDown(code: String, metaState: Int = 0, hardware: Boolean = false) {
+        if (hardware && supportsKeyLocks()) {
+            val caps = (metaState and KeyEvent.META_CAPS_LOCK_ON) != 0
+            val num = (metaState and KeyEvent.META_NUM_LOCK_ON) != 0
+            when (code) {
+                "CapsLock" -> {
+                    if (caps != lastCaps) {
+                        lastCaps = caps
+                        send(listOf(Input.keyLocks(caps = caps)))
+                    }
+                    return
+                }
+                "NumLock" -> {
+                    if (num != lastNum) {
+                        lastNum = num
+                        send(listOf(Input.keyLocks(num = num)))
+                    }
+                    return
+                }
+                else -> {
+                    val syncCaps = if (caps != lastCaps) {
+                        lastCaps = caps
+                        caps
+                    } else {
+                        null
+                    }
+                    // 没有小键盘的平板外接键盘 META_NUM_LOCK_ON 恒为 0：只有开启过、同步过或按小键盘键时才同步 NumLock，
+                    // 避免平白把 Windows 被控端的 NumLock 关掉
+                    val syncNum = if ((num || lastNum != null || code.startsWith("Numpad")) && num != lastNum) {
+                        lastNum = num
+                        num
+                    } else {
+                        null
+                    }
+                    if (syncCaps != null || syncNum != null) {
+                        send(listOf(Input.keyLocks(caps = syncCaps, num = syncNum)))
+                    }
+                }
+            }
+        }
         if (code in MODIFIER_CODES) {
             // 按住时的自动重复照样发，用第一次按下时的映射
             send(listOf(Input.key(held.getOrPut(code) { mapped(code) }, true)))
@@ -138,7 +190,23 @@ class KeyboardController(
     }
 
     /** 外接键盘松开一个键：发按下时发的那个。没见到按下的（那时窗口没有焦点、或者已经一起松开了）不发 */
-    internal fun keyUp(code: String) {
+    internal fun keyUp(code: String, metaState: Int = 0, hardware: Boolean = false) {
+        if (hardware && supportsKeyLocks()) {
+            when (code) {
+                "CapsLock" -> {
+                    val caps = (metaState and KeyEvent.META_CAPS_LOCK_ON) != 0
+                    lastCaps = caps
+                    send(listOf(Input.keyLocks(caps = caps)))
+                    return
+                }
+                "NumLock" -> {
+                    val num = (metaState and KeyEvent.META_NUM_LOCK_ON) != 0
+                    lastNum = num
+                    send(listOf(Input.keyLocks(num = num)))
+                    return
+                }
+            }
+        }
         if (tapped.remove(code)) return
         val sent = held.remove(code) ?: return
         send(listOf(Input.key(sent, false)))
@@ -146,6 +214,7 @@ class KeyboardController(
 
     /** 松开外接键盘按着的所有键，后按下的先松开。窗口失去焦点时：之后的抬起不一定送得到这里，对方那边会一直按着 */
     fun releaseKeys() {
+        resetLockSync()
         tapped.clear()
         if (held.isEmpty()) return
         val ups = held.values.toList().asReversed().map { Input.key(it, false) }

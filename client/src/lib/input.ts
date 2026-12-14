@@ -55,6 +55,10 @@ const CTRL_COMMAND_SWAP = new Map([
 ]);
 const META_KEYS = new Set(["MetaLeft", "MetaRight"]);
 const MODIFIERS = new Set(["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight", "CapsLock", "Fn"]);
+const NUMPAD_DIGIT_CODES = new Set([
+  "Numpad0", "Numpad1", "Numpad2", "Numpad3", "Numpad4",
+  "Numpad5", "Numpad6", "Numpad7", "Numpad8", "Numpad9", "NumpadDecimal",
+]);
 /** PointerEvent.buttons 的位 → 鼠标键 */
 const BUTTON_BITS: [number, MouseButton][] = [[1, "left"], [2, "right"], [4, "middle"], [8, "back"], [16, "forward"]];
 /** 被控端光标隐藏着、只是移动（没按键）时，持续这么久光标还是隐藏的才锁定（见文件开头） */
@@ -178,6 +182,12 @@ export class RemoteInput {
    * 不设置时粘贴键和别的键一样直接发（桌面版的剪贴板由 Rust 端自己同步）
    */
   onPaste: ((e: ClipboardEvent) => void) | null = null;
+  /** 禁用状态同步（旧版被控端不认识 keyLocks）时为 false */
+  supportsKeyLocks: (() => boolean) | null = null;
+  /** 桌面控制端查询本机当前 Caps / Num Lock 状态，用于连接和聚焦时立即对齐 */
+  readKeyLocks: (() => Promise<{ caps?: boolean; num?: boolean } | null>) | null = null;
+  private lastCaps: boolean | null = null;
+  private lastNum: boolean | null = null;
   /** 让对方释放了所有按键（对方也把手柄放回了原位）：会话据此把手柄现在的样子重新发一遍（见 gamepad.ts） */
   onReleaseAll: (() => void) | null = null;
 
@@ -191,11 +201,16 @@ export class RemoteInput {
 
   get interactive() { return this._interactive; }
   set interactive(v: boolean) {
+    const was = this._interactive;
     this._interactive = v;
     if (!v) {
       this.cancelEscHold();
       this.unlock();
       this.swallowing = false;
+      this.lastCaps = null;
+      this.lastNum = null;
+    } else if (!was) {
+      this.syncKeyLocks();
     }
   }
 
@@ -272,6 +287,8 @@ export class RemoteInput {
     this.hiddenMoveSince = null;
     this.userUnlocked = false;
     this.swallowing = false;
+    this.lastCaps = null;
+    this.lastNum = null;
     this.clearCrossWindow();
     this.cancelEscHold();
     this.unlock();
@@ -292,6 +309,45 @@ export class RemoteInput {
     this.crossPending = null;
   }
   focus() { this.canvas.focus({ preventScroll: true }); }
+
+  /** 连接建立或窗口获得焦点时重置锁定状态缓存，并尝试主动读取本机锁定状态同步给被控端 */
+  syncKeyLocks() {
+    this.lastCaps = null;
+    this.lastNum = null;
+    if (!this._interactive || !this.connected() || !this.supportsKeyLocks?.() || this.locked) return;
+    const read = this.readKeyLocks;
+    if (!read) return;
+    const gen = this.generation;
+    void read().then(state => {
+      if (!state || gen !== this.generation || !this._interactive || !this.connected() || !this.supportsKeyLocks?.() || this.locked) return;
+      const ev: Extract<InputEvent, { type: "keyLocks" }> = { type: "keyLocks" };
+      if (state.caps !== undefined && this.lastCaps === null) {
+        ev.caps = state.caps;
+        this.lastCaps = state.caps;
+      }
+      if (state.num !== undefined && this.lastNum === null) {
+        ev.num = state.num;
+        this.lastNum = state.num;
+      }
+      if (ev.caps !== undefined || ev.num !== undefined) this.enqueue([ev], true);
+    });
+  }
+
+  private syncLocksFromEvent(e: KeyboardEvent, force?: "caps" | "num") {
+    if (typeof e.getModifierState !== "function") return;
+    const caps = e.getModifierState("CapsLock");
+    const num = IS_MAC ? null : e.getModifierState("NumLock");
+    const ev: Extract<InputEvent, { type: "keyLocks" }> = { type: "keyLocks" };
+    if (force === "caps" || caps !== this.lastCaps) {
+      ev.caps = caps;
+      this.lastCaps = caps;
+    }
+    if (num !== null && (force === "num" || num !== this.lastNum)) {
+      ev.num = num;
+      this.lastNum = num;
+    }
+    if (ev.caps !== undefined || ev.num !== undefined) this.enqueue([ev], true);
+  }
 
   /** 由 Windows 低级键盘钩子转发的系统快捷键，直接进入发送队列，避免与 DOM keydown/keyup 重复 */
   handleHookKey(code: string, down: boolean) {
@@ -672,7 +728,23 @@ export class RemoteInput {
         if (e.repeat) return;
         this.holdEsc();
       }
-      if (IS_MAC && code === "CapsLock") return this.tapCaps();
+      if (this.supportsKeyLocks?.() && !this.locked) {
+        if (code === "CapsLock") {
+          if (!e.repeat) this.syncLocksFromEvent(e, "caps");
+          return;
+        }
+        if (!IS_MAC && code === "NumLock") {
+          if (!e.repeat) this.syncLocksFromEvent(e, "num");
+          return;
+        }
+        this.syncLocksFromEvent(e);
+        if (IS_MAC && NUMPAD_DIGIT_CODES.has(code) && this.lastNum !== true) {
+          this.lastNum = true;
+          this.enqueue([{ type: "keyLocks", num: true }], true);
+        }
+      } else if (IS_MAC && code === "CapsLock") {
+        return this.tapCaps();
+      }
       if (e.repeat && !this.pressed.has(code)) return;
       this.pressed.add(code);
       this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
@@ -684,7 +756,14 @@ export class RemoteInput {
       if (!code) return;
       if (this.swallowed.delete(code)) return;
       if (code === "Escape") this.cancelEscHold();
-      if (IS_MAC && code === "CapsLock") return this.tapCaps();
+      if (this.supportsKeyLocks?.() && !this.locked) {
+        if (code === "CapsLock" || (!IS_MAC && code === "NumLock")) {
+          this.syncLocksFromEvent(e);
+          return;
+        }
+      } else if (IS_MAC && code === "CapsLock") {
+        return this.tapCaps();
+      }
       this.pressed.delete(code);
       const events: InputEvent[] = [];
       if (IS_MAC && META_KEYS.has(code)) {
@@ -697,7 +776,8 @@ export class RemoteInput {
       events.push({ type: "key", code: this.outgoingCode(code), down: false });
       this.enqueue(events, true);
     });
-    on("blur", () => { this.cancelEscHold(); this.releaseAll(); });
+    on("focus", () => { this.syncKeyLocks(); });
+    on("blur", () => { this.cancelEscHold(); this.lastCaps = null; this.lastNum = null; this.releaseAll(); });
   }
 
   private tapCaps() {

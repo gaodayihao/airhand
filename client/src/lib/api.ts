@@ -411,7 +411,12 @@ export interface ConnectOptions {
   viewOnly?: boolean;
   /** 独立扩展屏：目标屏幕像素数，不是视频画质上限。 */
   extension?: ExtensionResolution;
+  /** 连接路径偏好（自动 / 优先锁定直连 / 强制中继） */
+  pathMode?: PathMode;
 }
+
+/** 连接路径偏好（airhand_proto::session::PathMode） */
+export type PathMode = "auto" | "direct" | "relay";
 
 /** 独立文件管理器：根目录类型 */
 export type FsRootKind = "desktop" | "documents" | "downloads" | "home" | "drive" | "volume";
@@ -646,6 +651,8 @@ export type SessionEvent =
       actions: SystemAction[];
       /** 被控端的屏幕采集方式（"DXGI"、"ScreenCaptureKit"、"X11"），旧版被控端没有 */
       captureMethod?: string;
+      /** 被控端支持键盘锁定状态同步（keyLocks）；旧版为 false/undefined */
+      keyLocks?: boolean;
     }
   | { type: "displays"; displays: DisplayInfo[]; current: number; shown: number[] }
   | { type: "applications"; state: ApplicationState; windows: AppWindow[]; firstSeq: number }
@@ -747,7 +754,9 @@ export type InputEvent =
       rightY?: number;
     }
   /** 第 pad 个手柄拔掉了：被控端拔掉对应的虚拟手柄 */
-  | { type: "gamepadRemoved"; pad: number };
+  | { type: "gamepadRemoved"; pad: number }
+  /** 同步键盘锁定状态（Caps Lock / Num Lock），由被控端比对真实状态后按需翻转 */
+  | { type: "keyLocks"; caps?: boolean; num?: boolean };
 
 /** 对会话的操作，与 airhand_link::controller::Command 对应（JSON 以 cmd 区分） */
 export type Command =
@@ -790,7 +799,9 @@ export type Command =
   /** 锁屏一键登录：向被控端发送密码并注入 */
   | { cmd: "unlock"; sid: number; password: string }
   /** 独立文件管理器请求 */
-  | { cmd: "fileManager"; sid: number; req: FsRequest };
+  | { cmd: "fileManager"; sid: number; req: FsRequest }
+  /** 切换媒体连接路径偏好 */
+  | { cmd: "pathMode"; sid: number; mode: PathMode };
 
 /** 主窗口第二行 Tab 栏热区矩形（CSS 像素，相对主窗口客户区） */
 export interface DockRect {
@@ -975,6 +986,8 @@ export interface Backend {
   readonly keyboardHook?: KeyboardHook;
   /** 本机的被控端（只有桌面版；网页版的控制端不能被控制） */
   readonly host?: LocalHost;
+  /** 查询本机当前的 Caps Lock / Num Lock 状态（只有桌面版） */
+  readonly getKeyLocks?: () => Promise<{ caps?: boolean; num?: boolean } | null>;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

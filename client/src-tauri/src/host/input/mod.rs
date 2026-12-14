@@ -22,10 +22,12 @@ mod x11;
 use airhand_proto::session::{DisplayInfo, InputEvent};
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{INJECTED, modifier_mask};
+pub(crate) use macos::{INJECTED, capslock_on, modifier_mask};
 pub use thread::InjectorThread;
 #[cfg(windows)]
-pub(crate) use windows::{INJECTED, numlock_on, synthetic_touch_supported, touch_recently_injected};
+pub(crate) use windows::{
+    INJECTED, capslock_on, numlock_on, synthetic_touch_supported, touch_recently_injected,
+};
 
 pub struct Injector {
     #[cfg(windows)]

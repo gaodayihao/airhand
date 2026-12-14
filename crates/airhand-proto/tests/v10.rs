@@ -73,6 +73,7 @@ fn signal_and_handshake_layout() {
             restore_audio_on_end: false,
             lock_on_end: false,
             file_transfer: false,
+            path_mode: PathMode::Auto,
         },
         "8a01625043615785181e190fa0190438f500f580f6f40060",
     );
@@ -92,6 +93,7 @@ fn signal_and_handshake_layout() {
             restore_audio_on_end: false,
             lock_on_end: false,
             file_transfer: false,
+            path_mode: PathMode::Auto,
         },
         "8a01625043615785181e190fa0190438f500f480f6f50060",
     );
@@ -110,6 +112,7 @@ fn signal_and_handshake_layout() {
             restore_audio_on_end: false,
             lock_on_end: false,
             file_transfer: false,
+            path_mode: PathMode::Auto,
         },
         "8a01625043615785181e190fa0190438f500f480f6020060",
     );
@@ -128,6 +131,7 @@ fn signal_and_handshake_layout() {
             restore_audio_on_end: false,
             lock_on_end: false,
             file_transfer: false,
+            path_mode: PathMode::Auto,
         },
         "8a01625043615785181e190fa0190438f500f580f6030060",
     );
@@ -163,6 +167,7 @@ fn signal_and_handshake_layout() {
             restore_audio_on_end: true,
             lock_on_end: true,
             file_transfer: false,
+            path_mode: PathMode::Auto,
         },
         "8d01625043615785181e190fa0190438f500f580f6f40165626c61636bf5f5f5",
     );
@@ -182,6 +187,7 @@ fn signal_and_handshake_layout() {
             restore_audio_on_end: false,
             lock_on_end: false,
             file_transfer: true,
+            path_mode: PathMode::Auto,
         },
         "8e01625043615785181e190fa0190438f500f480f6f40060f4f4f4f5",
     );

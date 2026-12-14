@@ -218,6 +218,9 @@ class Injector(private val svc: AccessibilityService) {
             }
             "key" -> key(e.optString("code"), e.optBoolean("down"))
             "text" -> insertText(e.optString("text"))
+            "keyLocks" -> {
+                if (e.has("caps")) capsLock = e.optBoolean("caps")
+            }
             "releaseAll" -> releaseAll()
         }
     }

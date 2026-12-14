@@ -121,6 +121,24 @@ class ProtocolTest {
     }
 
     @Test
+    fun keyLocksSerializesSpecifiedFieldsOnly() {
+        val capsOnly = Input.keyLocks(caps = true)
+        assertEquals("keyLocks", capsOnly.getString("type"))
+        assertTrue(capsOnly.getBoolean("caps"))
+        assertFalse(capsOnly.has("num"))
+
+        val numOnly = Input.keyLocks(num = false)
+        assertEquals("keyLocks", numOnly.getString("type"))
+        assertFalse(numOnly.has("caps"))
+        assertFalse(numOnly.getBoolean("num"))
+
+        val both = Input.keyLocks(caps = false, num = true)
+        assertEquals("keyLocks", both.getString("type"))
+        assertFalse(both.getBoolean("caps"))
+        assertTrue(both.getBoolean("num"))
+    }
+
+    @Test
     fun commandsMatchRust() {
         val want = (0 until fixture.getJSONArray("commands").length()).map { fixture.getJSONArray("commands").getJSONObject(it) }
             .associateBy { it.getString("cmd") }

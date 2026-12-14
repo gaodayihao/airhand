@@ -22,12 +22,12 @@ use airhand_proto::framing;
 use airhand_proto::handshake::{Confirm, PublicKey, SessionMode};
 use airhand_proto::session::{
     ControllerDatagram, ControllerMsg, DirectOffer, HostDatagram, InputEvent, MAX_CLIPBOARD_TEXT,
-    PrivacyMode, QualitySettings, StreamView, sanitize_privacy_preset,
+    PathMode, PrivacyMode, QualitySettings, StreamView, sanitize_privacy_preset,
 };
 use airhand_proto::{MAX_STREAMS, SessionLane};
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
 use super::Incoming;
@@ -301,7 +301,8 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Direct(_)
         | ControllerMsg::Files(_)
         | ControllerMsg::Terminal(None)
-        | ControllerMsg::FileManager(None) => {
+        | ControllerMsg::FileManager(None)
+        | ControllerMsg::PathMode(_) => {
             return None;
         }
     })
@@ -368,6 +369,8 @@ pub struct Admitted {
     pub mode: SessionMode,
     /// 无画面独立文件传输会话（见 `airhand_proto::fs`）：不采屏、不采音、不开隐私屏。被控端未开启时握手里拒绝
     pub file_transfer: bool,
+    /// 开始时连接路径偏好（自动 / 优先锁定直连 / 强制中继）
+    pub path_mode: PathMode,
 }
 
 impl HostStreams {
@@ -416,6 +419,7 @@ impl HostStreams {
             lock_on_end: r.intro.lock_on_end,
             mode: r.intro.mode,
             file_transfer: r.intro.file_transfer,
+            path_mode: r.intro.path_mode.or_auto(),
         };
         info!(
             session_id,
@@ -467,6 +471,7 @@ impl HostStreams {
         let (answers_tx, answers) = mpsc::channel(4);
         let (echoes_tx, echoes) = mpsc::channel(ECHO_QUEUE);
         let started = Arc::new(Notify::new());
+        let (path_mode_tx, path_mode_rx) = watch::channel(admitted.path_mode);
         // 文件消息在读任务里直接处理，不经过平台请求的过滤。仅观看和设备操作不接入文件通道。
         let action_only = matches!(admitted.mode, SessionMode::DeviceAction(_));
         let (files, files_task) = (!action_only && admitted.mode != SessionMode::ViewOnly)
@@ -499,6 +504,7 @@ impl HostStreams {
                 acks: express.acks.clone(),
                 keyframe: control_tx.downgrade(),
                 started: started.clone(),
+                path_mode: path_mode_rx,
             })))
         });
         let reader = OwnedTask(tokio::spawn(read_all(Readers {
@@ -514,6 +520,7 @@ impl HostStreams {
             bulk_tx,
             answers: answers_tx,
             echoes: echoes_tx,
+            path_mode: path_mode_tx,
         })));
         Ok((
             Self {
@@ -607,6 +614,8 @@ struct Readers {
     answers: mpsc::Sender<DirectOffer>,
     /// 探测的回声（从哪条路回来的、探测发出的时刻）也交给它
     echoes: mpsc::Sender<(Via, u64)>,
+    /// 连接路径偏好更新交给直连任务
+    path_mode: watch::Sender<PathMode>,
 }
 
 /// 读控制端的控制通道（第一帧是确认）、大块通道、控制数据报和声音数据报：Ping、确认、麦克风的声音就地处理
@@ -626,6 +635,7 @@ async fn read_all(r: Readers) -> Result<()> {
         bulk_tx,
         answers,
         echoes,
+        path_mode,
     } = r;
     // Ping 和输入都是"晚到了多久"的样本（见 InputClock）
     let clock = Mutex::new(InputClock::default());
@@ -722,6 +732,10 @@ async fn read_all(r: Readers) -> Result<()> {
                 // 直连任务的事（没有直连时没人收，丢掉就是了）
                 ControllerMsg::Direct(offer) => {
                     let _ = answers.try_send(offer);
+                    continue;
+                }
+                ControllerMsg::PathMode(mode) => {
+                    let _ = path_mode.send(mode.or_auto());
                     continue;
                 }
                 ControllerMsg::Input { t, events } => {
@@ -1114,6 +1128,7 @@ mod tests {
             bulk_tx: mpsc::channel(1).0,
             answers: mpsc::channel(1).0,
             echoes: mpsc::channel(1).0,
+            path_mode: watch::channel(PathMode::Auto).0,
         }));
         let (mut sealer, _) = test_lane(false);
         let mut bundler = Bundler::default();
@@ -1205,6 +1220,7 @@ mod tests {
                 bulk_tx: mpsc::channel(1).0,
                 answers: mpsc::channel(1).0,
                 echoes: mpsc::channel(1).0,
+                path_mode: watch::channel(PathMode::Auto).0,
             }));
             if genuine {
                 (&mut confirmed).await.unwrap();

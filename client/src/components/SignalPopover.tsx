@@ -1,10 +1,12 @@
 // 第二行的信号按钮（信号柱 + 连接时长）和点开的连接详情卡。
 // 详情卡里不放任何公网 IP（见 docs/controller-ui-redesign-plan.md 的隐私红线）。
 import { useEffect, useState } from "react";
+import type { PathMode } from "../lib/api";
 import { t, useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import { CODEC_LABEL } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
+import { PATH_MODES, store } from "../lib/store";
 import { IconSignal } from "./Icons";
 import { Popover } from "./Popover";
 import { fmtKbps } from "./QualityPanel";
@@ -108,6 +110,24 @@ function SignalCard({ s }: { s: RemoteSession }) {
           </div>
           <div className="sc-group">
             <Row label={t("signal.channel")} value={st.width > 0 && st.direct !== null ? (st.direct ? t("signal.direct") : t("signal.relayed")) : "—"} />
+            <div className="sc-row" style={{ alignItems: "center" }}>
+              <span className="sc-label">{t("pathMode.title")}</span>
+              <div className="segmented" role="group" aria-label={t("pathMode.title")}>
+                {PATH_MODES.map((m: PathMode) => (
+                  <button
+                    key={m}
+                    className={s.pathMode === m ? "active" : ""}
+                    aria-pressed={s.pathMode === m}
+                    onClick={() => {
+                      store.setPathMode(m);
+                      s.setPathMode(m);
+                    }}
+                  >
+                    {t(`pathMode.${m}`)}
+                  </button>
+                ))}
+              </div>
+            </div>
             <Row label={t("signal.safety")} value={fmtOpt(s.safety)} />
             <Row label={t("signal.hostOs")} value={fmtOpt(s.hostOs)} />
             <Row label={t("signal.hostVersion")} value={fmtOpt(s.hostVersion)} />

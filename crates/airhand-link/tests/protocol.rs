@@ -285,6 +285,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             application: false,
             view_only: false,
             extension: None,
+            path_mode: Default::default(),
         },
     )
 }

@@ -571,3 +571,109 @@ test("handleHookKey 直接入队系统快捷键并同步 pressed 与 releaseAll"
   ]);
   input.dispose();
 });
+
+test("supportsKeyLocks 开启时同步 CapsLock / NumLock 并在焦点切换时重新对齐", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const batches: any[][] = [];
+  let lockState = { caps: true, num: false };
+  const input = new RemoteInput(canvas, () => true, events => batches.push(events));
+  input.supportsKeyLocks = () => true;
+  input.readKeyLocks = async () => ({ ...lockState });
+  input.interactive = true;
+
+  // 刚变为 interactive 时主动读取并同步一次
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(batches.splice(0), [[{ type: "keyLocks", caps: true, num: false }]]);
+
+  // 按 CapsLock / NumLock 直接发 keyLocks，不发原始按键；repeat 不重复发
+  const key = (name: string, code: string, caps: boolean, num: boolean, repeat = false) =>
+    fire(name, {
+      code,
+      repeat,
+      getModifierState: (m: string) => (m === "CapsLock" ? caps : m === "NumLock" ? num : false),
+    });
+
+  key("keydown", "CapsLock", false, false);
+  key("keydown", "CapsLock", false, false, true);
+  key("keyup", "CapsLock", false, false);
+  key("keydown", "NumLock", false, true);
+  key("keyup", "NumLock", false, true);
+  await Promise.resolve();
+  assert.deepEqual(batches.flat().splice(0), [
+    { type: "keyLocks", caps: false },
+    { type: "keyLocks", num: true },
+  ]);
+  batches.length = 0;
+
+  // 普通按键前若检测到状态在外部变了，先补发一次 keyLocks
+  key("keydown", "KeyA", true, true);
+  key("keyup", "KeyA", true, true);
+  await Promise.resolve();
+  assert.deepEqual(batches.flat(), [
+    { type: "keyLocks", caps: true },
+    { type: "key", code: "KeyA", down: true },
+    { type: "key", code: "KeyA", down: false },
+  ]);
+  batches.length = 0;
+
+  // 失焦后切回焦点重新同步
+  lockState = { caps: false, num: true };
+  fire("blur", {});
+  fire("focus", {});
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(batches.flat(), [
+    { type: "releaseAll" },
+    { type: "keyLocks", caps: false, num: true },
+  ]);
+  input.dispose();
+});
+
+test("旧版被控端（supportsKeyLocks=false）或指针锁定时退回原始 CapsLock 按键", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const cleanup = fakeLockDocument(canvas);
+  try {
+    const batches: any[][] = [];
+    const input = new RemoteInput(canvas, () => true, events => batches.push(events));
+    input.supportsKeyLocks = () => false;
+    input.interactive = true;
+
+    fire("keydown", {
+      code: "CapsLock",
+      repeat: false,
+      getModifierState: () => true,
+    });
+    fire("keyup", {
+      code: "CapsLock",
+      getModifierState: () => true,
+    });
+    await Promise.resolve();
+    assert.deepEqual(batches.flat(), [
+      { type: "key", code: "CapsLock", down: true },
+      { type: "key", code: "CapsLock", down: false },
+    ]);
+    batches.length = 0;
+
+    // 即使被控端支持 keyLocks，在游戏指针锁定模式下仍透传物理 CapsLock
+    input.supportsKeyLocks = () => true;
+    input.setMode("game", false);
+    fire("keydown", {
+      code: "CapsLock",
+      repeat: false,
+      getModifierState: () => true,
+    });
+    fire("keyup", {
+      code: "CapsLock",
+      getModifierState: () => true,
+    });
+    await Promise.resolve();
+    assert.deepEqual(batches.flat(), [
+      { type: "key", code: "CapsLock", down: true },
+      { type: "key", code: "CapsLock", down: false },
+    ]);
+    input.dispose();
+  } finally {
+    cleanup();
+  }
+});
