@@ -1,5 +1,5 @@
 // 桌面端：左侧固定导航栏（我的设备 / 全部设备 / 远程协助 & 本机码条）+ 右侧主舞台。
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { api, type HostState } from "../lib/api";
 import { fmtCode, hostAction } from "../lib/actions";
 import { sortDevicesWithPins } from "../lib/home-prefs";
@@ -10,8 +10,10 @@ import { ConnectCard } from "./ConnectCard";
 import { DeviceDetailView } from "./DeviceDetailView";
 import { DeviceList } from "./DeviceList";
 import { HomeSidebar } from "./HomeSidebar";
-import { IconCheck, IconCopy, IconInfo, IconMenu, IconMonitor, IconRefresh, IconShieldCheck, IconWarn } from "./Icons";
+import { IconCheck, IconCopy, IconInfo, IconMenu, IconMonitor, IconRefresh, IconShieldCheck, IconTerminal, IconWarn } from "./Icons";
 import { PairingCode } from "./PairingCode";
+
+const LocalTerminals = lazy(() => import("./LocalTerminals"));
 
 export function HomeView() {
   const t = useT();
@@ -108,6 +110,11 @@ function ThisDevice({ host }: { host: HostState | null }) {
   const name = useStore((s) => s.app?.hostname);
   const status = hostStatus(host);
   const running = host?.runtime === "running";
+  const [viewing, setViewing] = useState(false);
+  const count = host?.terminals.length ?? 0;
+  useEffect(() => {
+    if (!count) setViewing(false);
+  }, [count]);
   return (
     <section className="card host-card" aria-labelledby="host-title">
       <header className="card-head">
@@ -118,6 +125,18 @@ function ThisDevice({ host }: { host: HostState | null }) {
         <span className={`status-pill ${status.tone}`}><span className="dot" />{t(status.label)}</span>
       </header>
       {running && host.controllers.length > 0 && <Controllers host={host} />}
+      {running && count > 0 && (
+        <>
+          <button className="ghost-btn small" onClick={() => setViewing(true)}>
+            <IconTerminal size={17} />{t("terminal.viewLocal", { n: count })}
+          </button>
+          {viewing && (
+            <Suspense fallback={<span className="spinner tiny" />}>
+              <LocalTerminals terminals={host.terminals} onClose={() => setViewing(false)} />
+            </Suspense>
+          )}
+        </>
+      )}
       {host && <HostAlerts host={host} />}
       {running && <Codes host={host} />}
       {running && host.controllers.length === 0 && (

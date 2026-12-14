@@ -155,6 +155,8 @@ export function HomeSidebar({
                 <span className="dot live-ring" />
                 {t("home.controlledBadge")}
               </span>
+            ) : hostRunning && (host?.terminals.length ?? 0) > 0 ? (
+              <span className="sidebar-badge">{host!.terminals.length}</span>
             ) : hasAlert ? (
               <span className="dot warn" />
             ) : null}

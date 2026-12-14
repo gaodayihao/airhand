@@ -475,6 +475,9 @@ enum Action {
     SetWaylandMode {
         mode: config::wayland::Mode,
     },
+    EndTerminal {
+        number: u32,
+    },
     #[cfg(windows)]
     SetVirtualDisplayGpu {
         gpu: String,
@@ -564,6 +567,12 @@ fn do_action(app: &AppHandle, action: Action) {
                 });
             }
         }
+        Action::EndTerminal { number } => match &state.services.lock().unwrap().host {
+            Some(Hosting::InProcess(_)) => host::terminal::host().terminate(number),
+            #[cfg(windows)]
+            Some(Hosting::Service(link)) => link.send(winsvc::ipc::ToAgent::EndTerminal { number }),
+            None => {}
+        },
         #[cfg(windows)]
         Action::SetVirtualDisplayGpu { gpu } => match &state.services.lock().unwrap().host {
             Some(Hosting::Service(link)) => {
@@ -901,6 +910,33 @@ fn host_state(state: tauri::State<'_, AppState>) -> status::HostView {
 fn host_view(state: &AppState) -> status::HostView {
     let hosting = state.services.lock().unwrap().host.is_some();
     status::HostView::of(&state.hub.borrow(), hosting)
+}
+
+/// 仅主窗口可查看本机终端，不走控制端 WebSocket，也不向其他窗口广播。
+#[tauri::command]
+async fn read_terminal(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    number: u32,
+    offset: u64,
+) -> Result<Option<host::terminal::TerminalChunk>, Problem> {
+    if window.label() != CONSOLE {
+        return Err(Problem::NoSession);
+    }
+    #[cfg(windows)]
+    if state.service_mode {
+        let reply = match &state.services.lock().unwrap().host {
+            Some(Hosting::Service(link)) => link.read_terminal(number, offset),
+            _ => return Err(Problem::NoSession),
+        };
+        return tokio::time::timeout(Duration::from_secs(3), reply)
+            .await
+            .map_err(Problem::failed)?
+            .map_err(Problem::failed);
+    }
+    #[cfg(not(windows))]
+    let _ = state;
+    Ok(host::terminal::read(number, offset))
 }
 
 /// 主窗口里对本机和 Airhand 本身的操作（见 [`Action`]）
@@ -1258,6 +1294,7 @@ pub fn run() {
             set_theme,
             save_security_prefs,
             host_state,
+            read_terminal,
             virtual_display_gpus,
             app_action,
             clipboard_text,

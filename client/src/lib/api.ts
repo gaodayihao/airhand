@@ -199,6 +199,18 @@ export interface HostController {
   viewOnly: boolean;
 }
 
+export interface LocalTerminal {
+  number: number;
+  name: string;
+  attached: boolean;
+}
+
+export interface TerminalChunk {
+  size: TermSize;
+  offset: number;
+  data: string; // base64 原始字节，交给 xterm 流式解码
+  more: boolean;
+}
 /**
  * 主窗口里"本机"显示的（桌面版，与 Rust 的 status::HostView 对应）：本机的控制码、配对码、谁在控制本机，
  * 还有设置里本机的选项。某一项是 null 表示这里没有这一项（那个系统没有、还不知道），不显示
@@ -222,6 +234,7 @@ export interface HostState {
   lockOnEnd: boolean | null;
   remoteTerminal: boolean | null;
   waylandMode?: "portal" | "remember" | "wlr" | null;
+  terminals: LocalTerminal[];
   /** Windows 装了虚拟显示器时："" 自动选，"default" 由驱动选，其他值是显卡的 DXGI 名称 */
   virtualDisplayGpu: string | null;
   /** macOS：不自动睡眠 */
@@ -247,6 +260,7 @@ export type HostAction =
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }
   | { cmd: "setWaylandMode"; mode: NonNullable<HostState["waylandMode"]> }
+  | { cmd: "endTerminal"; number: number }
   | { cmd: "setVirtualDisplayGpu"; gpu: string }
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
@@ -261,6 +275,7 @@ export type HostAction =
 /** 桌面版：本机的被控端（见 src-tauri/src/status.rs 的 HostView） */
 export interface LocalHost {
   state(): Promise<HostState>;
+  readTerminal(number: number, offset: number): Promise<TerminalChunk | null>;
   virtualDisplayGpus(): Promise<string[]>;
   /** 变了（包括在托盘菜单里操作的）。返回取消订阅的函数 */
   onChanged(cb: (s: HostState) => void): () => void;
@@ -547,6 +562,11 @@ export interface LocalFsProgress {
   detail?: string | null;
 }
 
+export interface AvailableTerminal {
+  number: number;
+  token: string;
+}
+
 /** 终端的大小（字符数，airhand_proto::terminal::TermSize） */
 export interface TermSize {
   cols: number;
@@ -707,11 +727,13 @@ export type SessionEvent =
   | { type: "clipboardFiles"; clip: number; items: FileEntry[] }
   /** 剪贴板里的文件传不了（被控端那边的、这边的）：哪个文件、为什么 */
   | { type: "fileError"; name: string; error: FileError }
+  /** 新标签可以接回的终端，只包含属于本控制端且已断开的终端。 */
+  | { type: "terminalAvailable"; terminals: AvailableTerminal[] }
   /**
    * 终端开好了 / 接回来了（resumed）：token 是断线重连之后接回它用的，offset 是接下来的输出从第几个字节开始
    * （接回来的比要的晚：中间丢了一段）
    */
-  | { type: "terminalOpened"; term: number; token: string; offset: number; resumed: boolean }
+  | { type: "terminalOpened"; term: number; token: string; offset: number; resumed: boolean; number: number | null; replay: number }
   /** 终端的输出（解好的文字）。bytes：这些文字是几个字节，显示了就加到收到的位置上（确认、接回终端用） */
   | { type: "terminalOutput"; term: number; data: string; bytes: number }
   /** 终端里的程序退出了（输出都已经来了） */
