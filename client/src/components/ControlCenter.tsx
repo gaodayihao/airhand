@@ -4,6 +4,7 @@
 import {
   type ReactNode,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -634,6 +635,8 @@ function SoundPanel({ s }: { s: RemoteSession }) {
 /** 外设：鼠标模式（自动 / 桌面 / 游戏）+ 本机光标；手柄转发开关和手柄列表 */
 function PeripheralsPanel({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const localCursor = useStore((st) => st.localCursor);
+  const softwareCursor = useStore((st) => st.softwareCursor);
+  const softwareHint = useId();
   useSyncExternalStore(gamepads.subscribe, gamepads.getVersion);
   const pads = gamepads.pads;
   const game = s.mouseMode === "game";
@@ -666,6 +669,21 @@ function PeripheralsPanel({ s, onClose }: { s: RemoteSession; onClose: () => voi
             );
           })}
           <div className="dd-sep" />
+          <label className={`dd-item toggle ${game ? "disabled" : ""}`}>
+            <span>
+              {t("mouse.softwareCursor")}
+              <span id={softwareHint} className="muted small block">{t("mouse.softwareCursor.hint")}</span>
+            </span>
+            <input
+              type="checkbox"
+              className="switch"
+              aria-label={t("mouse.softwareCursor")}
+              aria-describedby={softwareHint}
+              checked={softwareCursor}
+              disabled={game}
+              onChange={(e) => store.setSoftwareCursor(e.target.checked)}
+            />
+          </label>
           <label className={`dd-item toggle ${game ? "disabled" : ""}`}>
             <span>
               {t("mouse.localCursor")}

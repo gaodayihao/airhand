@@ -457,6 +457,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   );
 }
 
+
 function ExtensionStatus({ s }: { s: RemoteSession }) {
   const state = s.extensionState;
   const waiting = state === null || state === "starting";

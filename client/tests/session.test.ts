@@ -10,6 +10,7 @@ import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
 import { hitTest, layoutTiles, mapOverflowAcrossDisplays, placeDisplays } from "../src/lib/screens.ts";
 import { RemoteInput } from "../src/lib/input.ts";
+import { LocalCursor } from "../src/lib/cursor.ts";
 
 /** 沙箱里建的对象原型不同，按 JSON 比较 */
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
@@ -64,6 +65,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const storeState: any = {
     enhance: "off",
     decoders: ["h264"],
+    softwareCursor: false,
     privacyMode: "overlay",
     privacyPreset: "black",
     autoPrivacy: true,
@@ -120,7 +122,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     // 第 0 路的 canvas（构造函数里建的）；之后要的假的 canvas 由 newCanvas 建（记着它在哪个窗口里）
     canvases: [fakeCanvas()], canvasHome: [null], screen: { style: {}, getBoundingClientRect: () => ({ left: 0, top: 0 }) },
     newCanvas(home: any) { const c: any = fakeCanvas(); c.home = home; return c; },
-    popouts: new Map(), opening: new Map(), cursorCss: new WeakMap(),
+    popouts: new Map(), opening: new Map(),
     view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {}, requestKeyframe() { calls.push(["keyframe"]); } },
     frames: [{ w: 16, h: 9 }],
     input: { reset() {} },
@@ -128,6 +130,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     onlineAt: -1, attemptAt: 0, retries: 0, dismissedTips: new Set(),
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
   });
+  session.input.cursor = new LocalCursor(session.screen);
   // 也可以走真正的构造函数和输入队列。
   const create = (mode: string) => {
     sandbox.document = { createElement: () => Object.assign(new EventTarget(), fakeCanvas(), { appendChild() {}, focus() {} }) };
@@ -590,6 +593,50 @@ test("本地缩放的倍率限制在最小和最大一档之间，不是数的�
 
 const granted = { sid: 7, resume: [9], hostName: "host", hostOs: "Windows", hostKey: "ab".repeat(32), safety: "123-456" };
 
+function loadStore(prefs: Map<string, string>, extra: object = {}) {
+  const source = fs.readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
+  return vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nstore", {
+    DEFAULT_PRESET: "balanced", TOOLBAR_EDGES: [], ENHANCE_LEVELS: [], SCROLL_STYLES: [],
+    DEFAULT_PRIVACY_PRESET: "black",
+    parsePreferredMode: () => "overlay",
+    parsePrivacyPreset: () => "black",
+    loadDeviceThumbs: () => ({}),
+    loadPinnedCodes: () => [],
+    removeDeviceThumb: () => {},
+    saveDeviceThumb: () => {},
+    savePinnedCodes: () => {},
+    togglePinnedCode: () => [],
+    localStorage: { getItem: (k: string) => prefs.get(k), setItem: (k: string, v: string) => prefs.set(k, v) },
+    api: {}, ...extra,
+  });
+}
+
+test("软件光标默认关闭，浏览器和桌面版分别保存，切换立即刷新所有桌面会话", () => {
+  const prefs = new Map<string, string>();
+  const web = loadStore(prefs);
+  assert.equal(web.get().softwareCursor, false);
+  const refreshed: number[] = [];
+  for (const id of [1, 2]) {
+    web.add({ id, kind: "desktop", setVisible() {}, setForeground() {}, refreshCursor() { refreshed.push(id); } });
+  }
+  web.setSoftwareCursor(true);
+  web.setSoftwareCursor(true);
+  assert.deepEqual(refreshed, [1, 2]);
+  assert.equal(loadStore(prefs).get().softwareCursor, true);
+  const saved: boolean[] = [];
+  const desktop = loadStore(prefs, {
+    __AIRHAND_SOFTWARE_CURSOR__: false,
+    api: { async saveSoftwareCursor(on: boolean) { saved.push(on); } },
+  });
+  assert.equal(desktop.get().softwareCursor, false, "桌面版优先读取配置而不是 localStorage");
+  desktop.setSoftwareCursor(true);
+  desktop.setSoftwareCursor(false);
+  assert.deepEqual(saved, [true, false]);
+  assert.equal(loadStore(prefs).get().softwareCursor, true);
+  web.setSoftwareCursor(false);
+  assert.equal(loadStore(prefs).get().softwareCursor, false);
+});
 test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都不能操作，重连仍只接收画面和声音", async () => {
   const attempts: any[] = [];
   const h = sessionHarness(async (_code, _resume, opts, clipboard) => {
@@ -818,7 +865,7 @@ test("游戏模式：连接选项里就让对方把光标画进画面；换了�
   const s = h.session;
   // 保存的画质里就算带着（之前存的、Rust 那边读回来的）也不算数：只看鼠标模式
   const settings = { fps: 60, bitrateKbps: 8000, maxShort: 1080, adaptive: true, codec: "h265", drawCursor: false };
-  const input: any = { mode: "game", relative: true, reset() {} };
+  const input: any = { ...s.input, mode: "game", relative: true };
   Object.assign(s, { settings, input });
   await s.start();
   assert.equal(opts.settings.drawCursor, true);
@@ -833,8 +880,7 @@ test("游戏模式：连接选项里就让对方把光标画进画面；换了�
   assert.equal("drawCursor" in sent[0][2], false);
 
   // 本机指针：游戏模式锁定着不显示，放开了（没锁定）显示普通的指针，好去点画面
-  const style: any = {};
-  Object.assign(s, { screen: { style } });
+  const style = s.screen.style;
   input.mode = "game";
   s.refreshCursor();
   assert.equal(style.cursor, "none");
@@ -972,9 +1018,9 @@ test("光标画在画面里（对方拖动、缩放窗口）：默认照样显�
   const h = sessionHarness();
   const s = h.session;
   h.store.localCursor = true;
-  const style: any = {};
+  const style = s.screen.style;
   const hidden: boolean[] = [];
-  Object.assign(s, { screen: { style }, input: { relative: false, setRemoteCursorHidden(h: boolean) { hidden.push(h); } } });
+  Object.assign(s.input, { relative: false, setRemoteCursorHidden(h: boolean) { hidden.push(h); } });
   const push = (flags: number) => {
     const b = new Uint8Array(media.HEADER_LEN);
     b[0] = media.CURSOR;
@@ -994,6 +1040,43 @@ test("光标画在画面里（对方拖动、缩放窗口）：默认照样显�
   push(1 | 8);
   assert.equal(style.cursor, "none");
   assert.deepEqual(hidden, [false, false, false, false], "一直没有改发相对移动");
+});
+
+test("软件光标只替换自动和桌面模式的本机指针，主窗口和独立窗口一起生效，不要求对方画光标", () => {
+  const { session: s, store, calls } = sessionHarness();
+  const rendered: any[] = [];
+  const input = (name: string) => ({
+    mode: "auto", relative: false,
+    cursor: { set(shape: string, software: boolean) { rendered.push([name, shape, software]); } },
+  });
+  Object.assign(s, { input: input("main"), hostPlatform: "mac", cursorVisible: true });
+  s.popouts.set("B", { input: input("B") });
+  const check = (shape: string, software: boolean) => {
+    s.refreshCursor();
+    assert.deepEqual(rendered.splice(0), [["main", shape, software], ["B", shape, software]]);
+  };
+  check("default", false);
+  store.softwareCursor = true;
+  check("default", true);
+  assert.equal(s.effectiveSettings().drawCursor, undefined);
+  s.cursorInFrame = true;
+  store.localCursor = false;
+  check("none", true);
+  store.localCursor = true;
+  check("default", true);
+  s.cursorVisible = false;
+  for (const i of s.inputs) i.relative = true;
+  check("none", true);
+  for (const i of s.inputs) { i.mode = "desktop"; i.relative = false; }
+  check("default", true);
+  for (const i of s.inputs) i.mode = "game";
+  check("default", false);
+  for (const i of s.inputs) i.relative = true;
+  check("none", false);
+  assert.equal(s.effectiveSettings().drawCursor, true);
+  s.mode = "viewOnly";
+  check("default", false);
+  assert.deepEqual(calls, []);
 });
 
 test("手柄：对方说了能不能接、正在查看并可以操作时才交给这个会话；能接时发，接不了时按下按钮说一声为什么；震动交给手柄", () => {
