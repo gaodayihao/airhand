@@ -315,6 +315,9 @@ struct SlotState {
     /// 带光标的画面（见模块说明）：各自的序号
     drawn_seq: u64,
     drawn: Option<Arc<Frame>>,
+    /// 空闲保活之后第一次有人订阅：槽位里的帧是保活之前的，屏幕可能已经变了。
+    /// 采集线程取到最新画面（或确认没变）之前不交出去，免得先显示一帧旧画面再闪一下刷新
+    stale: bool,
     error: Option<String>,
     cursor: CursorSnapshot,
 }
@@ -327,6 +330,7 @@ impl FrameSlot {
                 frame: None,
                 drawn_seq: 0,
                 drawn: None,
+                stale: false,
                 error: None,
                 cursor: CursorSnapshot {
                     seq: 0,
@@ -343,6 +347,7 @@ impl FrameSlot {
     fn publish(&self, u: CaptureUpdate) {
         let mut st = self.state.lock().unwrap();
         if let Some(f) = u.frame {
+            st.stale = false;
             st.seq += 1;
             st.frame = Some(f);
             st.error = None;
@@ -424,6 +429,26 @@ impl FrameSlot {
         self.cv.notify_all();
     }
 
+    /// 保活之后重新有人订阅：现有的帧先不交出去（见 `SlotState::stale`）
+    fn mark_stale(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.stale = st.frame.is_some();
+    }
+
+    fn is_stale(&self) -> bool {
+        self.state.lock().unwrap().stale
+    }
+
+    /// 采集器确认过了、画面没变：现有的帧就是最新的，交出去
+    fn clear_stale(&self) {
+        let mut st = self.state.lock().unwrap();
+        if st.stale {
+            st.stale = false;
+            st.seq += 1;
+            self.cv.notify_all();
+        }
+    }
+
     /// 没有订阅者要带光标的画面了：最后一帧不留着，之后再要时不会先拿到过时的画面
     fn clear_drawn(&self) {
         self.state.lock().unwrap().drawn = None;
@@ -455,6 +480,9 @@ impl SlotState {
     /// 这一路最新的一帧的序号。带光标的那一路没人要了被清掉（见 [`FrameSlot::clear_drawn`]）之后是 0：
     /// 再要的时候等新的一帧，不会以为有新帧却拿不到
     fn seq_of(&self, drawn: bool) -> u64 {
+        if self.stale {
+            return 0;
+        }
         match drawn {
             true if self.drawn.is_some() => self.drawn_seq,
             true => 0,
@@ -718,7 +746,9 @@ impl Source {
             {
                 let mut subs = shared.subs.lock().unwrap();
                 subs.map.insert(id, want);
-                subs.empty_since = None;
+                if subs.empty_since.take().is_some() {
+                    shared.slot.mark_stale();
+                }
             }
             shared.idle_cv.notify_all();
             return Subscription { shared, id };
@@ -815,6 +845,30 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 }
             },
         };
+        if shared.slot.is_stale() {
+            // 保活后首次取帧：先传 draw = false 强制走 AcquireNextFrame，避免 drawn_fresh 捷径直接返回旧帧；
+            // DXGI 已累积保活期间的更新，有变化会立刻返回，最多等 16ms 确认无变化后再放行旧帧
+            match c.next(Duration::from_millis(16), &mut pool, false) {
+                Ok(u) => {
+                    if u.frame.is_some()
+                        || u.drawn.is_some()
+                        || u.cursor_visibility.is_some()
+                        || u.cursor_here.is_some()
+                        || u.cursor_shape.is_some()
+                    {
+                        shared.slot.publish(u);
+                    }
+                    shared.slot.clear_stale();
+                }
+                Err(e) => {
+                    info!(screen = index, "capture interrupted, reopening: {e:#}");
+                    cap = None;
+                    pool = FramePool::default();
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            continue;
+        }
         // 按订阅者中最高的帧率节流（按画面的时间戳，见 pace）；DXGI 会在等待期间累积画面更新
         let max_fps = shared.max_fps();
         if max_fps != fps {
@@ -1056,6 +1110,38 @@ mod tests {
         // 到期之后重新订阅：新的采集
         let third = source.subscribe_with(30, 0, false, grace);
         assert!(!Arc::ptr_eq(&shared, &third.shared));
+    }
+
+    /// 保活之后重新订阅：旧帧在采集线程确认之前不交出去，确认后才交
+    #[test]
+    fn stale_frame_is_hidden_until_confirmed() {
+        use super::*;
+        let slot = FrameSlot::new();
+        slot.publish(CaptureUpdate {
+            frame: Some(Arc::new(Frame::from_pixels(
+                2,
+                2,
+                vec![0; 16],
+                Instant::now(),
+            ))),
+            ..Default::default()
+        });
+        assert!(slot.try_newer(0, false).is_some());
+        slot.mark_stale();
+        assert!(slot.try_newer(0, false).is_none());
+        slot.clear_stale();
+        assert!(slot.try_newer(0, false).is_some());
+        slot.mark_stale();
+        slot.publish(CaptureUpdate {
+            frame: Some(Arc::new(Frame::from_pixels(
+                2,
+                2,
+                vec![9; 16],
+                Instant::now(),
+            ))),
+            ..Default::default()
+        });
+        assert!(!slot.is_stale() && slot.try_newer(0, false).is_some());
     }
 
     /// 打断 wait_change_or_stop 不用等满超时
