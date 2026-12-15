@@ -233,6 +233,8 @@
     <string name="auto_rotate_desc">自动跟随手机横竖屏方向，仍可在菜单中手动切换</string>
     <string name="double_tap_keyboard">双击浮标开关键盘</string>
     <string name="double_tap_keyboard_desc">双击悬浮圆钮或贴边细线开关键盘，单击仍打开菜单</string>
+    <string name="right_alt_as_win">右 Alt 映射为 Win 键</string>
+    <string name="right_alt_as_win_desc">外接键盘的右 Alt 当作 Win 键（Meta）使用，避免触发平板自带快捷键或导航栏</string>
     <string name="nav_keys">控制手机时显示导航键</string>
     <string name="nav_keys_desc">在画面下方显示返回、主页、最近任务</string>
     <string name="local_cursor">拖动窗口时显示本地光标</string>

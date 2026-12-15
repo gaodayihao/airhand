@@ -10,7 +10,8 @@ class KeyboardControllerTest {
     private val sent = ArrayList<String>()
     private var swap = false
     private var keyLocks = false
-    private val kb = KeyboardController({ swap }, { keyLocks }) { events -> events.forEach { sent += describe(it) } }
+    private var rightAltAsWin = false
+    private val kb = KeyboardController({ swap }, { keyLocks }, { rightAltAsWin }) { events -> events.forEach { sent += describe(it) } }
 
     private fun describe(e: Any): String {
         if (e !is JSONObject) return e.toString()
@@ -205,5 +206,45 @@ class KeyboardControllerTest {
         kb.keyDown("CapsLock", KeyEvent.META_CAPS_LOCK_ON, hardware = true)
         kb.keyUp("CapsLock", KeyEvent.META_CAPS_LOCK_ON, hardware = true)
         assertEquals(listOf("CapsLock↓", "CapsLock↑"), sent)
+    }
+
+    @Test
+    fun rightAltAsWinMapsAltRightToMetaLeftWhenEnabled() {
+        // 默认关闭：右 Alt 保持原样
+        kb.keyDown("AltRight", KeyEvent.META_ALT_ON or KeyEvent.META_ALT_RIGHT_ON, hardware = true)
+        kb.keyUp("AltRight", 0, hardware = true)
+        assertEquals(listOf("AltRight↓", "AltRight↑"), sent)
+        sent.clear()
+
+        // 开启后：单按右 Alt、右 Alt 组合键均发 MetaLeft，左 Alt 不受影响
+        rightAltAsWin = true
+        kb.keyDown("AltRight", KeyEvent.META_ALT_ON or KeyEvent.META_ALT_RIGHT_ON, hardware = true)
+        kb.keyUp("AltRight", 0, hardware = true)
+        assertEquals(listOf("MetaLeft↓", "MetaLeft↑"), sent)
+        sent.clear()
+
+        kb.keyDown("AltRight", KeyEvent.META_ALT_ON or KeyEvent.META_ALT_RIGHT_ON, hardware = true)
+        kb.keyDown("KeyE", KeyEvent.META_ALT_ON or KeyEvent.META_ALT_RIGHT_ON, hardware = true)
+        kb.keyUp("KeyE", KeyEvent.META_ALT_ON or KeyEvent.META_ALT_RIGHT_ON, hardware = true)
+        kb.keyUp("AltRight", 0, hardware = true)
+        assertEquals(listOf("MetaLeft↓", "KeyE↓", "KeyE↑", "MetaLeft↑"), sent)
+        sent.clear()
+
+        kb.keyDown("AltLeft", KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON, hardware = true)
+        kb.keyUp("AltLeft", 0, hardware = true)
+        assertEquals(listOf("AltLeft↓", "AltLeft↑"), sent)
+        sent.clear()
+
+        // 按下右 Alt 被系统吃掉时，从 metaState 补全 MetaLeft
+        kb.keyDown("KeyE", KeyEvent.META_ALT_ON or KeyEvent.META_ALT_RIGHT_ON, hardware = true)
+        kb.keyUp("KeyE", 0, hardware = true)
+        assertEquals(listOf("MetaLeft↓", "KeyE↓", "KeyE↑", "MetaLeft↑"), sent)
+        sent.clear()
+
+        // 按住期间关闭开关，抬起仍与按下配对松开 MetaLeft
+        kb.keyDown("AltRight", KeyEvent.META_ALT_ON or KeyEvent.META_ALT_RIGHT_ON, hardware = true)
+        rightAltAsWin = false
+        kb.keyUp("AltRight", 0, hardware = true)
+        assertEquals(listOf("MetaLeft↓", "MetaLeft↑"), sent)
     }
 }

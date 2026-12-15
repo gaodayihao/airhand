@@ -102,6 +102,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     /** 弹出软键盘时为 true（这时视图才是一个"编辑框"） */
     var keyboardWanted = false
 
+    /** 菜单、文件管理或连接遮罩层打开时为 true，此时外接键盘不拦截 Esc/Back 等按键 */
+    var overlayOpen = false
+
     private val main = Handler(Looper.getMainLooper())
     private val timers = object : Gestures.Timers {
         override fun after(ms: Long, r: () -> Unit): Any {
@@ -1207,8 +1210,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
      * 返回、音量键等留给本机；电视上、编辑游戏按键时不发。返回是否发了
      */
     fun hardwareKey(e: KeyEvent): Boolean {
-        if (!interactive || editor != null || !hasWindowFocus() || e.keyCode in LOCAL_KEYS) return false
+        if (!interactive || editor != null || overlayOpen || !hasWindowFocus()) return false
         if (e.device?.isVirtual != false) return false
+        if (e.keyCode in LOCAL_KEYS && e.keyCode != KeyEvent.KEYCODE_BACK) return false
         noteKeyboardInput()
         return host.keyboard.key(e)
     }
@@ -1216,11 +1220,14 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     /** 外接键盘在输入法之前发的按键 */
     private val imeBypass = ImeBypass()
 
-    /** 输入法之前：未开启软键盘时所有外接按键直接发给远端；开启时仅 Ctrl / ⌘ 的组合键先发，抬起跟着按下走（见 [ImeBypass]） */
+    /** 输入法之前：未开启软键盘时所有外接按键直接发给远端；开启时仅 Ctrl / ⌘ / Esc / Back 等组合或功能键先发，抬起跟着按下走（见 [ImeBypass]） */
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
         val down = event.action == KeyEvent.ACTION_DOWN
         if (!down && event.action != KeyEvent.ACTION_UP) return super.onKeyPreIme(keyCode, event)
-        val shortcut = event.isCtrlPressed || event.isMetaPressed || keyCode in SHORTCUT_MODIFIERS
+        val rightAltWin = host.keyboard.isRightAltAsWin() &&
+            (keyCode == KeyEvent.KEYCODE_ALT_RIGHT || (event.metaState and KeyEvent.META_ALT_RIGHT_ON) != 0)
+        val shortcut = event.isCtrlPressed || event.isMetaPressed || keyCode in SHORTCUT_MODIFIERS ||
+            keyCode == KeyEvent.KEYCODE_ESCAPE || keyCode == KeyEvent.KEYCODE_BACK || rightAltWin
         if (imeBypass.early(keyCode, down, !keyboardWanted || shortcut) && hardwareKey(event)) {
             if (down) imeBypass.sent(keyCode, event.repeatCount)
             return true

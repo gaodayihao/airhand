@@ -28,6 +28,8 @@ class KeyboardController(
     private val swapCtrlCommand: () -> Boolean = { false },
     /** 被控端是否支持键盘锁定状态同步（keyLocks） */
     private val supportsKeyLocks: () -> Boolean = { false },
+    /** 外接键盘的右 Alt 映射为 Win 键（MetaLeft） */
+    private val rightAltAsWin: () -> Boolean = { false },
     private val send: (List<Any>) -> Unit,
 ) {
     /** `flag`：按键事件的 `metaState` 里表示这个修饰键按着的位 */
@@ -102,10 +104,12 @@ class KeyboardController(
         }
     }
 
+    fun isRightAltAsWin(): Boolean = rightAltAsWin()
+
     /** 外接键盘 / 输入法发来的按键事件。返回是否处理了 */
     fun key(e: KeyEvent): Boolean {
-        val code = KeyMap.code(e.keyCode) ?: return false
         val hardware = e.device?.isVirtual == false
+        val code = if (hardware && e.keyCode == KeyEvent.KEYCODE_BACK) "Escape" else KeyMap.code(e.keyCode) ?: return false
         when (e.action) {
             KeyEvent.ACTION_DOWN -> keyDown(code, e.metaState, hardware)
             KeyEvent.ACTION_UP -> keyUp(code, e.metaState, hardware)
@@ -172,7 +176,16 @@ class KeyboardController(
         val extra = LinkedHashSet<String>()
         for (m in Mod.entries) {
             if (state(m) != Sticky.OFF) extra += m.code
-            if (metaState and m.flag != 0 && side(m.code) !in physical) extra += mapped(m.code)
+            if (metaState and m.flag != 0 && side(m.code) !in physical) {
+                extra += if (m == Mod.ALT && rightAltAsWin() &&
+                    (metaState and KeyEvent.META_ALT_RIGHT_ON) != 0 &&
+                    (metaState and KeyEvent.META_ALT_LEFT_ON) == 0
+                ) {
+                    "MetaLeft"
+                } else {
+                    mapped(m.code)
+                }
+            }
         }
         val remote = heldModifiers(held.values)
         extra.removeAll { side(it) in remote }
@@ -222,8 +235,12 @@ class KeyboardController(
         send(ups)
     }
 
-    /** 外接键盘上的这个键发给对方时是哪个键：只有 Ctrl 和 ⌘ 可能互换 */
-    private fun mapped(code: String): String = if (swapCtrlCommand()) CTRL_COMMAND_SWAP[code] ?: code else code
+    /** 外接键盘上的这个键发给对方时是哪个键：支持右 Alt 映射为 Win，以及 Ctrl 和 ⌘ 互换 */
+    private fun mapped(code: String): String = when {
+        code == "AltRight" && rightAltAsWin() -> "MetaLeft"
+        swapCtrlCommand() -> CTRL_COMMAND_SWAP[code] ?: code
+        else -> code
+    }
 
     /** 不分左右的修饰键（ControlLeft、ControlRight → Control） */
     private fun side(code: String): String = code.removeSuffix("Left").removeSuffix("Right")

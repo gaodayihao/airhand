@@ -238,6 +238,8 @@
     <string name="auto_rotate_desc">Follow your phone\'s physical orientation automatically; you can still rotate manually in the menu</string>
     <string name="double_tap_keyboard">Double-tap menu button for keyboard</string>
     <string name="double_tap_keyboard_desc">Double-tap the floating button or edge line to toggle the keyboard. A single tap still opens the menu.</string>
+    <string name="right_alt_as_win">Map Right Alt to Win</string>
+    <string name="right_alt_as_win_desc">On a connected keyboard, Right Alt works as the Win key (Meta) to avoid triggering tablet shortcuts</string>
     <string name="nav_keys">Navigation keys for phones</string>
     <string name="nav_keys_desc">Back, Home and Recents below the screen when controlling a phone</string>
     <string name="local_cursor">Local cursor while dragging windows</string>

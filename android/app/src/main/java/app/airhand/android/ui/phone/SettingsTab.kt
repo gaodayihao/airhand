@@ -195,6 +195,9 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                     Toggle(Icons.Outlined.Keyboard, stringResource(R.string.double_tap_keyboard), stringResource(R.string.double_tap_keyboard_desc), s.doubleTapKeyboard) { v ->
                         app.updateSettings { it.copy(doubleTapKeyboard = v) }
                     }
+                    Toggle(Icons.Outlined.Keyboard, stringResource(R.string.right_alt_as_win), stringResource(R.string.right_alt_as_win_desc), s.rightAltAsWin) { v ->
+                        app.updateSettings { it.copy(rightAltAsWin = v) }
+                    }
                     Toggle(Icons.Outlined.Navigation, stringResource(R.string.nav_keys), stringResource(R.string.nav_keys_desc), s.navKeys) { v ->
                         app.updateSettings { it.copy(navKeys = v) }
                     }

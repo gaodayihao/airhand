@@ -106,11 +106,13 @@ class SettingsTest {
         assertFalse(def.showStats)
         assertTrue(def.autoRotate)
         assertFalse(def.doubleTapKeyboard)
+        assertFalse(def.rightAltAsWin)
         val parsedEmpty = Settings.parse(JSONObject())
         assertFalse(parsedEmpty.showStats)
         assertTrue(parsedEmpty.autoRotate)
         assertFalse(parsedEmpty.doubleTapKeyboard)
-        val custom = Settings(showStats = true, autoRotate = false, doubleTapKeyboard = true)
+        assertFalse(parsedEmpty.rightAltAsWin)
+        val custom = Settings(showStats = true, autoRotate = false, doubleTapKeyboard = true, rightAltAsWin = true)
         assertEquals(custom, Settings.parse(custom.toJson()))
     }
 

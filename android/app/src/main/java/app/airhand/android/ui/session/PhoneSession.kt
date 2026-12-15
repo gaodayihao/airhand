@@ -411,6 +411,12 @@ fun PhoneSession(
         )
 
         val covered = SessionStatus(session, big = false, onExit = onExit)
+        LaunchedEffect(menu, filesOpen, covered, phase) {
+            view.overlayOpen = menu || filesOpen || covered || phase != RemoteSession.Phase.Live
+        }
+        DisposableEffect(view) {
+            onDispose { view.overlayOpen = false }
+        }
 
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
         val live = phase == RemoteSession.Phase.Live && video != null
@@ -1940,6 +1946,11 @@ private fun PeripheralsCategoryPage(
         desc = stringResource(R.string.double_tap_keyboard_desc),
         checked = settings.doubleTapKeyboard,
     ) { v -> onUpdate { it.copy(doubleTapKeyboard = v) } }
+    ToggleRow(
+        title = stringResource(R.string.right_alt_as_win),
+        desc = stringResource(R.string.right_alt_as_win_desc),
+        checked = settings.rightAltAsWin,
+    ) { v -> onUpdate { it.copy(rightAltAsWin = v) } }
     if (os == OsKind.MAC) SwapCtrlCommand(session)
 
     HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))

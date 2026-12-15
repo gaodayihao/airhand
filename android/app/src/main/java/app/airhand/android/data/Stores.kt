@@ -128,6 +128,8 @@ data class Settings(
     val autoRotate: Boolean = true,
     /** 双击悬浮圆钮直接呼出或收起虚拟键盘（单击仍打开菜单） */
     val doubleTapKeyboard: Boolean = false,
+    /** 外接键盘的右 Alt 映射为 Win 键（MetaLeft），默认关闭 */
+    val rightAltAsWin: Boolean = false,
     /**
      * 对方把光标画进了画面里时（拖动、缩放窗口等）也画本机的光标：跟手，只是和画面里的那个一起有两个。
      * 关掉时只看画面里的（见 [app.airhand.android.ui.session.RemoteView]）
@@ -224,6 +226,7 @@ data class Settings(
         .put("showStats", showStats)
         .put("autoRotate", autoRotate)
         .put("doubleTapKeyboard", doubleTapKeyboard)
+        .put("rightAltAsWin", rightAltAsWin)
         .put("localCursor", localCursor)
         .put("reverseWheel", reverseWheel)
         .put("wheelSpeed", wheelSpeed)
@@ -290,6 +293,7 @@ data class Settings(
                 showStats = o.optBoolean("showStats", d.showStats),
                 autoRotate = o.optBoolean("autoRotate", d.autoRotate),
                 doubleTapKeyboard = o.optBoolean("doubleTapKeyboard", d.doubleTapKeyboard),
+                rightAltAsWin = o.optBoolean("rightAltAsWin", d.rightAltAsWin),
                 localCursor = o.optBoolean("localCursor", d.localCursor),
                 reverseWheel = o.optBoolean("reverseWheel", d.reverseWheel),
                 wheelSpeed = o.optInt("wheelSpeed", d.wheelSpeed).takeIf { it in WHEEL_SPEED_MIN..WHEEL_SPEED_MAX } ?: d.wheelSpeed,
