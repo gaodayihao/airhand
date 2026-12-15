@@ -208,6 +208,7 @@ impl Session {
                     width,
                     height,
                     primary: i == 0,
+                    label: None,
                 }
             })
             .collect()
