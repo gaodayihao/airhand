@@ -49,6 +49,8 @@ struct Refine {
     left: u8,
     /// 关键帧之后快速补画质还剩几次
     key_left: u8,
+    /// 连续多少帧小于 `REFINE_DONE_BYTES`
+    small_streak: u8,
     /// 最早什么时候补
     due: Instant,
 }
@@ -58,6 +60,7 @@ impl Refine {
         Self {
             left: 0,
             key_left: 0,
+            small_streak: 0,
             due: Instant::now(),
         }
     }
@@ -65,6 +68,7 @@ impl Refine {
     fn clear(&mut self) {
         self.left = 0;
         self.key_left = 0;
+        self.small_streak = 0;
     }
 
     fn pending(&self) -> bool {
@@ -80,9 +84,11 @@ impl Refine {
         if force {
             self.key_left = KEY_REFINE_FRAMES;
             self.left = REFINE_FRAMES;
+            self.small_streak = 0;
             self.due = started + KEY_REFINE_INTERVAL;
         } else if fresh {
             self.left = REFINE_FRAMES;
+            self.small_streak = 0;
             if self.key_left > 0 {
                 // 关键帧之后的快速收敛窗口：新画面也在推进码控
                 self.key_left -= 1;
@@ -101,6 +107,26 @@ impl Refine {
             if self.key_left > 0 {
                 self.due = started + KEY_REFINE_INTERVAL;
             }
+        }
+    }
+
+    /// 连续 2 帧小于 `REFINE_DONE_BYTES` 才提前停止补画质，并跳过关键帧后前 2 帧，
+    /// 避免大 IDR 后的 VBV 偿债小帧过早掐断补画质
+    fn after_encode(&mut self, fresh: bool, force: bool, bytes: usize) {
+        if fresh || force {
+            return;
+        }
+        if self.key_left >= KEY_REFINE_FRAMES.saturating_sub(2) {
+            self.small_streak = 0;
+            return;
+        }
+        if bytes < REFINE_DONE_BYTES {
+            self.small_streak = self.small_streak.saturating_add(1);
+            if self.small_streak >= 2 {
+                self.clear();
+            }
+        } else {
+            self.small_streak = 0;
         }
     }
 }
@@ -572,9 +598,7 @@ fn run(
                 }
                 let info = e.info();
                 let len = ef.data.len();
-                if !fresh && !force && len < REFINE_DONE_BYTES {
-                    refine.clear();
-                }
+                refine.after_encode(fresh, force, len);
                 let header = VideoHeader {
                     seq,
                     stream,
@@ -655,6 +679,40 @@ mod tests {
         assert_eq!(r.due, fresh_at + REFINE_AFTER);
         r.before_encode(fresh_at, true, false);
         assert_eq!(r.due, fresh_at + REFINE_AFTER);
+    }
+
+    /// 关键帧后前 2 帧不因字节少提前终止，之后需连续 2 帧小于 REFINE_DONE_BYTES 才停止
+    #[test]
+    fn refine_requires_two_small_frames_and_skips_early_key_refine() {
+        let t0 = Instant::now();
+        let mut r = Refine::new();
+        r.before_encode(t0, true, true);
+        r.after_encode(true, true, 100);
+        // 第 1、2 帧快速补画质：即使极小（VBV 偿债帧）也不累计、不终止
+        for i in 1..=2u64 {
+            let t = t0 + KEY_REFINE_INTERVAL * i as u32;
+            r.before_encode(t, false, false);
+            r.after_encode(false, false, 100);
+            assert!(r.pending());
+            assert_eq!(r.small_streak, 0);
+        }
+        // 第 3 帧小帧：累计为 1，不停止
+        r.before_encode(t0 + KEY_REFINE_INTERVAL * 3, false, false);
+        r.after_encode(false, false, 100);
+        assert!(r.pending());
+        assert_eq!(r.small_streak, 1);
+        // 中间出现大帧：清零连续计数
+        r.before_encode(t0 + KEY_REFINE_INTERVAL * 4, false, false);
+        r.after_encode(false, false, 2000);
+        assert!(r.pending());
+        assert_eq!(r.small_streak, 0);
+        // 连续 2 个小帧：停止补画质
+        r.before_encode(t0 + KEY_REFINE_INTERVAL * 5, false, false);
+        r.after_encode(false, false, 100);
+        assert!(r.pending());
+        r.before_encode(t0 + KEY_REFINE_INTERVAL * 6, false, false);
+        r.after_encode(false, false, 100);
+        assert!(!r.pending());
     }
 
     #[test]

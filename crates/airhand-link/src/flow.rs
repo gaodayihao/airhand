@@ -133,6 +133,8 @@ struct Sent {
     bytes: usize,
     /// 在它之前一共发了多少字节
     before: u64,
+    /// 发送这一帧时上一帧是否还在途（只有连续在途重叠时才能量出链路带宽）
+    overlapped: bool,
 }
 
 /// 一次带着到达时刻的确认
@@ -144,6 +146,7 @@ struct Sample {
     before: u64,
     /// 它排了多久的队（毫秒）
     queue: f64,
+    overlapped: bool,
 }
 
 #[derive(Debug)]
@@ -212,6 +215,7 @@ impl FlowState {
         // 约 1200 字节有效载荷一个 QUIC 包，使用平滑值以减小关键帧的影响。
         self.packets_per_frame =
             0.9 * self.packets_per_frame + 0.1 * bytes.div_ceil(1200).max(1) as f64;
+        let overlapped = !self.pending.is_empty();
         // Android shares a sequence across subscribers, so skipped numbers are
         // not in-flight frames. Never use sent - acked as the queue length.
         if self.pending.is_empty() {
@@ -224,6 +228,7 @@ impl FlowState {
             at: now,
             bytes,
             before: self.total,
+            overlapped,
         });
         self.pending_bytes += bytes;
         self.total += bytes as u64;
@@ -288,6 +293,7 @@ impl FlowState {
             arrived,
             before: f.before,
             queue,
+            overlapped: f.overlapped,
         });
         while self
             .samples
@@ -326,7 +332,7 @@ impl FlowState {
         let (mut bytes, mut us) = (0u64, 0u64);
         for (a, b) in recent.clone().zip(recent.skip(1)) {
             let gap = b.arrived.saturating_sub(a.arrived);
-            if b.queue * 1000.0 >= gap as f64 {
+            if b.overlapped && b.queue * 1000.0 >= gap as f64 {
                 bytes += b.before - a.before;
                 us += gap;
             }
@@ -1344,5 +1350,28 @@ mod tests {
         r.estimate = 2099.0;
         r.apply();
         assert_eq!(r.applied, 2099);
+    }
+
+    /// 低帧率下小帧互相不重叠（前一帧已确认才发下一帧），就算撞上 Wi-Fi 延迟尖峰也不能把静态流量当成链路带宽
+    #[test]
+    fn non_overlapping_jitter_does_not_estimate_low_bandwidth() {
+        let mut f = FlowState::default();
+        f.set_target(4000, true);
+        let t0 = Instant::now();
+        // 第一帧建立基准：2 KB，20 ms 到达
+        f.on_sent_at(1, 2000, t0);
+        f.on_ack_at(1, Some(20_000), t0 + Duration::from_millis(20));
+
+        // 之后每隔 300 ms 发一个 2 KB 的小帧（发时上一帧已确认，未重叠），但撞上 350 ms 的 Wi-Fi 抖动
+        for i in 2..=5u32 {
+            let sent_ms = (i as u64 - 1) * 300;
+            let sent = t0 + Duration::from_millis(sent_ms);
+            let arrived_ms = sent_ms + 370;
+            f.on_sent_at(i, 2000, sent);
+            f.on_ack_at(i, Some(arrived_ms * 1000), t0 + Duration::from_millis(arrived_ms));
+        }
+        assert!(f.busy_kbps().is_none(), "unexpected busy_kbps: {:?}", f.busy_kbps());
+        // 不应一刀砸到地板（4000/6 = 666 kbps）；即使触发一次无带宽估计的降速也只降 20% 到 3200
+        assert!(f.bitrate_kbps() >= 3000, "bitrate dropped too low: {}", f.bitrate_kbps());
     }
 }

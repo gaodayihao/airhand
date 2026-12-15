@@ -1301,6 +1301,19 @@ impl Platform for Desktop {
                 let view = resolve_view(&view, self.displays.len(), MAX_STREAMS);
                 if view != self.view && self.apply_view(view).await {
                     self.out.send(&self.displays_msg())?;
+                    if !self.view.is_empty() && self.injector.is_some() {
+                        let displays = self.stream_displays();
+                        if let Some(injector) = &mut self.injector {
+                            injector.handle(
+                                vec![InputEvent::MouseMove {
+                                    stream: 0,
+                                    x: 0.5,
+                                    y: 0.5,
+                                }],
+                                &displays,
+                            );
+                        }
+                    }
                 }
             }
             Request::Clipboard(text) => {

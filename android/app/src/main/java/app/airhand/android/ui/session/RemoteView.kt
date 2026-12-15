@@ -536,6 +536,12 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         remoteSize = if (w > 0 && h > 0) w to h else null
     }
 
+    /** 切屏时同步把本地光标指针放到屏幕正中（与被控端切屏居中的位置一致） */
+    fun centerCursor() {
+        gestures.setCursor(0.5f, 0.5f)
+        overlay.invalidate()
+    }
+
     /** 还不够一个像素的移动量 */
     private var fracX = 0f
     private var fracY = 0f

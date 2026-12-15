@@ -375,6 +375,13 @@ fun PhoneSession(
     LaunchedEffect(displays, currentDisplay) {
         displays.firstOrNull { it.index == currentDisplay }?.let { view.setRemoteSize(it.width, it.height) }
     }
+    var lastDisplay by remember { mutableStateOf(currentDisplay) }
+    LaunchedEffect(currentDisplay) {
+        if (currentDisplay != lastDisplay) {
+            lastDisplay = currentDisplay
+            view.centerCursor()
+        }
+    }
     LaunchedEffect(gm, os) {
         view.gestures.cancel()
         view.gestures.mode = gm
