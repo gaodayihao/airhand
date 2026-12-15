@@ -231,6 +231,12 @@ impl std::fmt::Debug for Request {
                 .field("preset", preset)
                 .finish(),
             Self::Extend(on) => f.debug_tuple("Extend").field(on).finish(),
+            Self::OrientExtension(landscape) => {
+                f.debug_tuple("OrientExtension").field(landscape).finish()
+            }
+            Self::VirtualDisplay(settings) => {
+                f.debug_tuple("VirtualDisplay").field(settings).finish()
+            }
             Self::Terminal(t) => f.debug_tuple("Terminal").field(t).finish(),
             Self::Unlock(_) => f.debug_tuple("Unlock").field(&"<redacted>").finish(),
             Self::SecurityConfig {

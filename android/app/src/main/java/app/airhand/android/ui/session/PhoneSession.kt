@@ -1450,7 +1450,7 @@ private fun MainMenu(
         ) {
             if (display.canRotate) {
                 DrawerToggleItem(
-                    icon = Icons.Outlined.ScreenRotation,
+                    icon = Icons.Outlined.StayCurrentLandscape,
                     title = stringResource(R.string.extension_auto),
                     checked = display.size.follow,
                     onToggle = session::followExtension,

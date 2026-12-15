@@ -405,6 +405,16 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("on", on)
                 .finish(),
+            Self::OrientExtension { sid, landscape } => f
+                .debug_struct("OrientExtension")
+                .field("sid", sid)
+                .field("landscape", landscape)
+                .finish(),
+            Self::VirtualDisplay { sid, settings } => f
+                .debug_struct("VirtualDisplay")
+                .field("sid", sid)
+                .field("settings", settings)
+                .finish(),
             Self::Clipboard { sid, text } => f
                 .debug_struct("Clipboard")
                 .field("sid", sid)
