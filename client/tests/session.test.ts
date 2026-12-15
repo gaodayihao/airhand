@@ -728,6 +728,15 @@ test("控制台最小化时暂停视频，不切换前台会话；恢复到总�
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   const store = vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nstore", {
     DEFAULT_PRESET: "balanced", TOOLBAR_EDGES: [], ENHANCE_LEVELS: [], SCROLL_STYLES: [],
+    DEFAULT_PRIVACY_PRESET: "black",
+    parsePreferredMode: () => "overlay",
+    parsePrivacyPreset: () => "black",
+    loadDeviceThumbs: () => ({}),
+    loadPinnedCodes: () => [],
+    removeDeviceThumb: () => {},
+    saveDeviceThumb: () => {},
+    savePinnedCodes: () => {},
+    togglePinnedCode: () => [],
   });
   const a = sessionHarness(), b = sessionHarness();
   const settings = Object.freeze({ fps: 120, bitrateKbps: 10000, maxShort: 0, adaptive: true, codec: "h265" });
