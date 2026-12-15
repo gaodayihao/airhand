@@ -392,14 +392,36 @@ impl FrameSlot {
         timeout: Duration,
         drawn: bool,
     ) -> (u64, u64) {
+        static NEVER: AtomicBool = AtomicBool::new(false);
+        self.wait_change_or_stop(frame_after, cursor_after, timeout, drawn, &NEVER)
+    }
+
+    /// 同 [`FrameSlot::wait_change`]，`stop` 置位（并调用 [`FrameSlot::wake`]）后立即返回，不等满超时
+    pub fn wait_change_or_stop(
+        &self,
+        frame_after: u64,
+        cursor_after: u64,
+        timeout: Duration,
+        drawn: bool,
+        stop: &AtomicBool,
+    ) -> (u64, u64) {
         let st = self.state.lock().unwrap();
         let (st, _) = self
             .cv
             .wait_timeout_while(st, timeout, |s| {
-                s.seq_of(drawn) <= frame_after && s.cursor.seq <= cursor_after
+                !stop.load(Ordering::Acquire)
+                    && s.seq_of(drawn) <= frame_after
+                    && s.cursor.seq <= cursor_after
             })
             .unwrap();
         (st.seq_of(drawn), st.cursor.seq)
+    }
+
+    /// 外部需要打断 `wait_change_or_stop` 时（例如编码管线停止）唤醒所有等待者。先拿锁再通知，
+    /// 避免等待者刚检查完条件、还没开始等的间隙里丢失唤醒
+    pub fn wake(&self) {
+        let _guard = self.state.lock().unwrap();
+        self.cv.notify_all();
     }
 
     /// 没有订阅者要带光标的画面了：最后一帧不留着，之后再要时不会先拿到过时的画面
@@ -479,18 +501,89 @@ struct Want {
     draw: bool,
 }
 
+/// 最后一个订阅者退订后，采集器空闲保活的时间（多屏来回切换时复用，不用重新打开 DXGI 复制）
+#[cfg(windows)]
+const CAPTURE_IDLE_GRACE: Duration = Duration::from_secs(10);
+#[cfg(not(windows))]
+const CAPTURE_IDLE_GRACE: Duration = Duration::ZERO;
+
+#[derive(Default)]
+struct SubsState {
+    map: HashMap<u64, Want>,
+    /// 订阅者什么时候变空的（保活期间才有值）
+    empty_since: Option<Instant>,
+}
+
 struct CaptureShared {
     key: Key,
     slot: FrameSlot,
     stop: AtomicBool,
-    subs: Mutex<HashMap<u64, Want>>,
+    /// 锁顺序：先 `HUB` 再 `subs`
+    subs: Mutex<SubsState>,
+    /// 订阅者变空后继续采集线程的保活：新订阅者来了、或者要退出了时唤醒
+    idle_cv: Condvar,
+    /// 没有订阅者之后保活多久；零：立即停止
+    grace: Duration,
 }
 
 impl CaptureShared {
+    fn new(key: Key, grace: Duration) -> Self {
+        Self {
+            key,
+            slot: FrameSlot::new(),
+            stop: AtomicBool::new(false),
+            subs: Mutex::default(),
+            idle_cv: Condvar::new(),
+            grace,
+        }
+    }
+
+    fn is_idle(&self) -> bool {
+        self.subs.lock().unwrap().map.is_empty()
+    }
+
+    /// 没有订阅者时等着（不采集）。返回 `None`：保活到期（已从 HUB 移除）或已停止，线程该退出；
+    /// `Some(resumed)`：有订阅者了，`resumed` 为真说明是从空闲中唤醒的
+    fn wait_while_idle(&self) -> Option<bool> {
+        let mut subs = self.subs.lock().unwrap();
+        let mut waited = false;
+        loop {
+            if self.stop.load(Ordering::Acquire) {
+                return None;
+            }
+            if !subs.map.is_empty() {
+                return Some(waited);
+            }
+            let since = *subs.empty_since.get_or_insert_with(Instant::now);
+            let left = self.grace.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                // 到期：按固定的锁顺序（先 HUB 再 subs，和 subscribe 一致）再确认一次
+                drop(subs);
+                let mut hub = HUB.lock().unwrap();
+                subs = self.subs.lock().unwrap();
+                if subs.map.is_empty() {
+                    self.stop.store(true, Ordering::Release);
+                    if hub
+                        .get(&self.key)
+                        .and_then(Weak::upgrade)
+                        .is_some_and(|s| std::ptr::eq(Arc::as_ptr(&s), self))
+                    {
+                        hub.remove(&self.key);
+                    }
+                    return None;
+                }
+                continue;
+            }
+            waited = true;
+            subs = self.idle_cv.wait_timeout(subs, left).unwrap().0;
+        }
+    }
+
     fn max_fps(&self) -> u8 {
         self.subs
             .lock()
             .unwrap()
+            .map
             .values()
             .map(|w| w.fps)
             .max()
@@ -500,7 +593,7 @@ impl CaptureShared {
 
     /// 有订阅者要带光标的画面
     fn wants_drawn(&self) -> bool {
-        self.subs.lock().unwrap().values().any(|w| w.draw)
+        self.subs.lock().unwrap().map.values().any(|w| w.draw)
     }
 }
 
@@ -520,9 +613,24 @@ impl Subscription {
     }
 
     pub fn set_fps(&self, fps: u8) {
-        if let Some(w) = self.shared.subs.lock().unwrap().get_mut(&self.id) {
+        if let Some(w) = self.shared.subs.lock().unwrap().map.get_mut(&self.id) {
             w.fps = fps;
         }
+    }
+
+    /// 可以从别的线程唤醒在这路画面上的等待（见 [`FrameSlot::wake`]）
+    pub fn waker(&self) -> SlotWaker {
+        SlotWaker(self.shared.clone())
+    }
+}
+
+/// 唤醒某一路画面槽位上等待的句柄（不影响采集的订阅计数）
+#[derive(Clone)]
+pub struct SlotWaker(Arc<CaptureShared>);
+
+impl SlotWaker {
+    pub fn wake(&self) {
+        self.0.slot.wake();
     }
 }
 
@@ -531,10 +639,16 @@ impl Drop for Subscription {
         // 先拿 hub 锁，保证与 subscribe 的"复用判断"互斥
         let mut hub = HUB.lock().unwrap();
         let mut subs = self.shared.subs.lock().unwrap();
-        subs.remove(&self.id);
-        if subs.is_empty() {
-            self.shared.stop.store(true, Ordering::Release);
-            hub.remove(&self.shared.key);
+        subs.map.remove(&self.id);
+        if subs.map.is_empty() {
+            if self.shared.grace.is_zero() || self.shared.stop.load(Ordering::Acquire) {
+                self.shared.stop.store(true, Ordering::Release);
+                hub.remove(&self.shared.key);
+            } else {
+                // 空闲保活：采集线程继续持有 DXGI 复制但不取帧，grace 内有人再订阅就直接复用
+                subs.empty_since = Some(Instant::now());
+                self.shared.idle_cv.notify_all();
+            }
         }
     }
 }
@@ -580,7 +694,19 @@ impl Source {
         }
     }
 
+    /// 没人订阅后保活多久：只有 Windows 上的显示器采集（DXGI 重新打开很慢）保活
+    fn idle_grace(&self) -> Duration {
+        match self {
+            Self::Display(_) if cfg!(windows) => CAPTURE_IDLE_GRACE,
+            _ => Duration::ZERO,
+        }
+    }
+
     pub(super) fn subscribe(&self, fps: u8, max_short: u16, draw: bool) -> Subscription {
+        self.subscribe_with(fps, max_short, draw, self.idle_grace())
+    }
+
+    fn subscribe_with(&self, fps: u8, max_short: u16, draw: bool, grace: Duration) -> Subscription {
         let key = self.key(max_short, draw);
         let index = key.0;
         let want = Want { fps, draw };
@@ -589,15 +715,16 @@ impl Source {
         if let Some(shared) = hub.get(&key).and_then(Weak::upgrade)
             && !shared.stop.load(Ordering::Acquire)
         {
-            shared.subs.lock().unwrap().insert(id, want);
+            {
+                let mut subs = shared.subs.lock().unwrap();
+                subs.map.insert(id, want);
+                subs.empty_since = None;
+            }
+            shared.idle_cv.notify_all();
             return Subscription { shared, id };
         }
-        let shared = Arc::new(CaptureShared {
-            key,
-            slot: FrameSlot::new(),
-            stop: AtomicBool::new(false),
-            subs: Mutex::new(HashMap::from([(id, want)])),
-        });
+        let shared = Arc::new(CaptureShared::new(key, grace));
+        shared.subs.lock().unwrap().map.insert(id, want);
         hub.insert(key, Arc::downgrade(&shared));
         let thread_shared = shared.clone();
         let source = self.clone();
@@ -630,6 +757,31 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     let mut fps = shared.max_fps();
     let mut pacer = Pacer::new(fps);
     while !shared.stop.load(Ordering::Acquire) {
+        if !shared.grace.is_zero() && shared.is_idle() {
+            // 空闲保活：不再取帧（零 CPU / GPU 开销），DXGI 会替我们累积画面更新。
+            // 先取走一次手头的更新、并让采集器退出带光标的状态，再次有人订阅时按需重新开始
+            if let Some(c) = cap.as_mut() {
+                if let Ok(u) = c.next(Duration::ZERO, &mut pool, false)
+                    && (u.frame.is_some() || u.cursor_shape.is_some())
+                {
+                    shared.slot.publish(u);
+                }
+            }
+            shared.slot.clear_drawn();
+            match shared.wait_while_idle() {
+                None => break,
+                Some(true) => {
+                    // 从空闲唤醒：重新按订阅者的帧率排节奏
+                    fps = shared.max_fps();
+                    if let Some(c) = cap.as_mut() {
+                        c.set_fps(fps);
+                    }
+                    pacer = Pacer::new(fps);
+                }
+                Some(false) => {}
+            }
+            continue;
+        }
         let c = match cap.as_mut() {
             Some(c) => c,
             None => match source.open(shared.max_fps(), max_short, system_cursor) {
@@ -827,12 +979,7 @@ mod tests {
         let settings = QualitySettings::default();
         let source = Source::Display(u8::MAX);
         let key = source.key(settings.max_short, false);
-        let shared = Arc::new(CaptureShared {
-            key,
-            slot: FrameSlot::new(),
-            stop: AtomicBool::new(false),
-            subs: Mutex::default(),
-        });
+        let shared = Arc::new(CaptureShared::new(key, Duration::ZERO));
         HUB.lock().unwrap().insert(key, Arc::downgrade(&shared));
         let _other = source.subscribe(settings.fps, settings.max_short, false);
         let (out, _control, _bulk) = queue::channel();
@@ -869,14 +1016,64 @@ mod tests {
             let header = VideoHeader::decode(&packet[4..]).unwrap();
             assert!(header.key && header.reference.is_none());
             assert_eq!(header.seq, next);
-            assert_eq!(shared.subs.lock().unwrap().len(), 2);
+            assert_eq!(shared.subs.lock().unwrap().map.len(), 2);
             // 不确认最后一帧。暂停仍应退出并清空在途窗口，但不重置帧序号。
             Pipeline::suspend(&mut slot).await;
             assert!(slot.is_none() && flow.next_seq() > next);
             assert!(flow.wait_room(1 << 30, &AtomicBool::new(false), Duration::ZERO));
-            assert_eq!(shared.subs.lock().unwrap().len(), 1);
+            assert_eq!(shared.subs.lock().unwrap().map.len(), 1);
             while rx.try_recv().is_ok() {}
         }
+    }
+
+    /// 订阅者退订后在保活期内重新订阅，复用同一个采集；过了保活期采集线程自己退出并从 HUB 移除
+    #[test]
+    fn idle_capture_is_reused_then_expires() {
+        use super::*;
+        let source = Source::Display(201);
+        let grace = Duration::from_millis(400);
+        let key = source.key(0, false);
+        let first = source.subscribe_with(30, 0, false, grace);
+        let shared = first.shared.clone();
+        drop(first);
+        assert!(
+            !shared.stop.load(Ordering::Acquire),
+            "kept alive while idle"
+        );
+        let second = source.subscribe_with(30, 0, false, grace);
+        assert!(
+            Arc::ptr_eq(&shared, &second.shared),
+            "reused within the grace period"
+        );
+        assert!(second.shared.subs.lock().unwrap().empty_since.is_none());
+        drop(second);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !shared.stop.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "capture thread never expired");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(HUB.lock().unwrap().get(&key).is_none());
+        // 到期之后重新订阅：新的采集
+        let third = source.subscribe_with(30, 0, false, grace);
+        assert!(!Arc::ptr_eq(&shared, &third.shared));
+    }
+
+    /// 打断 wait_change_or_stop 不用等满超时
+    #[test]
+    fn waking_interrupts_the_wait() {
+        use super::*;
+        let slot = Arc::new(FrameSlot::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (s, f) = (slot.clone(), stop.clone());
+        let t = std::thread::spawn(move || {
+            let started = Instant::now();
+            s.wait_change_or_stop(0, u64::MAX, Duration::from_secs(5), false, &f);
+            started.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        stop.store(true, Ordering::Release);
+        slot.wake();
+        assert!(t.join().unwrap() < Duration::from_millis(1000));
     }
 
     /// NV12 → BGRA：每行有填充（CoreVideo 按 64 字节对齐）时和紧密排列的结果一样；BT.709 有限范围的红、蓝

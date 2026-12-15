@@ -26,7 +26,7 @@ use bytes::Bytes;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use super::capture::{self, Frame};
+use super::capture::{self, Frame, SlotWaker};
 use super::cursor::{Reported, SharedCursor};
 use super::encoder::{Encoder, LtrControl};
 use super::pace::Pacer;
@@ -37,6 +37,73 @@ const REFINE_FRAMES: u8 = 8;
 const REFINE_AFTER: Duration = Duration::from_millis(200);
 /// 补的这一帧不到这么大，说明已经没什么可补的了
 const REFINE_DONE_BYTES: usize = 512;
+/// 关键帧之后快速补画质的最大帧数：让低延迟码控在低帧率下也能迅速排空 VBV、补齐文字残差
+const KEY_REFINE_FRAMES: u8 = 6;
+/// 关键帧之后补画质的间隔：比 `REFINE_AFTER` 短得多，又比 30 fps 的帧间隔（33 ms）长，
+/// 低帧率（0~15 fps）时主动补帧，30~60 fps 滚动、动画时不和新画面抢编码器
+const KEY_REFINE_INTERVAL: Duration = Duration::from_millis(45);
+
+/// 补画质的状态
+struct Refine {
+    /// 画面停下来之后还要补几次
+    left: u8,
+    /// 关键帧之后快速补画质还剩几次
+    key_left: u8,
+    /// 最早什么时候补
+    due: Instant,
+}
+
+impl Refine {
+    fn new() -> Self {
+        Self {
+            left: 0,
+            key_left: 0,
+            due: Instant::now(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.left = 0;
+        self.key_left = 0;
+    }
+
+    fn pending(&self) -> bool {
+        self.left > 0
+    }
+
+    fn is_due(&self, now: Instant) -> bool {
+        self.left > 0 && now >= self.due
+    }
+
+    /// 编码一帧之前记账：新画面、关键帧之后从头开始补；补的帧本身只减次数
+    fn before_encode(&mut self, started: Instant, fresh: bool, force: bool) {
+        if force {
+            self.key_left = KEY_REFINE_FRAMES;
+            self.left = REFINE_FRAMES;
+            self.due = started + KEY_REFINE_INTERVAL;
+        } else if fresh {
+            self.left = REFINE_FRAMES;
+            if self.key_left > 0 {
+                // 关键帧之后的快速收敛窗口：新画面也在推进码控
+                self.key_left -= 1;
+                self.due = started
+                    + if self.key_left > 0 {
+                        KEY_REFINE_INTERVAL
+                    } else {
+                        REFINE_AFTER
+                    };
+            } else {
+                self.due = started + REFINE_AFTER;
+            }
+        } else {
+            self.key_left = self.key_left.saturating_sub(1);
+            self.left = self.left.saturating_sub(1);
+            if self.key_left > 0 {
+                self.due = started + KEY_REFINE_INTERVAL;
+            }
+        }
+    }
+}
 
 pub struct Pipeline {
     ctrl: Arc<Ctrl>,
@@ -50,6 +117,8 @@ struct Ctrl {
     /// 最近发出去的关键帧的序号（0：还没有）：控制端要的关键帧已经在路上了就不再编（见 [`Pipeline::request_keyframe`]）
     last_key: AtomicU32,
     stop: AtomicBool,
+    /// 编码线程当前在等的那一路画面槽位：停止时唤醒它，不用等满 `wait_change` 的超时
+    waker: Mutex<Option<SlotWaker>>,
     flow: Arc<Flow>,
     /// 会话的光标（整个会话一份，几路画面谁报的算数见 [`SharedCursor`]）
     cursor: Arc<Mutex<SharedCursor>>,
@@ -90,6 +159,7 @@ impl Pipeline {
             force_key: AtomicBool::new(true),
             last_key: AtomicU32::new(0),
             stop: AtomicBool::new(false),
+            waker: Mutex::new(None),
             flow,
             cursor,
         });
@@ -126,8 +196,7 @@ impl Pipeline {
     /// Join off the async worker before replacing a pipeline: old encoded frames
     /// must not interleave with the new encoder's keyframe.
     pub async fn stop(mut self) {
-        self.ctrl.stop.store(true, Ordering::Release);
-        self.ctrl.flow.wake();
+        self.ctrl.request_stop();
         if let Some(thread) = self.thread.take() {
             let _ = tokio::task::spawn_blocking(move || thread.join()).await;
         }
@@ -146,8 +215,17 @@ impl Pipeline {
 
 impl Drop for Pipeline {
     fn drop(&mut self) {
-        self.ctrl.stop.store(true, Ordering::Release);
-        self.ctrl.flow.wake();
+        self.ctrl.request_stop();
+    }
+}
+
+impl Ctrl {
+    fn request_stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        self.flow.wake();
+        if let Some(w) = self.waker.lock().unwrap().as_ref() {
+            w.wake();
+        }
     }
 }
 
@@ -197,6 +275,40 @@ fn drop_encoder(enc: &mut Option<Encoder>) {
     }
 }
 
+/// 编码器移交给后台线程释放：Media Foundation 编码器的 `Shutdown` 常要 100~500 ms。
+/// 只在编码线程已经不会再编码、发送任何帧之后才这样用
+struct Deferred(Option<Encoder>, Option<Arc<Frame>>);
+
+// 编码器只在释放时换了线程。硬件 MFT 是 MTA 里的自由线程对象（后台线程释放前也先进 MTA），
+// 其余后端的编码器本来就能在线程之间移动
+unsafe impl Send for Deferred {}
+
+fn drop_encoder_async(enc: &mut Option<Encoder>, last_frame: &mut Option<Arc<Frame>>) {
+    let Some(e) = enc.take() else { return };
+    // 编码器可能引用着采集的 GPU 设备：最后一帧一起交给后台线程，保证先释放编码器再释放画面
+    let deferred = Deferred(Some(e), last_frame.take());
+    let _ = std::thread::Builder::new()
+        .name("airhand-encoder-drop".into())
+        .spawn(move || {
+            #[cfg(windows)]
+            unsafe {
+                use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            }
+            let mut deferred = deferred;
+            let started = Instant::now();
+            drop(deferred.0.take());
+            drop(deferred.1.take());
+            let took = started.elapsed();
+            if took > Duration::from_millis(500) {
+                warn!(
+                    took_ms = took.as_millis() as u64,
+                    "closing the encoder took long"
+                );
+            }
+        });
+}
+
 fn run(
     ctrl: Arc<Ctrl>,
     stream: u8,
@@ -211,6 +323,7 @@ fn run(
     // 控制端的游戏模式要光标画进画面：读带光标的那一路（见 capture 的"带光标的画面"）
     let mut draw = settings.draw_cursor;
     let mut sub = screen.subscribe(settings.fps, settings.max_short, draw);
+    *ctrl.waker.lock().unwrap() = Some(sub.waker());
     let mut enc: Option<Encoder> = None;
     // 硬件编码器连续失败时改用软件编码；GPU 零拷贝连续失败时硬件编码器改用内存里的画面
     let mut hw_failures = 0u32;
@@ -225,8 +338,7 @@ fn run(
         .set_target(settings.bitrate_kbps, settings.adaptive);
     let mut reported_error: Option<String> = None;
     // 补画质：还要补几次、最早什么时候补
-    let mut refine_left = 0u8;
-    let mut refine_due = Instant::now();
+    let mut refine = Refine::new();
     info!(
         stream,
         screen = sub.index(),
@@ -238,7 +350,7 @@ fn run(
     let send = |msg: &HostMsg| send_msg_cancellable(&out, &ctrl.stop, msg);
     let notice = |n: Notice| send(&HostMsg::Notice(Some(n)));
 
-    while !ctrl.stop.load(Ordering::Acquire) {
+    'main: while !ctrl.stop.load(Ordering::Acquire) {
         let v = ctrl.settings_ver.load(Ordering::Acquire);
         if v != ver {
             ver = v;
@@ -259,9 +371,10 @@ fn run(
                 }
                 draw = settings.draw_cursor;
                 sub = screen.subscribe(settings.fps, settings.max_short, draw);
+                *ctrl.waker.lock().unwrap() = Some(sub.waker());
                 (frame_seq, cursor_seq, shape_seq) = (0, 0, 0);
                 last_frame = None;
-                refine_left = 0;
+                refine.clear();
             }
             sub.set_fps(settings.fps);
             pacer.set_fps(settings.fps);
@@ -280,15 +393,16 @@ fn run(
             info!(?settings, "quality settings updated");
         }
 
-        let wait = if refine_left > 0 {
-            refine_due
+        let wait = if refine.pending() {
+            refine
+                .due
                 .saturating_duration_since(Instant::now())
                 .clamp(Duration::from_millis(1), Duration::from_millis(40))
         } else {
             Duration::from_millis(40)
         };
         let slot = sub.slot();
-        let (fs, cs) = slot.wait_change(frame_seq, cursor_seq, wait, draw);
+        let (fs, cs) = slot.wait_change_or_stop(frame_seq, cursor_seq, wait, draw, &ctrl.stop);
 
         // 光标变化：可见性和形状引用走控制通道（只留最新值）；控制端还没有的形状（动画光标第一次转到的帧）
         // 先把图像排进大块通道，和剪贴板共用：队列满了不等，下一轮再发最新形状（见 CursorCache）。
@@ -340,9 +454,9 @@ fn run(
                 reported_error = Some(err);
             }
             // 画面静止但控制端需要关键帧（例如解码器重置）、等不到帧了要恢复，或者该补画质了：重新编码上一帧
-            let refine = refine_left > 0 && Instant::now() >= refine_due;
+            let refining = refine.is_due(Instant::now());
             let recover = ctrl.flow.recovering();
-            if !((force || refine || recover) && last_frame.is_some()) {
+            if !((force || refining || recover) && last_frame.is_some()) {
                 continue;
             }
         } else if reported_error.take().is_some() {
@@ -363,7 +477,7 @@ fn run(
             .wait_window(settings.fps, &ctrl.stop, Duration::from_millis(50))
         {
             if ctrl.stop.load(Ordering::Acquire) {
-                return;
+                break 'main;
             }
         }
         // 取等待期间到达的最新一帧；没有的话重新编码上一帧（关键帧、补画质）
@@ -431,13 +545,7 @@ fn run(
             plan
         };
 
-        // 新画面、关键帧之后从头开始补；补的帧本身只减次数
-        if fresh || force {
-            refine_left = REFINE_FRAMES;
-            refine_due = started + REFINE_AFTER;
-        } else {
-            refine_left = refine_left.saturating_sub(1);
-        }
+        refine.before_encode(started, fresh, force);
         match e.encode(&frame, force) {
             Ok(Some(ef)) => {
                 if ctrl.stop.load(Ordering::Acquire) {
@@ -455,7 +563,7 @@ fn run(
                     .wait_room(size, &ctrl.stop, Duration::from_millis(50))
                 {
                     if ctrl.stop.load(Ordering::Acquire) {
-                        return;
+                        break 'main;
                     }
                 }
                 let (seq, reference) = ctrl.flow.sent_frame(size, ef.key, plan, ef.ltr);
@@ -465,7 +573,7 @@ fn run(
                 let info = e.info();
                 let len = ef.data.len();
                 if !fresh && !force && len < REFINE_DONE_BYTES {
-                    refine_left = 0;
+                    refine.clear();
                 }
                 let header = VideoHeader {
                     seq,
@@ -506,12 +614,49 @@ fn run(
         }
         last_frame = Some(frame);
     }
+    // 编码循环已经退出，不会再发任何帧：编码器放到后台线程慢慢关，不挡着切换显示器
+    drop_encoder_async(&mut enc, &mut last_frame);
+    *ctrl.waker.lock().unwrap() = None;
     info!(stream, screen = sub.index(), "encoding pipeline stopped");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 关键帧之后即使画面只有 5 fps（每 200 ms 一帧新画面），也按 KEY_REFINE_INTERVAL 补画质
+    #[test]
+    fn keyframe_refines_quickly_at_low_frame_rate() {
+        let t0 = Instant::now();
+        let mut r = Refine::new();
+        r.before_encode(t0, true, true);
+        assert_eq!((r.left, r.key_left), (REFINE_FRAMES, KEY_REFINE_FRAMES));
+        assert!(!r.is_due(t0));
+        assert!(r.is_due(t0 + KEY_REFINE_INTERVAL));
+        // 补画质的帧一直补满收敛窗口，期间间隔都是 KEY_REFINE_INTERVAL
+        let mut now = t0;
+        for _ in 0..KEY_REFINE_FRAMES {
+            now += KEY_REFINE_INTERVAL;
+            assert!(r.is_due(now));
+            r.before_encode(now, false, false);
+        }
+        assert_eq!(r.key_left, 0);
+        // 5 fps 的新画面（200 ms 间隔）不会把快速收敛饿死：窗口里的新画面也推进计数
+        let mut r = Refine::new();
+        r.before_encode(t0, true, true);
+        let fresh_at = t0 + Duration::from_millis(200);
+        r.before_encode(fresh_at, true, false);
+        assert_eq!(r.key_left, KEY_REFINE_FRAMES - 1);
+        assert_eq!(r.due, fresh_at + KEY_REFINE_INTERVAL);
+        // 窗口用完之后回到常规的静止补画质
+        r.key_left = 1;
+        r.before_encode(fresh_at, true, false);
+        assert_eq!(r.key_left, 0);
+        assert_eq!(r.due, fresh_at + REFINE_AFTER);
+        r.before_encode(fresh_at, true, false);
+        assert_eq!(r.due, fresh_at + REFINE_AFTER);
+    }
+
     #[test]
     fn stopping_encoder_interrupts_a_full_output_queue() {
         let (tx, _rx) = mpsc::channel(1);

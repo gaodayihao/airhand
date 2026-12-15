@@ -8,8 +8,9 @@
 //!     只用和采集同一块显卡上的编码器（双显卡的笔记本上另一块显卡的编码器拿不到这个设备的纹理）；
 //!   * **内存**：BGRA 直接转换进 MF 缓冲区（NV12），编码器自己再传到显卡上。
 
+use std::collections::HashMap;
 use std::mem::ManuallyDrop;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use airhand_proto::session::{Codec, EncoderInfo};
@@ -139,7 +140,7 @@ pub(crate) fn probe_adapter(adapter: &IDXGIAdapter1, codec: Codec) -> Result<boo
     }
     let source = Arc::new(D3dSource::new(device, ctx)?);
     let frame = GpuFrame::new(source, 1280, 720, Rotation::None)?;
-    MfEncoder::open_first(encoders, codec, 1280, 720, 30, 3000, Some(&frame))?;
+    MfEncoder::open_first(encoders, codec, 1280, 720, 30, 3000, Some(&frame), false)?;
     Ok(true)
 }
 
@@ -470,6 +471,38 @@ fn nv12_texture(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D
 
 // ───────────────────────────── 编码器 ─────────────────────────────
 
+/// 探测结果的缓存键：同一块显卡、同一种编码格式、同一种输入（GPU 零拷贝 / 内存）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ProbeKey {
+    luid: Option<u64>,
+    codec: Codec,
+    gpu: bool,
+}
+
+/// 第一次探测（冒烟测试 + 长期参考帧探测）通过的结果。之后同一个键直接用，不再试编：
+/// 每次试编的帧都白白编一遍，还会让码率控制的缓冲区（VBV）在第一帧之前就被占用，
+/// 切换显示器时第一帧发糊、也慢
+#[derive(Debug, Clone)]
+struct ProbeResult {
+    /// 探测通过的编码器（同一块显卡上有多个编码器时优先用它）
+    name: String,
+    /// 实测可用的长期参考帧槽位数
+    ltr_slots: u8,
+}
+
+static PROBE_CACHE: LazyLock<Mutex<HashMap<ProbeKey, ProbeResult>>> =
+    LazyLock::new(Default::default);
+
+fn probe_cached(key: &ProbeKey) -> Option<ProbeResult> {
+    PROBE_CACHE.lock().unwrap().get(key).cloned()
+}
+
+fn probe_invalidate(key: &ProbeKey) {
+    if PROBE_CACHE.lock().unwrap().remove(key).is_some() {
+        tracing::info!(?key, "dropped the cached encoder probe");
+    }
+}
+
 /// 长期参考帧要几个槽位（见 `airhand_link::refs`）：一个是控制端确认收到了的，另一个轮流标最近的帧
 const LTR_SLOTS: u8 = 2;
 
@@ -494,6 +527,10 @@ pub struct MfEncoder {
     ltr_slots: u8,
     /// 下一帧的长期参考帧控制
     next_ltr: LtrControl,
+    /// 探测结果是缓存的（没有试编过）时的缓存键：第一帧就失败要作废缓存，免得坏缓存一直跳过探测
+    probe_key: Option<ProbeKey>,
+    /// 已经编出过帧
+    encoded_ok: bool,
 }
 
 impl MfEncoder {
@@ -533,18 +570,31 @@ impl MfEncoder {
         let encoders = gpu
             .and_then(|g| enum_mfts(codec, Some(g.d3d().luid())).ok())
             .unwrap_or_else(|| enum_hardware(codec));
-        Self::open_first(encoders, codec, w, h, fps, kbps, gpu)
+        Self::open_first(encoders, codec, w, h, fps, kbps, gpu, true)
     }
 
+    /// `use_cache`：用（并更新）进程级的探测缓存。虚拟显示器选卡（`probe_adapter`）要每次真的试，不用缓存
+    #[allow(clippy::too_many_arguments)]
     fn open_first(
-        encoders: Vec<IMFActivate>,
+        mut encoders: Vec<IMFActivate>,
         codec: Codec,
         w: u32,
         h: u32,
         fps: u8,
         kbps: u32,
         gpu: Option<&GpuFrame>,
+        use_cache: bool,
     ) -> Result<Self> {
+        let key = ProbeKey {
+            luid: gpu.map(|g| g.d3d().luid()),
+            codec,
+            gpu: gpu.is_some(),
+        };
+        let cached = use_cache.then(|| probe_cached(&key)).flatten();
+        if let Some(c) = &cached {
+            // 上次探测通过的编码器排最前面（其余的留着兜底）
+            encoders.sort_by_key(|a| friendly_name(a) != c.name);
+        }
         let mut last_err = anyhow!("no hardware encoder available");
         for activate in encoders {
             let name = friendly_name(&activate);
@@ -556,19 +606,55 @@ impl MfEncoder {
                 last_err = anyhow!("{name} is on another GPU");
                 continue;
             }
-            let input = match gpu.map(|g| GpuInput::new(g, w, h, fps)).transpose() {
-                Ok(i) => i,
-                // 视频处理器不行，换哪个编码器都一样
-                Err(e) => return Err(e.context("the GPU can't scale and convert the frames")),
+            // 命中缓存：只在探测通过的那个编码器上跳过试编，失败了作废缓存、带探测再试一遍
+            let use_cached = cached.as_ref().filter(|c| c.name == name);
+            let attempts: &[Option<u8>] = match use_cached {
+                Some(c) => &[Some(c.ltr_slots), None],
+                None => &[None],
             };
-            match unsafe { Self::open(activate.clone(), &name, codec, w, h, fps, kbps, input, gpu) }
-            {
-                Ok(e) => return Ok(e),
-                Err(e) => {
-                    unsafe {
-                        let _ = activate.ShutdownObject();
+            for &cached_ltr in attempts {
+                let input = match gpu.map(|g| GpuInput::new(g, w, h, fps)).transpose() {
+                    Ok(i) => i,
+                    // 视频处理器不行，换哪个编码器都一样
+                    Err(e) => return Err(e.context("the GPU can't scale and convert the frames")),
+                };
+                match unsafe {
+                    Self::open(
+                        activate.clone(),
+                        &name,
+                        codec,
+                        w,
+                        h,
+                        fps,
+                        kbps,
+                        input,
+                        gpu,
+                        cached_ltr,
+                    )
+                } {
+                    Ok(mut e) => {
+                        if cached_ltr.is_some() {
+                            e.probe_key = Some(key);
+                        } else if use_cache {
+                            PROBE_CACHE.lock().unwrap().insert(
+                                key,
+                                ProbeResult {
+                                    name: name.clone(),
+                                    ltr_slots: e.ltr_slots,
+                                },
+                            );
+                        }
+                        return Ok(e);
                     }
-                    last_err = e.context(name);
+                    Err(e) => {
+                        unsafe {
+                            let _ = activate.ShutdownObject();
+                        }
+                        if cached_ltr.is_some() {
+                            probe_invalidate(&key);
+                        }
+                        last_err = e.context(name.clone());
+                    }
                 }
             }
         }
@@ -586,6 +672,7 @@ impl MfEncoder {
         kbps: u32,
         gpu: Option<GpuInput>,
         first: Option<&GpuFrame>,
+        cached_ltr: Option<u8>,
     ) -> Result<Self> {
         unsafe {
             let transform: IMFTransform = activate.ActivateObject().context("ActivateObject")?;
@@ -636,7 +723,9 @@ impl MfEncoder {
                 // 静态属性，要在设置媒体类型之前。低 16 位是槽位数，高 16 位是信任模式（1：一直可用，直到用
                 // CODECAPI_AVEncVideoUseLTRFrame 说明只用哪些）。编码器真的支持与否看输出（见下面的冒烟测试）。
                 // 只用在信得过的地方（见 ltr_trusted）
-                ltr_slots = if ltr_trusted(codec, name)
+                // 探测结果是缓存的：之前实测不能用就不设置
+                ltr_slots = if cached_ltr != Some(0)
+                    && ltr_trusted(codec, name)
                     && set(
                         &CODECAPI_AVEncVideoLTRBufferControl,
                         VARIANT::from(LTR_SLOTS as u32 | 1 << 16),
@@ -735,7 +824,14 @@ impl MfEncoder {
                 gpu,
                 ltr_slots,
                 next_ltr: LtrControl::default(),
+                probe_key: None,
+                encoded_ok: false,
             };
+            if cached_ltr.is_some() {
+                // 同一个编码器、同一块显卡上探测过了：不再试编。发给控制端的第一帧就是编出的第一帧，
+                // 码率控制的缓冲区是干净的（试编的帧会先占掉它，之后紧跟着的关键帧就只能用很高的量化）
+                return Ok(enc);
+            }
             // 冒烟测试：编码一帧（GPU 零拷贝时就用第一帧画面，整条路都走一遍），确保这个编码器在当前参数下真的能工作
             let gpu_first = first.filter(|_| enc.gpu.is_some());
             let black = vec![
@@ -791,6 +887,20 @@ impl MfEncoder {
             }
             Ok(enc)
         }
+    }
+
+    /// 缓存的探测结果在第一帧就失败了：作废缓存，下次重新探测
+    fn track(&mut self, r: Result<Option<EncodedFrame>>) -> Result<Option<EncodedFrame>> {
+        match &r {
+            Ok(Some(_)) => self.encoded_ok = true,
+            Err(_) if !self.encoded_ok => {
+                if let Some(key) = self.probe_key.take() {
+                    probe_invalidate(&key);
+                }
+            }
+            _ => {}
+        }
+        r
     }
 
     unsafe fn sequence_header(t: &IMFTransform) -> Vec<u8> {
@@ -1072,8 +1182,10 @@ impl VideoEncoder for MfEncoder {
         if self.gpu.is_some() {
             bail!("this encoder takes textures on the GPU");
         }
-        let sample = self.make_input(bgra)?;
-        self.submit(sample, force_key)
+        let r = self
+            .make_input(bgra)
+            .and_then(|sample| self.submit(sample, force_key));
+        self.track(r)
     }
 
     fn takes_gpu(&self) -> bool {
@@ -1081,13 +1193,16 @@ impl VideoEncoder for MfEncoder {
     }
 
     fn encode_gpu(&mut self, frame: &GpuFrame, force_key: bool) -> Result<Option<EncodedFrame>> {
-        let input = self
-            .gpu
-            .as_mut()
-            .ok_or_else(|| anyhow!("this encoder takes frames in memory"))?;
-        let tex = input.convert(frame)?;
-        let sample = self.texture_input(&tex)?;
-        self.submit(sample, force_key)
+        let r = (|| {
+            let input = self
+                .gpu
+                .as_mut()
+                .ok_or_else(|| anyhow!("this encoder takes frames in memory"))?;
+            let tex = input.convert(frame)?;
+            let sample = self.texture_input(&tex)?;
+            self.submit(sample, force_key)
+        })();
+        self.track(r)
     }
 }
 
@@ -1278,7 +1393,18 @@ mod tests {
             for activate in enum_hardware(codec) {
                 let name = friendly_name(&activate);
                 let mut e = match unsafe {
-                    MfEncoder::open(activate.clone(), &name, codec, w, h, 30, 2000, None, None)
+                    MfEncoder::open(
+                        activate.clone(),
+                        &name,
+                        codec,
+                        w,
+                        h,
+                        30,
+                        2000,
+                        None,
+                        None,
+                        None,
+                    )
                 } {
                     Ok(e) => e,
                     Err(err) => {
@@ -1391,7 +1517,18 @@ mod tests {
         for (codec, activate) in encoders {
             let name = format!("{} ({codec:?})", friendly_name(&activate));
             let Ok(mut e) = (unsafe {
-                MfEncoder::open(activate.clone(), &name, codec, w, h, 30, 3000, None, None)
+                MfEncoder::open(
+                    activate.clone(),
+                    &name,
+                    codec,
+                    w,
+                    h,
+                    30,
+                    3000,
+                    None,
+                    None,
+                    None,
+                )
             }) else {
                 continue;
             };

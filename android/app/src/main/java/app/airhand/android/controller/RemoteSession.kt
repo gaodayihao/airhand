@@ -801,8 +801,8 @@ class RemoteSession(
         return !Native.ctlCall(h, cmd.toString()).contains("\"err\"")
     }
 
-    private fun currentSettings(): Quality {
-        val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it)) }
+    private fun currentSettings(displayIndex: Int = currentDisplay.value): Quality {
+        val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it, displayIndex)) }
         return if (background) q.copy(fps = minOf(q.fps, BACKGROUND_FPS)) else q
     }
 
@@ -812,9 +812,9 @@ class RemoteSession(
      * 双指放大着时先放宽到放大后需要的（见 [setZoom]，不会比画质设置里的低；“原画”也只要放大后显示得出来的）；
      * 没放大时不要比屏幕上显示得出来的更大的画面（见 [setViewport]）。界面上的画质选择不变。
      */
-    private fun decodableMaxShort(q: Quality): Int {
+    private fun decodableMaxShort(q: Quality, displayIndex: Int = currentDisplay.value): Int {
         var s = q.maxShort
-        displays.value.firstOrNull { it.index == currentDisplay.value }?.let { d ->
+        displays.value.firstOrNull { it.index == displayIndex }?.let { d ->
             val zoom = zoomShown
             if (zoom != null) {
                 val need = VideoFit.zoomMaxShort(d.width, d.height, zoom.first, zoom.second)
@@ -984,6 +984,15 @@ class RemoteSession(
 
     fun selectDisplay(index: Int) {
         if (extension != null) return
+        // 先按目标屏的尺寸把设置发过去（控制通道有序）：对方切屏时直接按正确的短边上限建编码器，
+        // 收到 displays 后再 refreshSettings 时设置没变，不会再重建一次编码器。
+        // 之前放不下的限制是按旧屏的，切屏后也要重新来（同 displays 处理里的 frameLimit = null）
+        frameLimit = null
+        val next = currentSettings(index)
+        if (next != sentSettings) {
+            sentSettings = next
+            command { Commands.settings(it, next) }
+        }
         command { Commands.display(it, index) }
     }
 
