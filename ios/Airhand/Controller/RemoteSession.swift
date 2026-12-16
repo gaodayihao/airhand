@@ -467,8 +467,12 @@ final class RemoteSession {
                 self.refreshSettings()
             }
         case "stats":
+            let r = e.obj("route")
+            let fam = r?.int("family")
             let st = Stats(fps: e.dbl("fps") ?? 0, kbps: e.dbl("kbps") ?? 0, rttMs: e.dbl("rttMs"), width: e.int("width") ?? 0,
-                           height: e.int("height") ?? 0, direct: e.bool("direct"))
+                           height: e.int("height") ?? 0, direct: e.bool("direct"),
+                           routeState: r?.str("state"), directMs: r?.dbl("directMs"), relayMs: r?.dbl("relayMs"),
+                           family: (fam == 4 || fam == 6) ? fam : nil)
             main { self.stats = st }
         case "notice":
             guard let o = e.obj("notice") else { return }

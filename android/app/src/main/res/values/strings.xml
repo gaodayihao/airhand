@@ -397,6 +397,13 @@
     <!-- 画面走的路：直连不经过服务器，中转经过服务器 -->
     <string name="path_direct">Direct</string>
     <string name="path_relayed">Relayed</string>
+    <string name="route_trying">Trying a direct connection</string>
+    <string name="route_punch_failed">Hole punching failed: no matching UDP probes</string>
+    <string name="route_handshake_failed">Peer traffic detected, direct handshake failed</string>
+    <string name="route_relay_faster">Direct available, relay is faster</string>
+    <string name="route_standby">Direct connected, not in use yet</string>
+    <string name="route_lost">Direct lost, back on relay</string>
+    <string name="route_unavailable">Direct negotiation unavailable</string>
     <string name="hud_connection">Link</string>
     <string name="hud_path_direct">Direct UDP</string>
     <string name="hud_path_relayed">Relayed UDP</string>

@@ -87,6 +87,14 @@ function Row({ label, value }: { label: string; value: string }) {
   );
 }
 
+function families(mask: number | null): string {
+  return mask === 3 ? "IPv4 · IPv6" : mask === 2 ? "IPv6" : mask === 1 ? "IPv4" : "—";
+}
+
+function pathLatency(ms: number | null): string {
+  return ms === null ? "—" : `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`;
+}
+
 function SignalCard({ s }: { s: RemoteSession }) {
   const st = s.stats;
   const live = s.state === "live";
@@ -128,6 +136,25 @@ function SignalCard({ s }: { s: RemoteSession }) {
                 ))}
               </div>
             </div>
+            {st.route && (
+              <>
+                <div className="sc-note" role="status">{t(`route.state.${st.route.state}`)}</div>
+                {st.route.state !== "relayOnly" && s.pathMode !== "relay" && (
+                  <>
+                    {(st.route.directMs !== null || st.route.relayMs !== null) && (
+                      <>
+                        <Row label={t("route.directRtt")} value={pathLatency(st.route.directMs)} />
+                        <Row label={t("route.relayRtt")} value={pathLatency(st.route.relayMs)} />
+                      </>
+                    )}
+                    {st.route.family && <Row label={t("route.family")} value={`IPv${st.route.family}`} />}
+                    <Row label={t("route.local")} value={families(st.route.localObserved)} />
+                    <Row label={t("route.peer")} value={families(st.route.peerObserved)} />
+                    {st.route.round > 0 && <Row label={t("route.round")} value={String(st.route.round)} />}
+                  </>
+                )}
+              </>
+            )}
             <Row label={t("signal.safety")} value={fmtOpt(s.safety)} />
             <Row label={t("signal.hostOs")} value={fmtOpt(s.hostOs)} />
             <Row label={t("signal.hostVersion")} value={fmtOpt(s.hostVersion)} />

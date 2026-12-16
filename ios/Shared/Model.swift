@@ -271,6 +271,10 @@ struct Stats: Equatable {
     var width: Int
     var height: Int
     var direct: Bool
+    var routeState: String?
+    var directMs: Double?
+    var relayMs: Double?
+    var family: Int?
 }
 
 enum Code {

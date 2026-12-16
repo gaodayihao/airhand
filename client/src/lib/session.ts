@@ -34,6 +34,7 @@ import {
   type Problem,
   type QualitySettings,
   type ResumeToken,
+  type RouteStats,
   type SavedDevice,
   type SessionEvent,
   type MicState,
@@ -99,10 +100,11 @@ export interface Stats {
   stallPct: number;
   /** 当前媒体选路；本次连接还没收到统计时不显示 */
   direct: boolean | null;
+  route?: RouteStats;
 }
 
 function initialStats(): Stats {
-  return { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, jitterMs: null, stallPct: 0, direct: null };
+  return { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, jitterMs: null, stallPct: 0, direct: null, route: undefined };
 }
 
 export interface EncoderState {
@@ -882,6 +884,7 @@ export class RemoteSession implements GamepadTarget {
           jitterMs: ev.jitterMs,
           stallPct: ev.stallPct,
           direct: ev.direct,
+          route: ev.route,
         };
         this.syncStats = this.videoSync;
         break;

@@ -188,6 +188,17 @@ data class Notice(
     val active: Boolean = false,
 )
 
+data class RouteStats(val state: String, val directMs: Double?, val relayMs: Double?, val family: Int?) {
+    companion object {
+        fun parse(o: JSONObject) = RouteStats(
+            o.optString("state"),
+            o.optDouble("directMs").takeIf { it.isFinite() },
+            o.optDouble("relayMs").takeIf { it.isFinite() },
+            o.optInt("family").takeIf { it == 4 || it == 6 },
+        )
+    }
+}
+
 /**
  * `direct`：被控端当前是否选用直连传输画面和声音，静止画面也会更新。
  * `jitterMs`：往返时延前后两次相差多少（平滑过），还没量过两次时为 null；
@@ -202,6 +213,7 @@ data class Stats(
     val direct: Boolean,
     val jitterMs: Float?,
     val stallPct: Float,
+    val route: RouteStats? = null,
 )
 
 /** 本机的视频解码器（画面上方的状态信息用）：`hardware` 是不是硬件解码；`decodeMs` 一帧解码要多久（平滑过），还没解出来时为 null */

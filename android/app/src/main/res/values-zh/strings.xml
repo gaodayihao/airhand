@@ -388,6 +388,13 @@
     <!-- 画面走的路：直连不经过服务器，中转经过服务器 -->
     <string name="path_direct">直连</string>
     <string name="path_relayed">中转</string>
+    <string name="route_trying">正在尝试直连</string>
+    <string name="route_punch_failed">打洞失败，未收到匹配的探测包</string>
+    <string name="route_handshake_failed">已收到对方的数据包，直连握手失败</string>
+    <string name="route_relay_faster">直连可用，中转延迟更低</string>
+    <string name="route_standby">直连已建立，暂未使用</string>
+    <string name="route_lost">直连中断，已回到中转</string>
+    <string name="route_unavailable">暂时无法协商直连</string>
     <string name="hud_connection">连接</string>
     <string name="hud_path_direct">直连 UDP</string>
     <string name="hud_path_relayed">中转 UDP</string>

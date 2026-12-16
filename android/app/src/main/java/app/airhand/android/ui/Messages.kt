@@ -8,6 +8,7 @@ import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
+import app.airhand.android.core.RouteStats
 import app.airhand.android.core.ServerState
 import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
@@ -22,6 +23,26 @@ import app.airhand.android.core.Updater
  * Rust 端新增变体时要在这里补上，否则测试失败。
  */
 object Messages {
+    fun routeDetails(ctx: Context, route: RouteStats): String? {
+        val reason = when (route.state) {
+            "waiting", "punching" -> R.string.route_trying
+            "punchFailed" -> R.string.route_punch_failed
+            "handshakeFailed" -> R.string.route_handshake_failed
+            "relayFaster" -> R.string.route_relay_faster
+            "measuring", "standby" -> R.string.route_standby
+            "lost" -> R.string.route_lost
+            "relayOnly" -> R.string.path_mode_relay
+            "noAnswer", "unavailable" -> R.string.route_unavailable
+            else -> null
+        }
+        return listOfNotNull(
+            reason?.let { ctx.getString(it) },
+            route.family?.let { "IPv$it" },
+            route.directMs?.let { "${ctx.getString(R.string.path_direct)} %.1f ms".format(it) },
+            route.relayMs?.let { "${ctx.getString(R.string.path_relayed)} %.1f ms".format(it) },
+        ).joinToString(" · ").ifBlank { null }
+    }
+
     /** 对方能不能接手柄、为什么不能（和控制台的 gamepadHint 一样）：怎么装驱动、给权限按对方的平台说 */
     fun gamepadHint(ctx: Context, state: GamepadSupport, os: OsKind, detail: String?): String = when (state) {
         GamepadSupport.READY -> ctx.getString(R.string.gamepad_ready)

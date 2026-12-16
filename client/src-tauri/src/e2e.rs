@@ -475,6 +475,7 @@ async fn e2e_roundtrip() {
             HostMsg::LockState { .. } => {}
             HostMsg::SecurityState { .. } => {}
             HostMsg::FileManager(_) => {}
+            HostMsg::PathReport(_) => {}
             HostMsg::Applications { .. } => panic!("an app list in a desktop session"),
             HostMsg::DeviceAction(_) => panic!("a device action reply in a desktop session"),
             HostMsg::Notice(notice) => {

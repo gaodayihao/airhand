@@ -23,6 +23,7 @@ import app.airhand.android.core.PrivacyPresets
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RouteStats
 import app.airhand.android.core.ServerState
 import app.airhand.android.core.Stats
 import app.airhand.android.core.SystemAction
@@ -647,6 +648,7 @@ class RemoteSession(
                 direct = e.optBoolean("direct"),
                 jitterMs = if (e.isNull("jitterMs")) null else e.optDouble("jitterMs").toFloat(),
                 stallPct = e.optDouble("stallPct").toFloat(),
+                route = e.optJSONObject("route")?.let(RouteStats::parse),
             )
             "notice" -> {
                 val o = e.optJSONObject("notice") ?: return

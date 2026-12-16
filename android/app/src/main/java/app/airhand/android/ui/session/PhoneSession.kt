@@ -1349,6 +1349,16 @@ private fun MainMenu(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            val routeText = stats?.route?.let { Messages.routeDetails(LocalContext.current, it) }
+            if (routeText != null) {
+                Text(
+                    routeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
             Icon(Icons.Outlined.Close, stringResource(R.string.close), modifier = Modifier.size(20.dp))

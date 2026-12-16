@@ -451,6 +451,19 @@ export interface ConnectOptions {
 /** 连接路径偏好（airhand_proto::session::PathMode） */
 export type PathMode = "auto" | "direct" | "relay";
 
+/** 不把候选地址、端口或指纹送到界面。observed 是中转实际观测到的地址族位图。 */
+export interface RouteStats {
+  mode: PathMode;
+  state: "waiting" | "punching" | "punchFailed" | "handshakeFailed" | "measuring" | "relayFaster"
+    | "direct" | "lost" | "relayOnly" | "noAnswer" | "unavailable" | "standby";
+  round: number;
+  localObserved: number | null;
+  peerObserved: number | null;
+  family: 4 | 6 | null;
+  relayMs: number | null;
+  directMs: number | null;
+}
+
 /** 独立文件管理器：根目录类型 */
 export type FsRootKind = "desktop" | "documents" | "downloads" | "home" | "drive" | "volume";
 
@@ -708,6 +721,7 @@ export type SessionEvent =
       frames: number;
       /** 被控端当前是否选用直连传输画面和声音，静止画面也会更新 */
       direct: boolean;
+      route?: RouteStats;
     }
   /** 第 stream 路画面的编码器 */
   | { type: "encoder"; stream: number; codec: Codec; name: string; hardware: boolean; width: number; height: number }

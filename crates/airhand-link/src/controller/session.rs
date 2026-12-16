@@ -35,6 +35,7 @@ use tracing::{debug, info, warn};
 use super::{CLIPBOARD_POLL, Clip, ClipboardSync, send_clipboard};
 use crate::Problem;
 use crate::clock::now_us;
+use crate::direct::controller::{Diagnostics, RouteStats};
 use crate::files::{Files, LocalFs, RemoteOffer};
 use crate::tasks::OwnedTask;
 use airhand_proto::files::{FileEntry, FileError};
@@ -295,6 +296,7 @@ pub enum SessionEvent {
         frames: u64,
         /// 被控端当前选用直连传输画面、声音（不表示控制消息、文件也只走这条路）
         direct: bool,
+        route: RouteStats,
     },
     /// 被控端发来的提示，由控制台按自己的界面语言显示
     Notice { notice: NoticeView },
@@ -502,7 +504,7 @@ impl Stats {
         self.skipped = 0;
     }
 
-    fn event(&self, direct: bool) -> SessionEvent {
+    fn event(&self, direct: bool, diagnostics: &Diagnostics) -> SessionEvent {
         SessionEvent::Stats {
             fps: self.fps,
             kbps: self.kbps,
@@ -513,6 +515,7 @@ impl Stats {
             height: self.h,
             frames: self.total,
             direct,
+            route: diagnostics.snapshot(direct),
         }
     }
 }
@@ -659,6 +662,7 @@ pub(super) struct SessionIo {
 
 /// 会话的直连任务（[`crate::direct::controller`]）：被控端发来的候选地址交给它
 pub(super) struct Direct {
+    pub diagnostics: Diagnostics,
     pub offers: mpsc::Sender<DirectOffer>,
     pub task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
 }
@@ -690,10 +694,12 @@ pub(super) async fn run(
         arrivals,
         feedback,
         paths,
-        direct: Direct {
-            offers,
-            task: direct_task,
-        },
+        direct:
+            Direct {
+                diagnostics,
+                offers,
+                task: direct_task,
+            },
         mic: (session_id, mut mic_rx, mut mic_sealer),
         files: (files, _files_task),
         remote,
@@ -778,6 +784,7 @@ pub(super) async fn run(
     let acker = feedback.clone();
     let video_stats = recv.video_stats();
     let reporter_feedback = feedback.clone();
+    let host_reports = diagnostics.clone();
     let reader = async move {
         let mut cursor = super::cursor::CursorReceiver::default();
         // 没有选路通知的被控端只能按帧推断。收到首次通知后，旧路的在途帧（包括其他屏）不能再改选路。
@@ -1012,6 +1019,7 @@ pub(super) async fn run(
                     path_announced = true;
                     media_paths.set_media(if direct { Via::Direct } else { Via::Relay });
                 }
+                HostMsg::PathReport(report) => host_reports.report(report),
                 HostMsg::Mic { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不显示麦克风）
                     let state = if state.is_known() {
@@ -1187,7 +1195,7 @@ pub(super) async fn run(
                         s.finish_interval(now.duration_since(prev));
                     }
                 }
-                s.event(media.borrow_and_update().is_some())
+                s.event(media.borrow_and_update().is_some(), &diagnostics)
             };
             out.event(event).map_err(|_| ui_closed())?;
             if periodic {
@@ -1381,7 +1389,7 @@ mod tests {
                 kbps,
                 direct: path,
                 ..
-            } = stats.event(direct)
+            } = stats.event(direct, &Diagnostics::new(Default::default()))
             else {
                 unreachable!()
             };
@@ -1724,6 +1732,7 @@ mod tests {
             height: 1,
             frames: 2,
             direct: true,
+            route: Diagnostics::new(Default::default()).snapshot(true),
         };
         let sv = serde_json::to_value(&s).unwrap();
         assert_eq!(sv["rttMs"], json!(null));

@@ -69,12 +69,34 @@ struct SessionMenu: View {
             DeviceIcon(os: session.os, size: 48)
             VStack(alignment: .leading, spacing: 4) {
                 Text(statsLine).font(.caption).foregroundStyle(Theme.sub).lineLimit(2)
+                if let stats = session.stats, let details = routeDetails(stats) {
+                    Text(details).font(.caption).foregroundStyle(Theme.sub)
+                }
                 if session.phase == .live, let code = session.safety {
                     SafetyCodeButton(code: code, remote: session.os).id(code)
                 }
             }
             Spacer(minLength: 0)
         }
+    }
+
+    private func routeDetails(_ s: Stats) -> String? {
+        var parts: [String] = []
+        switch s.routeState {
+        case "waiting", "punching": parts.append(L.t("route_trying"))
+        case "punchFailed": parts.append(L.t("route_punch_failed"))
+        case "handshakeFailed": parts.append(L.t("route_handshake_failed"))
+        case "relayFaster": parts.append(L.t("route_relay_faster"))
+        case "measuring", "standby": parts.append(L.t("route_standby"))
+        case "lost": parts.append(L.t("route_lost"))
+        case "relayOnly": parts.append(L.t("path_mode_relay"))
+        case "noAnswer", "unavailable": parts.append(L.t("route_unavailable"))
+        default: break
+        }
+        if let family = s.family { parts.append("IPv\(family)") }
+        if let ms = s.directMs { parts.append(L.t("path_direct") + String(format: " %.1f ms", ms)) }
+        if let ms = s.relayMs { parts.append(L.t("path_relayed") + String(format: " %.1f ms", ms)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var statsLine: String {

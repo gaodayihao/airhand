@@ -15,7 +15,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use airhand_proto::session::PathMode;
+use airhand_proto::session::{PathMode, PathReport, PathState};
 use tokio::time::Instant;
 
 use super::Via;
@@ -114,6 +114,38 @@ impl Selector {
             better_since: None,
             hold_until: None,
             used_direct: false,
+        }
+    }
+
+    /// 与实际选路使用同一组样本。没有足够的有效回声时不展示过期的 RTT。
+    pub fn report(&self, round: u32, now: Instant) -> PathReport {
+        let rtt = |p: &Path| p.rtt().filter(|_| p.alive(now));
+        let (relay, direct) = (rtt(&self.relay), rtt(&self.direct));
+        let state = if self.mode == PathMode::Relay {
+            PathState::RelayOnly
+        } else if self.media == Via::Direct {
+            PathState::Direct
+        } else if self.hold_until.is_some_and(|t| now < t)
+            || (self.direct.rtt().is_some() && direct.is_none())
+        {
+            PathState::Lost
+        } else if direct.is_none() {
+            PathState::Measuring
+        } else if self.mode == PathMode::Auto
+            && direct
+                .zip(relay)
+                .is_some_and(|(d, r)| d > r + PREFER_DIRECT_MS)
+        {
+            PathState::RelayFaster
+        } else {
+            PathState::Standby
+        };
+        let us = |ms: f64| (ms * 1000.).round() as u32;
+        PathReport {
+            round,
+            state,
+            relay_us: relay.map(us),
+            direct_us: direct.map(us),
         }
     }
 
@@ -406,6 +438,39 @@ mod tests {
         assert_eq!(s.media(), Via::Relay);
         assert!(run(&mut s, &mut now, 10, Some(50.0), Some(10.0)).is_empty());
         assert_eq!(s.media(), Via::Relay);
+    }
+
+    #[test]
+    fn policies_distinguish_usable_but_slower_from_broken() {
+        let mut now = Instant::now();
+        let mut auto = Selector::default();
+        assert!(run(&mut auto, &mut now, 20, Some(8.), Some(45.)).is_empty());
+        let report = auto.report(1, now);
+        assert_eq!(report.state, PathState::RelayFaster);
+        assert_eq!(
+            (report.relay_us, report.direct_us),
+            (Some(8000), Some(45000))
+        );
+        let mut prefer = Selector::with_mode(PathMode::Direct);
+        assert_eq!(
+            run(&mut prefer, &mut now, 1, Some(8.), Some(45.)),
+            [to(Via::Direct, false)]
+        );
+        assert_eq!(
+            run(&mut prefer, &mut now, 20, Some(8.), None),
+            []
+        );
+        assert_eq!(prefer.report(2, now).state, PathState::Direct);
+        assert_eq!(prefer.broken(now), to(Via::Relay, true));
+        assert_eq!(prefer.report(2, now).state, PathState::Lost);
+        assert_eq!(prefer.report(2, now).direct_us, None);
+        assert_eq!(
+            run(&mut prefer, &mut now, 25, Some(8.), Some(45.)),
+            [to(Via::Direct, false)]
+        );
+        let mut only = Selector::with_mode(PathMode::Relay);
+        assert!(run(&mut only, &mut now, 20, Some(50.), Some(1.)).is_empty());
+        assert_eq!(only.report(3, now).state, PathState::RelayOnly);
     }
 
     #[test]

@@ -30,6 +30,19 @@ fn signal_and_handshake_layout() {
     golden(ServerHello::new(None), "810a");
     golden(ServerHello::new(Some(0)), "820a00");
     golden(
+        ClientHello::new(Role::Observe, String::new(), String::new()),
+        "840a026060",
+    );
+    golden(
+        HostMsg::PathReport(PathReport {
+            round: 1,
+            state: PathState::RelayFaster,
+            relay_us: Some(8_000),
+            direct_us: Some(45_000),
+        }),
+        "82181881840105191f4019afc8",
+    );
+    golden(
         ClientMsg::Register {
             reclaim: None,
             keep: true,

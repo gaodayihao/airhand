@@ -7,7 +7,7 @@
 //! * 直连上对方的流和数据报由 [`crate::lanes::accept_direct`] 交给会话，和中转上来的放在一起合并（`crate::merge`）；
 //! * 本端往哪条路发由会话的 [`Paths`] 决定：直连通了接上去（控制通道每一帧、Ping / Pong / 确认两条路都发），
 //!   断了拿下来；
-//! * 候选地址两种地址族都给（[`candidates`]）：连中转的 socket 是双栈的（`socket::bind`），中转走 IPv4 时
+//! * 候选地址两种地址族都给（[`candidates`]）：同一 socket 可以通过同一中转的 A、AAAA 两个地址分别观察映射（并辅以 STUN 探测）。中转走 IPv4 时
 //!   两端也能用公网 IPv6 直连：IPv6 一般没有 NAT，打洞只是让两边的防火墙放行，IPv4 打不通（对称 NAT、运营商级 NAT）时往往通；
 //! * 画面、声音走哪条路由被控端决定（[`Paths::media`]，`select` 里的规则）：它在两条路上各发探测
 //!   （`HostDatagram::Probe`），控制端从同一条路弹回来（见 [`crate::controller::HostReceiver`]）；
@@ -43,7 +43,7 @@ const PUBLIC_V6: SocketAddr = SocketAddr::new(
     53,
 );
 
-/// 每轮交换的候选地址包含中转看到的地址、STUN 探测到的公网地址、系统选出的出口地址，以及其他活动网卡上的地址。
+/// 每轮交换的候选地址包含中转看到的地址、另一地址族的映射（若有）、STUN 探测到的公网地址、系统选出的出口地址，以及其他活动网卡上的地址。
 /// 中转观察到的与 STUN 探测到的保留 NAT 映射端口，所有本地地址用同一个 QUIC socket 的端口。
 pub(crate) async fn candidates(
     endpoint: &Endpoint,
@@ -51,9 +51,17 @@ pub(crate) async fn candidates(
     punch: &Punch,
     observed: SocketAddr,
     round: u32,
-) -> Vec<SocketAddr> {
+) -> (Vec<SocketAddr>, u8) {
     let observed = canonical(observed);
     let mut out = vec![observed];
+    let mut families = if observed.is_ipv4() { 1 } else { 2 };
+    if let Some(other) = punch.mapped(endpoint).await
+        && other.is_ipv4() != observed.is_ipv4()
+        && !out.contains(&other)
+    {
+        out.push(other);
+        families = 3;
+    }
     if !observed.ip().is_loopback()
         && let Some(stun_addr) = stun::discover(punch).await
         && !out.contains(&stun_addr)
@@ -65,7 +73,7 @@ pub(crate) async fn candidates(
         }
     }
     let Ok(local) = endpoint.local_addr() else {
-        return out;
+        return (out, families);
     };
     for to in [canonical(relay.remote_address()), PUBLIC_V4, PUBLIC_V6] {
         if to.is_ipv6() && local.is_ipv4() {
@@ -80,7 +88,7 @@ pub(crate) async fn candidates(
     }
     out.truncate(MAX_DIRECT_ADDRS);
     interfaces::add(&mut out, local, round).await;
-    out
+    (out, families)
 }
 
 /// 往 `to` 去时本机用哪个地址：UDP 的 connect 不发包，只是选好路由。没有路由、只有链路本地地址时为 `None`
@@ -116,7 +124,7 @@ fn is_non_global(ip: IpAddr) -> bool {
 }
 
 /// 可用的单播地址。IPv6 链路本地地址需要接收端自己的网卡作用域，不能直接交换。
-fn usable_ip(ip: IpAddr) -> bool {
+pub(crate) fn usable_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => !(ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast()),
         IpAddr::V6(ip) => !(ip.is_unspecified() || ip.is_multicast() || ip.is_unicast_link_local()),

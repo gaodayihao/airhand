@@ -637,6 +637,30 @@ test("软件光标默认关闭，浏览器和桌面版分别保存，切换立�
   web.setSoftwareCursor(false);
   assert.equal(loadStore(prefs).get().softwareCursor, false);
 });
+
+test("路径诊断信息随 stats 更新并在重连后清空", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.create("desktop");
+  await s.start();
+  const route = {
+    mode: "auto",
+    state: "handshakeFailed",
+    round: 2,
+    localObserved: 3,
+    peerObserved: 1,
+    family: null,
+    relayMs: null,
+    directMs: null,
+  };
+  h.event({ type: "stats", fps: 60, kbps: 1000, rttMs: 20, jitterMs: 1, stallPct: 0, width: 1920, height: 1080, frames: 10, direct: false, route });
+  assert.equal(s.stats.direct, false);
+  assert.deepEqual(s.stats.route, route);
+  h.event({ type: "closed", reason: { kind: "serverLost" }, retry: true });
+  await s.start();
+  assert.equal(s.stats.direct, null);
+  assert.equal(s.stats.route, undefined);
+  s.dispose();
+});
 test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都不能操作，重连仍只接收画面和声音", async () => {
   const attempts: any[] = [];
   const h = sessionHarness(async (_code, _resume, opts, clipboard) => {

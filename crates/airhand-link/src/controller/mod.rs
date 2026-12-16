@@ -641,6 +641,9 @@ struct SessionHandle {
     remote: Arc<Mutex<Option<RemoteOffer>>>,
     /// 控制端活跃状态观测（供 `FilePacer` 在控屏上传时自动让路）
     activity: Arc<session::ControllerActivity>,
+    /// 本会话的连接路径偏好与直连诊断状态（供会话内切换时同步更新）
+    path_mode: tokio::sync::watch::Sender<PathMode>,
+    diagnostics: direct::controller::Diagnostics,
 }
 
 /// 一个会话的麦克风
@@ -792,7 +795,17 @@ impl ControllerService {
         let (live, grant, link) = self
             .open_link(code, host_key, pairing.as_deref(), opts.resume, &intro)
             .await?;
-        self.start_session(code, live, grant, link, ui, frontend, !opts.file_transfer && !opts.terminal, opts.terminal)
+        self.start_session(
+            code,
+            live,
+            grant,
+            link,
+            ui,
+            frontend,
+            !opts.file_transfer && !opts.terminal,
+            opts.terminal,
+            intro.path_mode,
+        )
     }
 
     /// 只连已配对的设备一次。不建可重连的会话，不接入剪贴板；断线时不能推断成功，也不能重发。
@@ -905,6 +918,7 @@ impl ControllerService {
         frontend: Frontend,
         media_active: bool,
         terminal: bool,
+        path_mode: PathMode,
     ) -> Result<SessionInfo, Problem> {
         let (peer, safety) = (link.peer, link.safety.clone());
         let arrivals = Arc::new(Mutex::new(session::arrivals()));
@@ -937,7 +951,11 @@ impl ControllerService {
         // 直连：等被控端发来候选地址
         let (offers_tx, offers) = mpsc::channel(4);
         let answer = tx.clone();
+        let (path_mode_tx, path_mode_rx) = tokio::sync::watch::channel(path_mode.or_auto());
+        let diagnostics = direct::controller::Diagnostics::new(path_mode);
         let direct = direct::controller::run(direct::controller::Session {
+            diagnostics: diagnostics.clone(),
+            path_mode: path_mode_rx,
             endpoint: live.endpoint.clone(),
             punch: live.punch.clone(),
             session_id: grant.session_id,
@@ -971,6 +989,7 @@ impl ControllerService {
             feedback: feedback.clone(),
             paths: link.paths,
             direct: session::Direct {
+                diagnostics: diagnostics.clone(),
                 offers: offers_tx,
                 task: Box::pin(direct),
             },
@@ -1006,6 +1025,8 @@ impl ControllerService {
                 held: Arc::default(),
                 remote,
                 activity,
+                path_mode: path_mode_tx,
+                diagnostics,
             },
         );
         info!(sid, code, host = %grant.host_name, %safety, "session established");
@@ -1185,7 +1206,14 @@ impl ControllerService {
                 }
                 return s.tx.send(msg);
             }
-            Command::PathMode { sid, mode } => (sid, ControllerMsg::PathMode(mode.or_auto())),
+            Command::PathMode { sid, mode } => {
+                let mode = mode.or_auto();
+                if let Some(s) = self.inner.sessions.lock().unwrap().get(&sid) {
+                    s.path_mode.send_replace(mode);
+                    s.diagnostics.set_mode(mode);
+                }
+                (sid, ControllerMsg::PathMode(mode))
+            }
         };
         self.send(msg.0, msg.1)
     }

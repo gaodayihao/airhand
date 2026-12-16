@@ -531,6 +531,7 @@ mod tests {
             ],
             cert: [0xc5; 32],
             punch: None,
+            observed: None,
         };
         let h = HostMsg::Direct(offer.clone());
         assert_eq!(h.lane(), SessionLane::Control);
@@ -538,6 +539,7 @@ mod tests {
         assert!(matches!(back, HostMsg::Direct(ref o) if *o == offer));
         let offer = DirectOffer {
             punch: Some([0x42; 16]),
+            observed: Some(3),
             ..offer
         };
         let c = ControllerMsg::Direct(offer.clone());
