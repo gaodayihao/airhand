@@ -145,6 +145,14 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         }
 
+        override fun longPressFeedback() {
+            overlay.pulseCursor()
+        }
+
+        override fun draggingChanged(dragging: Boolean) {
+            _trackpadDragging.value = dragging
+        }
+
         override fun ripple(x: Float, y: Float) = overlay.ripple(x, y)
         override fun toggleKeyboard() = host.onToggleKeyboard()
 
@@ -219,6 +227,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     private val _videoSurface = MutableStateFlow<Surface?>(null)
     internal val videoSurface = _videoSurface.asStateFlow()
+
+    private val _trackpadDragging = MutableStateFlow(false)
+    val trackpadDragging = _trackpadDragging.asStateFlow()
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         host.onSurface(holder.surface)
@@ -696,6 +707,16 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         return true
     }
 
+    private data class CursorPulse(
+        val x: Float,
+        val y: Float,
+        val startMs: Long,
+        val bitmap: Bitmap?,
+        val hotX: Int,
+        val hotY: Int,
+        val baseScale: Float,
+    )
+
     private inner class Overlay(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val arrow = Path().apply {
@@ -704,9 +725,32 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             lineTo(6.9f, 12.2f); lineTo(12.4f, 12.2f); close()
         }
         private val ripples = ArrayList<Triple<Float, Float, Long>>()
+        private val cursorPulses = ArrayList<CursorPulse>()
 
         fun ripple(x: Float, y: Float) {
             ripples += Triple(x, y, SystemClock.uptimeMillis())
+            invalidate()
+        }
+
+        fun pulseCursor() {
+            if (content.width() <= 0f || content.height() <= 0f) return
+            val x = content.left + gestures.cursorX * content.width()
+            val y = content.top + gestures.cursorY * content.height()
+            val bmp = cursor.bitmap?.takeUnless { it.isRecycled }
+            val baseScale = if (bmp != null) {
+                (content.width() / max(1, videoW)).coerceIn(22 * density / bmp.height, 44 * density / bmp.height)
+            } else {
+                density * 1.15f
+            }
+            cursorPulses += CursorPulse(
+                x = x,
+                y = y,
+                startMs = SystemClock.uptimeMillis(),
+                bitmap = bmp,
+                hotX = cursor.hotX,
+                hotY = cursor.hotY,
+                baseScale = baseScale,
+            )
             invalidate()
         }
 
@@ -726,7 +770,63 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
                 paint.alpha = ((1f - k) * 90).toInt()
                 canvas.drawCircle(x, y, (18 + 22 * k) * density, paint)
             }
-            if (ripples.isNotEmpty()) postInvalidateOnAnimation()
+
+            // 长按触发提示：细圆环扩散 + 当前光标图标围绕中心快速放大淡出
+            val pulseIt = cursorPulses.iterator()
+            while (pulseIt.hasNext()) {
+                val p = pulseIt.next()
+                val k = (now - p.startMs) / 260f
+                if (k >= 1f) {
+                    pulseIt.remove()
+                    continue
+                }
+                val e = 1f - (1f - k) * (1f - k)
+                val radius = (6f + 20f * e) * density
+                paint.style = Paint.Style.STROKE
+                paint.color = Color.BLACK
+                paint.strokeWidth = 2.6f * density
+                paint.alpha = ((1f - k) * 110).toInt()
+                canvas.drawCircle(p.x, p.y, radius, paint)
+                paint.color = Color.WHITE
+                paint.strokeWidth = 1.5f * density
+                paint.alpha = ((1f - k) * 210).toInt()
+                canvas.drawCircle(p.x, p.y, radius, paint)
+
+                val mult = 1f + 0.85f * e
+                val alpha = ((1f - k) * 190).toInt().coerceIn(0, 255)
+                val bmp = p.bitmap
+                if (bmp != null && !bmp.isRecycled) {
+                    val left = p.x - p.hotX * p.baseScale
+                    val top = p.y - p.hotY * p.baseScale
+                    val cx = left + bmp.width * p.baseScale * 0.5f
+                    val cy = top + bmp.height * p.baseScale * 0.5f
+                    canvas.save()
+                    canvas.scale(mult, mult, cx, cy)
+                    canvas.translate(left, top)
+                    canvas.scale(p.baseScale, p.baseScale)
+                    paint.alpha = alpha
+                    canvas.drawBitmap(bmp, 0f, 0f, paint)
+                    canvas.restore()
+                } else {
+                    val cx = p.x + 6.2f * p.baseScale
+                    val cy = p.y + 9.75f * p.baseScale
+                    canvas.save()
+                    canvas.scale(mult, mult, cx, cy)
+                    canvas.translate(p.x, p.y)
+                    canvas.scale(p.baseScale, p.baseScale)
+                    paint.style = Paint.Style.FILL
+                    paint.color = Color.WHITE
+                    paint.alpha = alpha
+                    canvas.drawPath(arrow, paint)
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = 1.2f
+                    paint.color = Color.BLACK
+                    paint.alpha = alpha
+                    canvas.drawPath(arrow, paint)
+                    canvas.restore()
+                }
+            }
+            if (ripples.isNotEmpty() || cursorPulses.isNotEmpty()) postInvalidateOnAnimation()
 
             // 光标已经画在画面里了（对方拖动、缩放窗口等）：默认照样画（跟手），设置里关掉了就只看画面里的
             if (!showCursor || !cursor.visible || hiddenWhilePressed || (cursor.inFrame && !localCursor) || content.width() <= 0f) return

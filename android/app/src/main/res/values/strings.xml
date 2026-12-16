@@ -905,4 +905,5 @@
     <string name="menu_system_shortcuts">System shortcuts</string>
     <string name="menu_game_keys_toggle">On-screen keys</string>
     <string name="menu_mouse_lock_short">Mouse lock</string>
+    <string name="dragging_indicator">Dragging</string>
 </resources>

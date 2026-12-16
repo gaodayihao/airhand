@@ -896,4 +896,5 @@
     <string name="menu_system_shortcuts">系统快捷操作</string>
     <string name="menu_game_keys_toggle">游戏按键</string>
     <string name="menu_mouse_lock_short">锁定鼠标</string>
+    <string name="dragging_indicator">拖动中</string>
 </resources>

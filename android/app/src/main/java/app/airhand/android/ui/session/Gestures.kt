@@ -65,6 +65,8 @@ class Gestures(
         /** 触控板模式下指针动了：画面放大时跟着它走 */
         fun follow()
         fun haptic()
+        fun longPressFeedback() {}
+        fun draggingChanged(dragging: Boolean) {}
 
         /** 在视图的这个位置显示一下点击反馈 */
         fun ripple(x: Float, y: Float)
@@ -84,6 +86,10 @@ class Gestures(
     data class P(val id: Int, val x: Float, val y: Float)
 
     var mode = Mode.TRACKPAD
+        set(v) {
+            field = v
+            syncDragging()
+        }
 
     /** 多点触摸时是否在本机画按下水波纹（Windows 原生触屏已有系统反馈时关闭） */
     var multitouchRipple = true
@@ -133,6 +139,19 @@ class Gestures(
     private var moved = false
     private var touchRightClicked = false
     private var dragging = false
+        set(v) {
+            field = v
+            syncDragging()
+        }
+    private var reportedDragging = false
+
+    private fun syncDragging() {
+        val now = dragging && mode == Mode.TRACKPAD
+        if (now != reportedDragging) {
+            reportedDragging = now
+            out.draggingChanged(now)
+        }
+    }
 
     /** 触屏方式下拖动在转视角（没按着左键） */
     private var looking = false
@@ -225,7 +244,9 @@ class Gestures(
         if (kind != Kind.ONE || moved || turning) return
         out.haptic()
         // 触控板长按只振动提示，按触摸事件的时间判断拖动或右键，不依赖计时器准时回调。
-        if (mode == Mode.TOUCH) {
+        if (mode == Mode.TRACKPAD) {
+            out.longPressFeedback()
+        } else if (mode == Mode.TOUCH) {
             touchRightClicked = true
             out.ripple(startX, startY)
             click(RIGHT)

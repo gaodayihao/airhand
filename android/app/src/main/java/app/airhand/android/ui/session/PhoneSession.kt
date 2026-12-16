@@ -331,6 +331,7 @@ fun PhoneSession(
         }
     }
 
+    val trackpadDragging by view.trackpadDragging.collectAsState()
     val displays by session.displays.collectAsState()
     val currentDisplay by session.currentDisplay.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
@@ -454,6 +455,31 @@ fun PhoneSession(
         // 画面上的手柄：只是收起时放回原位、不拔掉（游戏不会以为手柄断开了）；关掉游戏按键、换成没有手柄的方案时拔掉
         val padLayout = gameOn && gameLayout?.usesPad == true
         LaunchedEffect(padLayout) { if (!padLayout) view.screenPadGone() }
+
+        AnimatedVisibility(
+            visible = trackpadDragging && !covered && editor == null,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
+                .padding(top = 10.dp, start = 12.dp),
+        ) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    stringResource(R.string.dragging_indicator),
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
         val messages = notices.entries.filter { it.key !in dismissed }.mapNotNull {

@@ -11,6 +11,8 @@ class GesturesTest {
     private val log = ArrayList<String>()
     private val timers = FakeTimers()
     private var haptics = 0
+    private var longPressFeedbacks = 0
+    private val dragEvents = ArrayList<Boolean>()
     private lateinit var g: Gestures
 
     /** 视图 1000×500，画面占满（没有黑边） */
@@ -41,6 +43,12 @@ class GesturesTest {
         override fun follow() {}
         override fun haptic() {
             haptics++
+        }
+        override fun longPressFeedback() {
+            longPressFeedbacks++
+        }
+        override fun draggingChanged(dragging: Boolean) {
+            dragEvents += dragging
         }
         override fun ripple(x: Float, y: Float) {
             ripples++
@@ -543,5 +551,74 @@ class GesturesTest {
         assertEquals(0.7f, Gestures.accel(0f), 0.001f)
         assertEquals(2.4f, Gestures.accel(100f), 0.001f)
         assertTrue(Gestures.accel(1f) > 1f)
+    }
+
+    @Test
+    fun trackpadLongPressFiresVisualFeedbackOnlyOnceOnThreshold() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.down(p(200f, 200f), 0)
+        timers.advance(Gestures.TAP_MS - 1)
+        assertEquals(0, longPressFeedbacks)
+        timers.advance(1)
+        assertEquals(1, longPressFeedbacks)
+        g.up(p(200f, 200f), timers.now)
+        assertEquals(1, longPressFeedbacks)
+
+        // 短按或阈值前移动都不应触发长按视觉反馈
+        g.down(p(200f, 200f), 1000)
+        g.up(p(200f, 200f), 1100)
+        timers.advance(Gestures.TAP_MS)
+        assertEquals(1, longPressFeedbacks)
+
+        g.down(p(200f, 200f), 2000)
+        g.move(listOf(p(220f, 200f)), 2050)
+        timers.advance(Gestures.TAP_MS)
+        g.up(p(220f, 200f), 2400)
+        assertEquals(1, longPressFeedbacks)
+
+        // 触屏模式长按直接右键，不走触控板光标脉冲回调
+        g.mode = Gestures.Mode.TOUCH
+        g.down(p(200f, 200f), 3000)
+        timers.advance(Gestures.LONG_PRESS_MS)
+        g.up(p(200f, 200f), timers.now)
+        assertEquals(1, longPressFeedbacks)
+    }
+
+    @Test
+    fun trackpadDraggingReportsStateChangesOnMoveUpAndCancel() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.down(p(300f, 300f), 0)
+        timers.advance(Gestures.TAP_MS)
+        assertTrue(dragEvents.isEmpty())
+
+        g.move(listOf(p(320f, 300f)), Gestures.TAP_MS + 10)
+        assertEquals(listOf(true), dragEvents)
+        g.move(listOf(p(360f, 320f)), Gestures.TAP_MS + 20)
+        assertEquals(listOf(true), dragEvents)
+
+        g.up(p(360f, 320f), Gestures.TAP_MS + 30)
+        assertEquals(listOf(true, false), dragEvents)
+
+        // cancel 也要正确归位
+        dragEvents.clear()
+        g.down(p(300f, 300f), 1000)
+        timers.advance(Gestures.TAP_MS)
+        g.move(listOf(p(320f, 300f)), 1000 + Gestures.TAP_MS + 10)
+        g.cancel()
+        assertEquals(listOf(true, false), dragEvents)
+
+        // TOUCH 和 PASSTHROUGH 拖动不触发触控板拖动中提示
+        dragEvents.clear()
+        g.mode = Gestures.Mode.TOUCH
+        g.down(p(300f, 300f), 2000)
+        g.move(listOf(p(340f, 300f)), 2050)
+        g.up(p(340f, 300f), 2100)
+        assertTrue(dragEvents.isEmpty())
+
+        g.mode = Gestures.Mode.PASSTHROUGH
+        g.down(p(300f, 300f), 3000)
+        g.move(listOf(p(340f, 300f)), 3050)
+        g.up(p(340f, 300f), 3100)
+        assertTrue(dragEvents.isEmpty())
     }
 }
