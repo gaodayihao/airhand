@@ -755,6 +755,10 @@ pub trait Gate: Send + Sync + 'static {
     }
     /// 这个控制端配对过
     fn is_known(&self, key: &PublicKey) -> bool;
+    /// 本机只允许观看。普通桌面按观看权限接入，其他能操作本机的会话不能接入。
+    fn view_only(&self) -> tokio::sync::watch::Receiver<bool> {
+        tokio::sync::watch::channel(false).1
+    }
     /// 本机提供远程终端（平台支持、本机用户允许）：不提供时拒绝终端会话（见 `airhand_proto::terminal`）。
     /// 默认不提供
     fn terminal(&self) -> bool {
@@ -910,7 +914,7 @@ where
         }
     };
     anyhow::ensure!(hs.is_handshake_finished(), "the handshake didn't finish");
-    let intro: ControllerIntro = match framing::decode_known(&payload[..n]) {
+    let mut intro: ControllerIntro = match framing::decode_known(&payload[..n]) {
         Ok(i) => i,
         Err(e) => {
             fail(send, HandshakeError::Malformed).await;
@@ -954,19 +958,25 @@ where
         info!(name = %intro.name, key = %hex(&secured.peer), "a controller paired with this host");
     }
     // 终端、应用、扩展屏与无画面文件会话：本机不提供就不让进来。配对照样记下了（配对码是对的），连桌面不用再输一次
+    let locked = *p.gate.view_only().borrow();
+    if locked && intro.mode == SessionMode::Desktop && !intro.file_transfer {
+        intro.mode = SessionMode::ViewOnly;
+    }
     let refused = refused
         .or_else(|| match intro.mode {
-            SessionMode::Terminal if !p.gate.terminal() => Some(Refusal::TerminalUnavailable),
-            SessionMode::Application if !p.gate.application() => {
+            SessionMode::Terminal if locked || !p.gate.terminal() => {
+                Some(Refusal::TerminalUnavailable)
+            }
+            SessionMode::Application if locked || !p.gate.application() => {
                 Some(Refusal::ApplicationUnavailable)
             }
-            SessionMode::Extension(size) if !size.valid() || !p.gate.extension() => {
+            SessionMode::Extension(size) if locked || !size.valid() || !p.gate.extension() => {
                 Some(Refusal::ExtensionUnavailable)
             }
             _ => None,
         })
         .or(
-            (intro.file_transfer && !p.gate.file_transfer())
+            (intro.file_transfer && (locked || !p.gate.file_transfer()))
                 .then_some(Refusal::FileTransferUnavailable),
         );
     let verdict = HostVerdict {
@@ -1044,6 +1054,7 @@ mod tests {
         terminal: std::sync::atomic::AtomicBool,
         file_transfer: std::sync::atomic::AtomicBool,
         extension: std::sync::atomic::AtomicBool,
+        view_only: tokio::sync::watch::Sender<bool>,
     }
 
     impl TestGate {
@@ -1056,11 +1067,16 @@ mod tests {
                 terminal: Default::default(),
                 file_transfer: Default::default(),
                 extension: Default::default(),
+                view_only: tokio::sync::watch::Sender::new(false),
             }
         }
     }
 
     impl Gate for TestGate {
+        fn view_only(&self) -> tokio::sync::watch::Receiver<bool> {
+            self.view_only.subscribe()
+        }
+
         fn identity(&self) -> Identity {
             self.me.clone()
         }
@@ -1268,6 +1284,57 @@ mod tests {
         let (c, h) = run_with(&gate, &me, key, None, intro()).await;
         assert!(c.is_ok());
         assert_eq!(h.unwrap().intro.mode, intro().mode);
+    }
+
+    #[tokio::test]
+    async fn host_view_only_downgrades_desktop_and_overrides_other_permissions() {
+        let gate = TestGate::new(Some("123456"));
+        let me = Identity::generate();
+        gate.view_only.send_replace(true);
+        gate.terminal.store(true, Ordering::Relaxed);
+        gate.file_transfer.store(true, Ordering::Relaxed);
+        gate.extension.store(true, Ordering::Relaxed);
+        let (c, h) = run(&gate, &me, None, Some("123456")).await;
+        assert!(c.is_ok());
+        assert_eq!(h.unwrap().intro.mode, SessionMode::ViewOnly);
+        let key = Some(*gate.me.public());
+        for (mode, file_transfer, expected) in [
+            (SessionMode::Terminal, false, Problem::TerminalUnavailable),
+            (
+                SessionMode::Application,
+                false,
+                Problem::ApplicationUnavailable,
+            ),
+            (
+                SessionMode::Extension(handshake::ExtensionResolution {
+                    width: 1920,
+                    height: 1080,
+                }),
+                false,
+                Problem::ExtensionUnavailable,
+            ),
+            (SessionMode::Desktop, true, Problem::FileTransferUnavailable),
+        ] {
+            let (c, h) = run_with(
+                &gate,
+                &me,
+                key,
+                None,
+                ControllerIntro {
+                    mode,
+                    file_transfer,
+                    ..test_intro()
+                },
+            )
+            .await;
+            assert_eq!(problem(c), expected);
+            assert!(h.is_err());
+        }
+        let (_, h) = run(&gate, &me, key, None).await;
+        assert_eq!(h.unwrap().intro.mode, SessionMode::ViewOnly);
+        gate.view_only.send_replace(false);
+        let (_, h) = run(&gate, &me, key, None).await;
+        assert_eq!(h.unwrap().intro.mode, SessionMode::Desktop);
     }
 
     #[tokio::test]

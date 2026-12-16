@@ -474,6 +474,7 @@ async fn e2e_roundtrip() {
             HostMsg::Terminal(_) => panic!("a terminal message in a desktop session"),
             HostMsg::LockState { .. } => {}
             HostMsg::SecurityState { .. } => {}
+            HostMsg::ViewOnly { on, locked } => println!("仅观看: {on}, 被控端限制: {locked}"),
             HostMsg::FileManager(_) => {}
             HostMsg::PathReport(_) => {}
             HostMsg::Applications { .. } => panic!("an app list in a desktop session"),

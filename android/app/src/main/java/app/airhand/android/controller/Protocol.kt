@@ -218,6 +218,7 @@ object Commands {
     fun settings(sid: Int, q: Quality): JSONObject = cmd("settings", sid).put("settings", q.toJson())
     fun keyframe(sid: Int): JSONObject = cmd("keyframe", sid)
     fun display(sid: Int, index: Int): JSONObject = cmd("display", sid).put("index", index)
+    fun viewOnly(sid: Int, on: Boolean): JSONObject = cmd("viewOnly", sid).put("on", on)
     fun extend(sid: Int, on: Boolean): JSONObject = cmd("extend", sid).put("on", on)
     fun orientExtension(sid: Int, landscape: Boolean): JSONObject = cmd("orientExtension", sid).put("landscape", landscape)
     fun virtualDisplay(sid: Int, size: ExtensionResolution, scale: Int): JSONObject =

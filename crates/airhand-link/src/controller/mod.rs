@@ -171,6 +171,8 @@ pub enum Clip {
 
 /// 本机剪贴板的双向同步（桌面版；实现见客户端的 `clipboard.rs`）。
 pub trait ClipboardSync: Send + 'static {
+    /// 切换观看权限时丢掉上一次同步状态，恢复后只转发新复制的内容。
+    fn reset(&mut self);
     /// 每隔 [`CLIPBOARD_POLL`] 调用一次，只取已完成的读取结果；不得执行或等待系统剪贴板 IO。
     fn poll(&mut self) -> Option<Clip>;
     /// 写入被控端复制的文本
@@ -244,6 +246,11 @@ pub enum Command {
     Audio {
         sid: u32,
         enabled: bool,
+    },
+    /// 切换仅观看模式（true 进入仅观看，false 请求恢复控制）
+    ViewOnly {
+        sid: u32,
+        on: bool,
     },
     /// 打开 / 关闭本机的麦克风（见模块说明的"麦克风"）：打开之后界面把声音包交给 [`ControllerService::mic`]。
     /// 被控端不支持时什么也不做
@@ -389,6 +396,11 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("enabled", enabled)
                 .finish(),
+            Self::ViewOnly { sid, on } => f
+                .debug_struct("ViewOnly")
+                .field("sid", sid)
+                .field("on", on)
+                .finish(),
             Self::Mic { sid, enabled } => f
                 .debug_struct("Mic")
                 .field("sid", sid)
@@ -524,6 +536,7 @@ impl Command {
             | Command::Application { sid, .. }
             | Command::View { sid, .. }
             | Command::Audio { sid, .. }
+            | Command::ViewOnly { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::Extend { sid, .. }
@@ -596,7 +609,7 @@ pub struct ConnectOptions {
     pub file_transfer: bool,
     #[serde(default)]
     pub application: bool,
-    /// 仅观看桌面：握手时确定，不能在会话中开启控制。
+    /// 以仅观看开始桌面会话。
     #[serde(default)]
     pub view_only: bool,
     /// 独立扩展屏会话；首次连接和重连都在握手中传入像素尺寸。
@@ -803,7 +816,7 @@ impl ControllerService {
             ui,
             frontend,
             !opts.file_transfer && !opts.terminal,
-            opts.terminal,
+            intro.mode,
             intro.path_mode,
         )
     }
@@ -917,7 +930,7 @@ impl ControllerService {
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
         media_active: bool,
-        terminal: bool,
+        session_mode: SessionMode,
         path_mode: PathMode,
     ) -> Result<SessionInfo, Problem> {
         let (peer, safety) = (link.peer, link.safety.clone());
@@ -940,6 +953,10 @@ impl ControllerService {
             ControllerPeer(Mutex::new(Some((tx.clone(), bulk_tx.clone())))),
             file_streams,
         );
+        let terminal = session_mode == SessionMode::Terminal;
+        let view_only = session_mode == SessionMode::ViewOnly;
+        tx.set_view_only(view_only);
+        files.set_paused(view_only);
         let activity = session::ControllerActivity::new(media_active);
         {
             let act = activity.clone();
@@ -1072,6 +1089,17 @@ impl ControllerService {
                 (sid, ControllerMsg::View { streams })
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
+            Command::ViewOnly { sid, on } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                // 切入立即停止，切出必须等被控端确认。
+                if on {
+                    s.tx.set_view_only(true);
+                    s.files.set_paused(true);
+                    s.mic.on.store(false, Ordering::Relaxed);
+                }
+                return s.tx.send(ControllerMsg::ViewOnly { on });
+            }
             Command::Privacy { sid, mode, preset } => (
                 sid,
                 ControllerMsg::Privacy {
@@ -1095,6 +1123,9 @@ impl ControllerService {
             Command::Clipboard { sid, text } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if s.tx.view_only() {
+                    return Ok(());
+                }
                 // 文字取代之前公告的文件
                 s.files.withdraw();
                 send_clipboard(&s.bulk, text);
@@ -1351,7 +1382,7 @@ impl ControllerService {
     pub fn mic(&self, sid: u32, packet: Bytes) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-        if !s.mic.on.load(Ordering::Relaxed) {
+        if s.tx.view_only() || !s.mic.on.load(Ordering::Relaxed) {
             return Ok(());
         }
         if packet.len() > media::MAX_AUDIO_PACKET || media::AudioHeader::decode(&packet).is_none() {

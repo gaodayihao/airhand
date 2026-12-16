@@ -77,11 +77,16 @@ enum Action {
 }
 
 impl State {
-    fn join(&mut self, session_id: u64) {
+    fn join(&mut self, session_id: u64, desktop: bool) -> bool {
+        if !desktop {
+            return false;
+        }
         if self.live.is_empty() {
             self.emergency = false;
         }
+        let first = self.live.is_empty() && !self.waiting;
         self.live.insert(session_id);
+        first
     }
 
     fn set_lock_on_end(&mut self, session_id: u64, on: bool) {
@@ -251,16 +256,20 @@ impl Drop for Presence {
 pub struct Slot(Arc<Mutex<Option<Presence>>>);
 
 impl Slot {
-    /// 控制端确认了握手（重复调用没关系）
-    pub fn confirmed(&self, session_id: u64) {
+    /// 控制端确认了握手。只有新一轮的第一个可控制会话返回 true，重复调用不会再次触发。
+    pub fn confirmed(&self, session_id: u64, desktop: bool) -> bool {
         let mut p = self.0.lock().unwrap();
-        if p.is_none() {
-            state().join(session_id);
-            *p = Some(Presence {
-                session_id,
-                ended: false,
-            });
+        if let Some(existing) = p.as_ref() {
+            // 同一个连接可以在控制和仅观看之间切换，不经过 leave（不能因此锁屏）。
+            debug_assert_eq!(existing.session_id, session_id);
+            return state().join(session_id, desktop);
         }
+        let first = state().join(session_id, desktop);
+        *p = Some(Presence {
+            session_id,
+            ended: false,
+        });
+        first
     }
 
     /// 会话结束了：`clean` 是正常结束（控制端断开、本机断开了它），不是的话等它重连（见模块说明）
@@ -514,21 +523,23 @@ mod tests {
     fn a_clean_end_ends_now() {
         let mut s = State::default();
         assert_eq!(s.leave(1, true), Action::Nothing);
-        s.join(1);
+        assert!(s.join(1, true));
         assert!(matches!(s.leave(1, true), Action::End { .. }));
         assert_eq!(s.leave(1, true), Action::Nothing);
+        assert!(!s.join(9, false));
+        assert_eq!(s.leave(9, true), Action::Nothing);
     }
 
     /// 断线了：等它重连，没回来才结束；过时的等待什么也不做
     #[test]
     fn a_dropped_session_gets_time_to_come_back() {
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         let Action::Wait(first) = s.leave(1, false) else {
             panic!()
         };
         // 回来了，又断了：从这时重新等
-        s.join(2);
+        s.join(2, true);
         let Action::Wait(second) = s.leave(2, false) else {
             panic!()
         };
@@ -541,11 +552,11 @@ mod tests {
     #[test]
     fn a_reconnected_session_keeps_it_going() {
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         let Action::Wait(e) = s.leave(1, false) else {
             panic!()
         };
-        s.join(2);
+        s.join(2, true);
         assert_eq!(s.expire(e), Action::Release);
         assert!(matches!(s.leave(2, true), Action::End { .. }));
     }
@@ -554,8 +565,8 @@ mod tests {
     #[test]
     fn the_last_one_ends_it() {
         let mut s = State::default();
-        s.join(1);
-        s.join(2);
+        s.join(1, true);
+        s.join(2, true);
         assert_eq!(s.leave(1, true), Action::Release);
         assert!(matches!(s.leave(2, true), Action::End { .. }));
     }
@@ -564,9 +575,9 @@ mod tests {
     #[test]
     fn a_clean_end_while_one_is_waiting() {
         let mut s = State::default();
-        s.join(1);
-        s.join(2);
-        s.join(3);
+        s.join(1, true);
+        s.join(2, true);
+        s.join(3, true);
         let Action::Wait(e) = s.leave(1, false) else {
             panic!()
         };
@@ -582,13 +593,13 @@ mod tests {
         assert!(s.stop().is_none());
 
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         assert!(s.stop().is_some());
         assert!(s.stop().is_none());
         assert_eq!(s.leave(1, false), Action::Nothing);
 
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         let Action::Wait(e) = s.leave(1, false) else {
             panic!()
         };
@@ -601,14 +612,14 @@ mod tests {
     fn someone_at_the_computer_stops_the_wait() {
         let t0 = Instant::now();
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         let Action::Wait(e) = s.leave_at(1, false, t0) else {
             panic!()
         };
         assert!(matches!(s.local_input(t0), Action::End { .. }));
         assert_eq!(s.expire(e), Action::Nothing);
         // 用过了：下一次断线照样等
-        s.join(2);
+        s.join(2, true);
         assert!(matches!(s.leave_at(2, false, t0), Action::Wait(_)));
     }
 
@@ -617,7 +628,7 @@ mod tests {
     fn a_recent_press_skips_the_wait() {
         let t0 = Instant::now();
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         assert_eq!(s.local_input(t0), Action::Nothing);
         assert!(matches!(
             s.leave_at(1, false, t0 + Duration::from_secs(10)),
@@ -626,7 +637,7 @@ mod tests {
 
         // 很久以前按的不算
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         s.local_input(t0);
         assert!(matches!(
             s.leave_at(1, false, t0 + PRESENT),
@@ -639,8 +650,8 @@ mod tests {
     fn others_still_connected() {
         let t0 = Instant::now();
         let mut s = State::default();
-        s.join(1);
-        s.join(2);
+        s.join(1, true);
+        s.join(2, true);
         let Action::Wait(e) = s.leave_at(1, false, t0) else {
             panic!()
         };
@@ -657,28 +668,28 @@ mod tests {
 
         // 未配置时回退到全局 lock_on_end()
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         assert_eq!(s.leave(1, true), Action::End { lock: lock_on_end() });
 
         // 单会话从 true 切换为 false 后，结束时不锁屏
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         s.set_lock_on_end(1, true);
         s.set_lock_on_end(1, false);
         assert_eq!(s.leave(1, true), Action::End { lock: false });
 
         // 多会话保守并集：任一会话为 true 即锁屏；全为 false 不锁屏
         let mut s = State::default();
-        s.join(1);
-        s.join(2);
+        s.join(1, true);
+        s.join(2, true);
         s.set_lock_on_end(1, true);
         s.set_lock_on_end(2, false);
         assert_eq!(s.leave(1, true), Action::Release);
         assert_eq!(s.leave(2, true), Action::End { lock: true });
 
         let mut s = State::default();
-        s.join(1);
-        s.join(2);
+        s.join(1, true);
+        s.join(2, true);
         s.set_lock_on_end(1, false);
         s.set_lock_on_end(2, false);
         assert_eq!(s.leave(1, true), Action::Release);
@@ -688,13 +699,13 @@ mod tests {
     #[test]
     fn emergency_exit_skips_lock_and_next_round_resets() {
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         s.set_lock_on_end(1, true);
         s.emergency = true;
         assert_eq!(s.leave(1, true), Action::End { lock: false });
 
         // 下一轮新会话连入后，紧急标记被重置，按新会话配置锁屏
-        s.join(2);
+        s.join(2, true);
         s.set_lock_on_end(2, true);
         assert_eq!(s.leave(2, true), Action::End { lock: true });
     }

@@ -245,7 +245,7 @@ impl Platform for Application {
     fn confirmed(&mut self) {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
-            self.presence.confirmed(self.session_id);
+            self.presence.confirmed(self.session_id, true);
             self._awake = Some(power::keep_awake());
             self.tick.reset_immediately();
         }

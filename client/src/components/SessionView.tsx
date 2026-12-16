@@ -121,7 +121,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   // 桌面版控屏中直接拖入本地文件到远程画面：复用文件管理器的受管通道上传至远端桌面
   useEffect(() => {
-    if (api.kind !== "desktop" || s.state !== "live" || s.filesDrawerOpen) return;
+    if (s.viewOnly) {
+      setMenu(null);
+      setDropping(false);
+    }
+  }, [s.viewOnly]);
+
+  useEffect(() => {
+    if (api.kind !== "desktop" || s.state !== "live" || s.filesDrawerOpen || s.viewOnly) return;
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     const inStage = (x: number, y: number) => {
@@ -164,7 +171,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
       setDropping(false);
       unlisten?.();
     };
-  }, [s, s.state, s.filesDrawerOpen]);
+  }, [s, s.state, s.filesDrawerOpen, s.viewOnly]);
 
   useEffect(() => {
     return api.keyboardHook?.onSuspended(({ suspended }) => {
@@ -279,10 +286,28 @@ export function SessionView({ s }: { s: RemoteSession }) {
         <SignalButton s={s} open={menu === "signal"} onToggle={() => toggleMenu("signal")} onClose={closeMenu} />
         <div className="sb-spacer" />
         <div className="tb-right">
-          {s.viewOnly && (
-            <span className="badge" title={t("connect.viewOnlyTip")}>
+          {live && s.viewOnlyLocked === false ? (
+            <button
+              type="button"
+              className={`tb-btn ${s.viewOnly ? "" : "icon"}`}
+              aria-pressed={s.viewOnly}
+              aria-label={t("connect.viewOnly")}
+              disabled={s.viewOnlyPending}
+              title={t(s.viewOnly ? "session.resumeControl" : "session.watchOnly")}
+              onMouseDown={keepFocus}
+              onClick={() => { s.setViewOnly(!s.viewOnly); closeMenu(); }}
+            >
+              <IconEye size={18} />
+              {s.viewOnly && <span>{t("connect.viewOnly")}</span>}
+            </button>
+          ) : s.viewOnly && (
+            <span
+              className="badge"
+              role="status"
+              title={t(s.hostPlatform === "ios" ? "notice.iosViewOnly" : "connect.viewOnlyTip")}
+            >
               <IconEye size={16} />
-              {t("connect.viewOnly")}
+              {t(s.viewOnlyLocked ? "session.watchLocked" : "connect.viewOnly")}
             </span>
           )}
           {s.extension && (

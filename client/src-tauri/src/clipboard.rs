@@ -522,6 +522,10 @@ impl ClipSync {
 
 /// 控制端会话用它同步本机剪贴板（见 `airhand_link::controller::Frontend::Desktop`）
 impl airhand_link::controller::ClipboardSync for ClipSync {
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+
     fn poll(&mut self) -> Option<Clip> {
         ClipSync::poll(self)
     }

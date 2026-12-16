@@ -863,13 +863,12 @@ impl Console {
                         .reply(req.id, Err(Problem::failed("too many pending connections")));
                     return;
                 }
-                // 只有普通远程桌面需要本机剪贴板（终端、应用、仅观看与独立文件传输会话不同步）。
+                // 只有普通远程桌面需要本机剪贴板（终端、应用与独立文件传输会话不同步）。
                 let frontend = match self.clipboard {
                     Some(new)
                         if !opts.terminal
                             && !opts.file_transfer
                             && !opts.application
-                            && !opts.view_only
                             && opts.extension.is_none() =>
                     {
                         Frontend::Desktop {

@@ -233,6 +233,8 @@ export interface HostState {
   autostart: { on: boolean; enabled: boolean; note: "notInstalled" | "needsApproval" | null } | null;
   lockOnEnd: boolean | null;
   remoteTerminal: boolean | null;
+  /** 本机强制仅观看；旧版服务未提供此设置。 */
+  viewOnly: boolean | null;
   waylandMode?: "portal" | "remember" | "wlr" | null;
   terminals: LocalTerminal[];
   /** Windows 装了虚拟显示器时："" 自动选，"default" 由驱动选，其他值是显卡的 DXGI 名称 */
@@ -259,6 +261,7 @@ export type HostAction =
   | { cmd: "forgetPaired" }
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }
+  | { cmd: "setViewOnly"; on: boolean }
   | { cmd: "setWaylandMode"; mode: NonNullable<HostState["waylandMode"]> }
   | { cmd: "endTerminal"; number: number }
   | { cmd: "setVirtualDisplayGpu"; gpu: string }
@@ -440,7 +443,7 @@ export interface ConnectOptions {
   fileTransfer?: boolean;
   /** 仅打开远端单个应用窗口 */
   application?: boolean;
-  /** 仅观看模式（不发送鼠标、键盘、触摸、手柄、剪切板、防窥或声音控制） */
+  /** 以仅观看开始，可在支持切换的会话中更改。 */
   viewOnly?: boolean;
   /** 独立扩展屏：目标屏幕像素数，不是视频画质上限。 */
   extension?: ExtensionResolution;
@@ -745,6 +748,7 @@ export type SessionEvent =
     }
   /** 被控端有没有静音着（会话开始时、控制端改了静音设置之后）；detail：做不到的原因（英文技术信息） */
   | { type: "securityState"; hostMuted: boolean; detail: string | null }
+  | { type: "viewOnly"; on: boolean; locked: boolean }
   | { type: "extension"; state: ExtensionState; landscape?: boolean; shared?: boolean }
   /** 被控端能不能接本机的手柄：会话开始时一次，之后有变化再来；对方不能接（手机、版本旧）时没有。detail：出错时的技术信息 */
   | { type: "gamepad"; state: GamepadSupport; detail: string | null }
@@ -826,6 +830,7 @@ export type Command =
   | { cmd: "view"; sid: number; streams: StreamView[] }
   /** 开启 / 关闭被控端的声音 */
   | { cmd: "audio"; sid: number; enabled: boolean }
+  | { cmd: "viewOnly"; sid: number; on: boolean }
   | { cmd: "orientExtension"; sid: number; landscape: boolean }
   | { cmd: "virtualDisplay"; sid: number; settings: VirtualDisplaySettings }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */

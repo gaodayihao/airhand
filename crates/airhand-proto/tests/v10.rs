@@ -406,6 +406,14 @@ fn session_messages_layout() {
         );
     }
     golden(ControllerMsg::Mic { enabled: true }, "820a81f5");
+    golden(ControllerMsg::ViewOnly { on: false }, "821481f4");
+    golden(
+        HostMsg::ViewOnly {
+            on: true,
+            locked: true,
+        },
+        "82181982f5f5",
+    );
     golden(
         HostMsg::Privacy {
             state: PrivacyState::On,

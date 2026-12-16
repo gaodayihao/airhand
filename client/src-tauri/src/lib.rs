@@ -156,6 +156,17 @@ impl Hosting {
         }
     }
 
+    fn set_view_only(&self, on: bool) {
+        match self {
+            Hosting::InProcess(host) => {
+                let gate = host.gate().clone();
+                std::thread::spawn(move || gate.set_view_only(on));
+            }
+            #[cfg(windows)]
+            Hosting::Service(link) => link.send(winsvc::ipc::ToAgent::SetViewOnly { on }),
+        }
+    }
+
     /// 菜单里切换"不自动睡眠"（macOS，见 `host::power`）。`hub`：本进程里的被控端用的状态（就是托盘的）
     fn set_prevent_sleep(&self, hub: &StatusHub, on: bool) {
         match self {
@@ -475,6 +486,9 @@ enum Action {
     SetRemoteTerminal {
         on: bool,
     },
+    SetViewOnly {
+        on: bool,
+    },
     #[cfg(target_os = "linux")]
     SetWaylandMode {
         mode: config::wayland::Mode,
@@ -556,6 +570,11 @@ fn do_action(app: &AppHandle, action: Action) {
         Action::SetRemoteTerminal { on } => {
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.set_remote_terminal(&state.hub, on);
+            }
+        }
+        Action::SetViewOnly { on } => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.set_view_only(on);
             }
         }
         #[cfg(target_os = "linux")]

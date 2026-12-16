@@ -528,6 +528,18 @@ impl Lease {
         w.poke();
     }
 
+    /// 转为仅观看时只撤销本会话的请求，不取消其他控制端的防窥。
+    pub(super) fn release_control(&self) {
+        let mut w = HUB.wants.lock().unwrap();
+        w.holders.remove(&self.session_id);
+        w.extensions.remove(&self.session_id);
+        #[cfg(windows)]
+        w.controls.desktops.remove(&self.session_id);
+        publish(&w);
+        w.poke();
+        displays_changed();
+    }
+
     /// 为这个会话申请 / 释放无线扩展屏。管理线程改显示设置，会话独立地确认自己能采集到它
     pub fn set_extension(&self, on: bool, size: Option<ExtensionResolution>) {
         let mut w = HUB.wants.lock().unwrap();

@@ -342,6 +342,14 @@ pub enum HostMsg {
     /// 诊断不决定选路，实际媒体路径仍只由 MediaPath 和直连存活状态决定。
     #[n(24)]
     PathReport(#[n(0)] PathReport),
+    /// 普通桌面的实际权限。首次发送也表示支持会话内切换；本机限制解除后仍等对方主动恢复控制。
+    #[n(25)]
+    ViewOnly {
+        #[n(0)]
+        on: bool,
+        #[n(1)]
+        locked: bool,
+    },
     /// 被控端安全/静音状态（Hello 之后或变更时发）。
     #[n(101)]
     SecurityState {
@@ -686,6 +694,7 @@ impl HostMsg {
             | HostMsg::Direct(_)
             | HostMsg::MediaPath { .. }
             | HostMsg::PathReport(_)
+            | HostMsg::ViewOnly { .. }
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::VirtualDisplay(_)
@@ -1111,6 +1120,12 @@ pub enum ControllerMsg {
     /// 仅在收到 VirtualDisplay 能力后发送，不会打开防窥或切换显示器。
     #[n(19)]
     VirtualDisplay(#[n(0)] VirtualDisplaySettings),
+    /// 只在收到 [`HostMsg::ViewOnly`] 后请求切换。以被控端回报的实际权限为准。
+    #[n(20)]
+    ViewOnly {
+        #[n(0)]
+        on: bool,
+    },
     /// 请求在被控端锁屏界面自动填密登录（明文仅走端到端加密控制通道，禁止落日志）
     #[n(100)]
     Unlock {
@@ -1173,6 +1188,7 @@ impl std::fmt::Debug for ControllerMsg {
             Self::VirtualDisplay(settings) => {
                 f.debug_tuple("VirtualDisplay").field(settings).finish()
             }
+            Self::ViewOnly { on } => f.debug_struct("ViewOnly").field("on", on).finish(),
             Self::Application { id } => f.debug_struct("Application").field("id", id).finish(),
             Self::Unlock { .. } => f
                 .debug_struct("Unlock")
@@ -1209,6 +1225,7 @@ impl ControllerMsg {
             | Self::View { .. }
             | Self::Application { .. }
             | Self::Audio { .. }
+            | Self::ViewOnly { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }

@@ -266,10 +266,11 @@ fun PhoneSession(
     val virtual by session.virtualDisplay.collectAsState()
     val extension = extendedDisplay?.state
     val phase by session.phase.collectAsState()
+    val access by session.access.collectAsState()
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
     val touch = hello?.touch == true
-    val actions = if (session.viewOnly) emptyList() else hello?.actions ?: emptyList()
+    val actions = if (access.viewOnly) emptyList() else hello?.actions ?: emptyList()
 
     var mode by remember(os, touch) { mutableStateOf(initialMode(settings.touchMode, os, touch)) }
     var menu by remember { mutableStateOf(false) }
@@ -316,12 +317,12 @@ fun PhoneSession(
     }
     val gm = gestureMode(mode, os, touch)
     val tipKey = if (gm == Gestures.Mode.MULTITOUCH && !isMobileHost(os)) "native_touch" else gm.name.lowercase()
-    val showTips = !session.viewOnly && phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
+    val showTips = !access.viewOnly && phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
     val gameLayout = games.layoutFor(session.code)
-    val gameOn = !session.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
+    val gameOn = !access.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
     var editor by remember { mutableStateOf<LayoutEditor?>(null) }
     LaunchedEffect(editor) { view.editor = editor }
     DisposableEffect(Unit) {
@@ -383,11 +384,17 @@ fun PhoneSession(
             view.centerCursor()
         }
     }
-    LaunchedEffect(gm, os) {
+    LaunchedEffect(gm, os, access.viewOnly) {
+        view.interactive = !access.viewOnly
+        if (access.viewOnly) {
+            keyboardOpen.value = false
+            filesOpen = false
+            editor = null
+        }
         view.gestures.cancel()
         view.gestures.mode = gm
         view.gestures.multitouchRipple = isMobileHost(os)
-        view.showCursor = !session.viewOnly && (gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH)
+        view.showCursor = !access.viewOnly && (gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH)
     }
 
     // 键盘：按钮 / 三指点击打开；用系统的返回收起时同步状态。
@@ -405,7 +412,7 @@ fun PhoneSession(
         imeWasVisible = imeVisible
     }
     // 特殊键那一排：控制电脑时键盘一打开就有（换成快捷键面板、接着实体键盘没弹出系统键盘时也在），控制手机时跟着系统键盘
-    val inputBar = !session.viewOnly && (if (hasShortcuts) keyboardOpen.value else imeVisible)
+    val inputBar = !access.viewOnly && (if (hasShortcuts) keyboardOpen.value else imeVisible)
 
     BackHandler(enabled = !menu && editor == null) { confirmExit = true }
     // 系统键盘没弹出来（快捷键面板、实体键盘）时返回键关掉键盘；弹出来时返回键是系统键盘自己收
@@ -483,11 +490,13 @@ fun PhoneSession(
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
         val messages = notices.entries.filter { it.key !in dismissed }.mapNotNull {
-            val n = if (session.viewOnly) Messages.forViewer(it.value) ?: return@mapNotNull null else it.value
+            val n = if (access.viewOnly) Messages.forViewer(it.value) ?: return@mapNotNull null else it.value
             it.key to Messages.notice(ctx, n, os)
         } +
             listOfNotNull(
-                if (session.viewOnly && live) "viewOnly" to stringResource(R.string.view_only) else null,
+                if (access.viewOnly && live) "viewOnly" to stringResource(
+                    if (access.locked == true) R.string.view_only_locked else R.string.view_only,
+                ) else null,
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
                 failedDecoder?.let {
                     "decoder:${it.wire}" to if (it == quality.codec) ctx.getString(R.string.decoder_failed, it.label)
@@ -506,7 +515,7 @@ fun PhoneSession(
             ) {
                 // 横屏开着键盘时不显示状态信息：本来就没剩多高了
                 if (settings.showStats && !covered && !(inputBar && landscape)) StatsHud(session)
-                val showUnlock = live && isLocked && !session.viewOnly && !hostKey.isNullOrEmpty() && !covered
+                val showUnlock = live && isLocked && !access.viewOnly && !hostKey.isNullOrEmpty() && !covered
                 if (showUnlock) {
                     UnlockPill(
                         hasSaved = hasSavedCred,
@@ -581,7 +590,7 @@ fun PhoneSession(
             MenuHandle(
                 bottomInset = barBottom + keysBar + navBar,
                 keepOpen = menu || showTips || showGameTips,
-                doubleTapKeyboard = !session.viewOnly && settings.doubleTapKeyboard,
+                doubleTapKeyboard = !access.viewOnly && settings.doubleTapKeyboard,
                 savedX = settings.menuHandleX,
                 savedY = settings.menuHandleY,
                 onPositionChanged = { nx, ny ->
@@ -1166,6 +1175,7 @@ private fun QuickRail(
     val displays by session.displays.collectAsState()
     val currentDisplay by session.currentDisplay.collectAsState()
     val activeFileJobs by session.fileManager.activeJobCount.collectAsState()
+    val access by session.access.collectAsState()
     val canSwitchDisplay = displays.size > 1 && session.extension == null
     val view = LocalView.current
     val ctx = LocalContext.current
@@ -1221,16 +1231,14 @@ private fun QuickRail(
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
         RailButton(Icons.Outlined.Tune, stringResource(R.string.rail_ops), active = true, onClick = onOps)
-        if (!session.viewOnly) {
+        if (!access.viewOnly) {
             RailButton(Icons.Outlined.Keyboard, stringResource(R.string.rail_keyboard), onClick = onKeyboard)
-        }
-        RailButton(
-            Icons.Outlined.FolderOpen,
-            stringResource(R.string.rail_files),
-            badge = activeFileJobs,
-            onClick = onFiles,
-        )
-        if (!session.viewOnly) {
+            RailButton(
+                Icons.Outlined.FolderOpen,
+                stringResource(R.string.rail_files),
+                badge = activeFileJobs,
+                onClick = onFiles,
+            )
             RailButton(Icons.Outlined.DesktopWindows, stringResource(R.string.rail_desktop), onClick = onDesktop)
             RailButton(Icons.Outlined.GridView, stringResource(R.string.rail_windows), onClick = onWindows)
         }
@@ -1310,6 +1318,7 @@ private fun MainMenu(
     val displays by session.displays.collectAsState()
     val currentDisplay by session.currentDisplay.collectAsState()
     val activeFileJobs by session.fileManager.activeJobCount.collectAsState()
+    val access by session.access.collectAsState()
     val quality by session.quality.collectAsState()
     val mobileHost = isMobileHost(os)
     val extension by session.extensionDisplay.collectAsState()
@@ -1321,7 +1330,7 @@ private fun MainMenu(
         Column(Modifier.weight(1f)) {
             Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val parts = listOfNotNull(
-                if (session.viewOnly) stringResource(R.string.view_only) else null,
+                if (access.viewOnly) stringResource(R.string.view_only) else null,
                 if (session.extension != null) stringResource(R.string.extension_mode) else null,
                 encoder?.codec?.label,
                 (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
@@ -1412,17 +1421,36 @@ private fun MainMenu(
             active = audioOn,
             onClick = { session.setAudio(!audioOn) },
         )
-        QuickTile(
-            icon = Icons.Outlined.FolderOpen,
-            label = stringResource(R.string.rail_files),
-            modifier = Modifier.weight(1f),
-            active = activeFileJobs > 0,
-            badge = activeFileJobs,
-            onClick = onFiles,
-        )
+        if (!access.viewOnly) {
+            QuickTile(
+                icon = Icons.Outlined.FolderOpen,
+                label = stringResource(R.string.rail_files),
+                modifier = Modifier.weight(1f),
+                active = activeFileJobs > 0,
+                badge = activeFileJobs,
+                onClick = onFiles,
+            )
+        }
     }
 
-    if (!session.viewOnly) {
+    if (access.locked != null) {
+        Spacer(Modifier.height(10.dp))
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        ) {
+            ToggleRow(
+                title = stringResource(R.string.view_only),
+                desc = stringResource(if (access.locked == true) R.string.view_only_locked else R.string.view_only_hint),
+                checked = access.viewOnly,
+                enabled = access.locked == false && !access.pending,
+                onChange = session::setViewOnly,
+            )
+        }
+    }
+
+    if (!access.viewOnly) {
         Spacer(Modifier.height(10.dp))
         val modes = buildList {
             add(Triple(UiMode.TRACKPAD, R.string.mode_trackpad, true))
@@ -1546,7 +1574,7 @@ private fun MainMenu(
             DrawerGroupRow(Icons.Outlined.HighQuality, stringResource(R.string.menu_display_quality), resText) {
                 onPage(Page.VIDEO)
             }
-            if (!session.viewOnly && session.extension == null) {
+            if (!access.viewOnly && session.extension == null) {
                 HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
                 val secStatus = if (privacy?.active == true || hostMuted) stringResource(R.string.security_mode_overlay) else null
                 DrawerGroupRow(
@@ -1556,7 +1584,7 @@ private fun MainMenu(
                     highlight = privacy?.active == true || hostMuted,
                 ) { onPage(Page.SECURITY) }
             }
-            if (!session.viewOnly) {
+            if (!access.viewOnly) {
                 HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
                 DrawerGroupRow(Icons.Outlined.Mouse, stringResource(R.string.menu_peripherals_input)) {
                     onPage(Page.PERIPHERALS)

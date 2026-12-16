@@ -96,8 +96,31 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     private val content = RectF()
     private val density = resources.displayMetrics.density
 
-    /** 只看画面（电视）：不处理触摸、不发送输入 */
+    /** 仅观看时放开本地设备和手势，返回控制时重新参与焦点导航。 */
     var interactive = true
+        set(value) {
+            if (field == value) return
+            field = value
+            isFocusable = value
+            isFocusableInTouchMode = value
+            if (!value) {
+                capturedPadPointerId = MotionEvent.INVALID_POINTER_ID
+                lastHoverValid = false
+                hiddenMoveStartMs = 0L
+                autoCaptureArmed = false
+                smooth.cancel()
+                touchpad.releaseButtons()
+                touchpad.reset()
+                gestures.cancel()
+                game.releaseAll()
+                host.keyboard.releaseKeys()
+                imeBypass.clear()
+                hiddenWhilePressed = false
+                showCursor = false
+            }
+            updateCapture()
+            updateRelative()
+        }
 
     /** 弹出软键盘时为 true（这时视图才是一个"编辑框"） */
     var keyboardWanted = false

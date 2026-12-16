@@ -188,6 +188,8 @@ data class Settings(
     val menuHandleY: Float = 0f,
     /** 首页选择了仅观看，输入控制码和点设备都按这个方式连接。 */
     val preferViewOnly: Boolean = false,
+    /** 共享本机时只允许观看，与作为控制端时的连接偏好无关。 */
+    val hostViewOnly: Boolean = false,
     val preferExtension: Boolean = false,
     /** 连接路径偏好（自动 / 优先锁定直连 / 强制中继） */
     val pathMode: PathMode = PathMode.AUTO,
@@ -251,6 +253,7 @@ data class Settings(
         .put("menuHandleX", menuHandleX.toDouble())
         .put("menuHandleY", menuHandleY.toDouble())
         .put("preferViewOnly", preferViewOnly)
+        .put("hostViewOnly", hostViewOnly)
         .put("preferExtension", preferExtension)
         .put("pathMode", pathMode.id)
 
@@ -321,6 +324,7 @@ data class Settings(
                 menuHandleY = o.optDouble("menuHandleY", d.menuHandleY.toDouble()).toFloat()
                     .takeIf { it.isFinite() && it in 0f..1f } ?: d.menuHandleY,
                 preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
+                hostViewOnly = o.optBoolean("hostViewOnly", d.hostViewOnly),
                 preferExtension = o.optBoolean("preferExtension", d.preferExtension),
                 pathMode = PathMode.of(o.optStringOrNull("pathMode")),
             )

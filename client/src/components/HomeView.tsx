@@ -121,6 +121,11 @@ function ThisDevice({ host }: { host: HostState | null }) {
         <div className="host-head-left">
           <h2 id="host-title" className="card-title"><IconMonitor size={21} />{t("host.title")}</h2>
           {name && <span className="host-name ellipsis" title={name}>{name}</span>}
+          {running && host.viewOnly != null && (
+            <button className="text-btn" onClick={() => store.openSettings("host")}>
+              {t(host.viewOnly ? "host.accessView" : "host.accessControl")}
+            </button>
+          )}
         </div>
         <span className={`status-pill ${status.tone}`}><span className="dot" />{t(status.label)}</span>
       </header>
@@ -172,11 +177,11 @@ function HostAlerts({ host }: { host: HostState }) {
           <span className="alert-text">{t("host.elsewhere")}</span>
         </div>
       )}
-      {host.permissions && (
+      {host.permissions && (!host.viewOnly || host.permissions.screen) && (
         <div className="alert warn stack" role="alert">
           <div className="alert-title">
             <IconWarn size={16} />
-            {t("host.perm.title")}
+            {t(host.viewOnly ? "host.perm.view" : "host.perm.title")}
           </div>
           {host.permissions.screen && (
             <div className="alert-row">
@@ -186,7 +191,7 @@ function HostAlerts({ host }: { host: HostState }) {
               </button>
             </div>
           )}
-          {host.permissions.input && (
+          {host.permissions.input && !host.viewOnly && (
             <div className="alert-row">
               <span>{t("host.perm.input")}</span>
               <button className="ghost-btn small" onClick={() => hostAction({ cmd: "openPermission", pane: "input" })}>
