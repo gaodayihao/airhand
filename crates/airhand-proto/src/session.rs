@@ -368,6 +368,12 @@ pub enum HostMsg {
     /// 独立文件管理器事件（见 [`crate::fs`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(102)]
     FileManager(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<FsEvent>),
+    /// 屏幕标注：非零是当前桌面布局的代号。切屏、权限变化时清除旧笔迹；0 撤回能力。
+    #[n(27)]
+    Annotation {
+        #[n(0)]
+        generation: u32,
+    },
 }
 
 /// 只改 Airhand 的虚拟屏。0 × 0 跟随主屏（独立扩展屏保留握手尺寸）。
@@ -753,6 +759,7 @@ impl HostMsg {
             | HostMsg::Direct(_)
             | HostMsg::MediaPath { .. }
             | HostMsg::PathReport(_)
+            | HostMsg::Annotation { .. }
             | HostMsg::ViewOnly { .. }
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
@@ -1089,6 +1096,47 @@ impl Codec {
     }
 }
 
+/// 屏幕标注。每次落笔提交一条完整折线（箭头、方框等由控制端生成），不靠配对的按下 / 松开。
+/// 撤销和清空只影响本次会话，绝不注入键鼠。
+#[derive(Encode, Decode, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Annotation {
+    #[n(0)]
+    Stroke {
+        /// 正在看的显示器序号，不是视频流序号。
+        #[n(0)]
+        display: u8,
+        /// 0xRRGGBB，线宽以显示器物理像素为单位。
+        #[n(1)]
+        color: u32,
+        #[n(2)]
+        width: u8,
+        /// 相对该屏的横纵坐标，0 和 65535 分别为首尾像素。
+        #[n(3)]
+        points: Vec<(u16, u16)>,
+    },
+    #[n(1)]
+    Undo,
+    #[n(2)]
+    Clear,
+}
+
+impl Annotation {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Stroke {
+                color,
+                width,
+                points,
+                ..
+            } => {
+                *color <= 0xffffff && (1..=32).contains(width) && (2..=2048).contains(&points.len())
+            }
+            Self::Undo | Self::Clear => true,
+        }
+    }
+}
+
 /// 控制端 → 被控端。变体的编号是线上的类型，不能改、不能复用。走哪条通道见模块说明
 #[derive(Encode, Decode, Clone)]
 pub enum ControllerMsg {
@@ -1216,6 +1264,14 @@ pub enum ControllerMsg {
     /// 切换媒体连接路径模式（自动 / 优先锁定直连 / 强制中继），会话中实时生效
     #[n(103)]
     PathMode(#[n(0)] PathMode),
+    /// 只在收到 [`HostMsg::Annotation`] 的非零代号后发送。
+    #[n(22)]
+    Annotate {
+        #[n(0)]
+        generation: u32,
+        #[n(1)]
+        action: Annotation,
+    },
     /// 只在独占的独立扩展屏报告了位置后发送。不会移动物理屏。
     #[n(23)]
     PositionExtension(#[n(0)] crate::handshake::ExtensionPosition),
@@ -1288,6 +1344,11 @@ impl std::fmt::Debug for ControllerMsg {
                 .finish(),
             Self::FileManager(req) => f.debug_tuple("FileManager").field(req).finish(),
             Self::PathMode(mode) => f.debug_tuple("PathMode").field(mode).finish(),
+            Self::Annotate { generation, action } => f
+                .debug_struct("Annotate")
+                .field("generation", generation)
+                .field("action", action)
+                .finish(),
         }
     }
 }
@@ -1310,6 +1371,7 @@ impl ControllerMsg {
             | Self::ViewOnly { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
+            | Self::Annotate { .. }
             | Self::Privacy { .. }
             | Self::Extend { .. }
             | Self::OrientExtension { .. }

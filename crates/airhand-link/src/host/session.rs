@@ -194,6 +194,10 @@ pub enum Request {
     Audio(bool),
     /// 桌面模式切换。平台只会收到权限检查后的实际变化，不会收到被拒绝的请求。
     ViewOnly(bool),
+    Annotate {
+        generation: u32,
+        action: airhand_proto::session::Annotation,
+    },
     /// 打开 / 关闭控制端的麦克风（见 [`MicSink`]）
     Mic(bool),
     /// 设置防窥模式与隐私屏保预设（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
@@ -269,6 +273,11 @@ impl std::fmt::Debug for Request {
                 .field("lock_on_end", lock_on_end)
                 .finish(),
             Self::FileManager(req) => f.debug_tuple("FileManager").field(req).finish(),
+            Self::Annotate { generation, action } => f
+                .debug_struct("Annotate")
+                .field("generation", generation)
+                .field("action", action)
+                .finish(),
         }
     }
 }
@@ -1107,6 +1116,10 @@ mod tests {
             ControllerMsg::VirtualDisplay(Default::default()),
             ControllerMsg::VirtualLayout(vec![]),
             ControllerMsg::Mic { enabled: true },
+            ControllerMsg::Annotate {
+                generation: 1,
+                action: airhand_proto::session::Annotation::Clear,
+            },
             ControllerMsg::Application {
                 id: Some(7),
                 size: None,

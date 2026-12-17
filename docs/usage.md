@@ -335,6 +335,16 @@ QUIC retransmits lost video packets. If a frame takes too long, the host resumes
 
 This processing runs locally without changing stream resolution or using more bandwidth. The setting applies to all connections, but overview thumbnails are skipped. If WebGL2 is unavailable, the controller uses the browser's high-quality scaling without sharpening.
 
+### Screen annotations
+
+From the desktop app or web console, connect to a Windows, macOS or Linux (X11) desktop. Click the pencil **Annotate screen** beside **Quality**. Choose the pen, line, arrow, rectangle or ellipse and drag on the picture. You see a local preview as you drag. Release to show the mark on the host's screen. For arrows, drag from the tail to the point you want to highlight.
+
+- Change the color or stroke width, or move the toolbar to the opposite edge. **Ctrl+Z** (**⌘Z** on Mac) undoes the last stroke. The trash button clears this session's marks.
+- Drawing won't send clicks to the host. The person at the host can still use the windows underneath. Marks stay in place when windows move and don't modify files. Each stroke stays on the display it started on, including in separate display windows.
+- Click **End annotation** or press **Esc** to clear the marks and resume control. During a drag, the first **Esc** cancels just that stroke. Switching displays, switching to view only or disconnecting also clears the marks.
+
+Annotations aren't available in view only, privacy mode, remote apps or second display sessions. If the pencil is missing, check that both ends are up to date and that the host desktop is supported.
+
 ### Mouse
 
 The mouse button in the toolbar (its icon follows the mode) picks how the mouse works. The choice is remembered per device, so the next connection to that computer uses it again:

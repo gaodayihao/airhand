@@ -335,6 +335,7 @@ pub enum SessionEvent {
         host_muted: bool,
         detail: Option<String>,
     },
+    Annotation { generation: u32 },
     ViewOnly { on: bool, locked: bool },
     VirtualDisplay {
         status: Option<VirtualDisplayStatus>,
@@ -1068,6 +1069,11 @@ pub(super) async fn run(
                         MicState::Unsupported
                     };
                     let _ = out.event(SessionEvent::Mic { state, detail });
+                }
+                HostMsg::Annotation { generation } => {
+                    if !control_tx.view_only() {
+                        let _ = out.event(SessionEvent::Annotation { generation });
+                    }
                 }
                 HostMsg::VirtualDisplay(status) => {
                     let status = status.filter(|s| s.state.is_known() && s.settings.valid());

@@ -32,6 +32,7 @@ import { Dropdown } from "./Popover";
 import { SessionOverlay } from "./SessionOverlay";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { SignalButton } from "./SignalPopover";
+import { AnnotationPanel, AnnotationToggle } from "./Annotation";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
 export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
@@ -50,7 +51,7 @@ export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: 
   }, [s, interactive]);
   const native = interactive && s.scaleMode === "native";
   // 自动滚动、边缘滚动时不显示滚动条（见 scroll-style.ts）
-  return <div ref={ref} className={`canvas-host ${native ? "native" : ""} ${native && s.zoom === 1 && scrollStyle !== "bar" ? "auto-scroll" : ""}`} />;
+  return <div ref={ref} className={`canvas-host ${native ? "native" : ""} ${native && !s.annotating && s.zoom === 1 && scrollStyle !== "bar" ? "auto-scroll" : ""}`} />;
 }
 
 /** 控制中心、信号详情、全屏时的会话切换器：同一时刻只开一个 */
@@ -72,6 +73,15 @@ export function SessionView({ s }: { s: RemoteSession }) {
   /** 有弹出窗口的显示器标签正拖在主窗口的标签栏上（见 Task 4 的 popout-dock-hover） */
   const [dockHover, setDockHover] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const wasAnnotating = useRef(false);
+  useEffect(() => {
+    const privacyActive = s.privacyState === "on" || s.privacyState === "starting";
+    // 被控端锁屏或无法显示标注：提示接下来的点击会恢复为操作。
+    if (wasAnnotating.current && !s.annotationGeneration && s.state === "live" && !s.viewOnly && !privacyActive) {
+      setToast(t("annotation.unavailable"));
+    }
+    wasAnnotating.current = s.annotating;
+  }, [s, s.annotating, s.annotationGeneration, s.privacyState]);
   /** 正在往画面上拖文件 */
   const [dropping, setDropping] = useState(false);
   const toolbarRef = useRef<HTMLElement>(null);
@@ -360,6 +370,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               setMenu("control");
             }}
           />
+          <AnnotationToggle s={s} screen={s.screen} />
           <button
             className={`tb-btn icon fm-tb-btn ${s.filesDrawerOpen ? "on" : ""}`}
             title={t("cc.filesHint")}
@@ -427,6 +438,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </>
           )
         )}
+        {live && s.annotating && <AnnotationPanel s={s} screen={s.screen} />}
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
 
         {!live && <SessionOverlay key={s.state} s={s} />}

@@ -719,6 +719,10 @@ export type SystemAction =
   | "volumeUp"
   | "volumeDown";
 
+/** 一笔是一条完整的折线。坐标相对单块显示器，两个轴分别为 0..65535。 */
+export type Annotation =
+  | { type: "stroke"; display: number; color: number; width: number; points: [number, number][] }
+  | { type: "undo" | "clear" };
 export type SessionEvent =
   | {
       type: "hello";
@@ -768,6 +772,7 @@ export type SessionEvent =
   | { type: "clipboard"; text: string }
   /** 被控端能不能接本机的麦克风：会话开始时一次，之后有变化再来；对方的版本旧时没有。detail：出错时的技术信息 */
   | { type: "mic"; state: MicState; detail: string | null }
+  | { type: "annotation"; generation: number }
   | { type: "virtualDisplay"; status: VirtualDisplayStatus | null }
   | { type: "virtualLayout"; status: VirtualLayoutStatus | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
@@ -866,6 +871,7 @@ export type Command =
   | { cmd: "view"; sid: number; streams: StreamView[] }
   /** 开启 / 关闭被控端的声音 */
   | { cmd: "audio"; sid: number; enabled: boolean }
+  | { cmd: "annotate"; sid: number; generation: number; action: Annotation }
   | { cmd: "viewOnly"; sid: number; on: boolean }
   | { cmd: "orientExtension"; sid: number; landscape: boolean }
   | { cmd: "positionExtension"; sid: number; position: ExtensionPosition }

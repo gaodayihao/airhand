@@ -98,8 +98,8 @@ use airhand_proto::handshake::{
 };
 use airhand_proto::media;
 use airhand_proto::session::{
-    ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT, PathMode,
-    PrivacyMode, QualitySettings, StreamView, VirtualDisplaySettings, VirtualMonitor,
+    Annotation, ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT,
+    PathMode, PrivacyMode, QualitySettings, StreamView, VirtualDisplaySettings, VirtualMonitor,
     sanitize_privacy_preset,
 };
 use airhand_proto::signal::{
@@ -259,6 +259,11 @@ pub enum Command {
     Mic {
         sid: u32,
         enabled: bool,
+    },
+    Annotate {
+        sid: u32,
+        generation: u32,
+        action: Annotation,
     },
     /// 设置被控端的防窥模式与隐私屏保预设（见模块说明的"防窥模式"）。被控端不支持时什么也不做
     Privacy {
@@ -530,6 +535,16 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("mode", mode)
                 .finish(),
+            Self::Annotate {
+                sid,
+                generation,
+                action,
+            } => f
+                .debug_struct("Annotate")
+                .field("sid", sid)
+                .field("generation", generation)
+                .field("action", action)
+                .finish(),
         }
     }
 }
@@ -559,6 +574,7 @@ impl Command {
             | Command::Audio { sid, .. }
             | Command::ViewOnly { sid, .. }
             | Command::Mic { sid, .. }
+            | Command::Annotate { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::Extend { sid, .. }
             | Command::OrientExtension { sid, .. }
@@ -1115,6 +1131,16 @@ impl ControllerService {
                 (sid, ControllerMsg::View { streams })
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
+            Command::Annotate {
+                sid,
+                generation,
+                action,
+            } => {
+                if generation == 0 || !action.valid() {
+                    return Ok(());
+                }
+                (sid, ControllerMsg::Annotate { generation, action })
+            }
             Command::ViewOnly { sid, on } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;

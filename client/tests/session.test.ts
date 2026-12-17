@@ -114,6 +114,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "privacy" ? [c.cmd, c.sid, c.mode, c.preset]
           : c.cmd === "securityConfig" ? [c.cmd, c.sid, c.hostMute, c.restoreAudioOnEnd, c.lockOnEnd]
+          : c.cmd === "annotate" ? [c.cmd, c.sid, c.generation, plain(c.action)]
           : c.cmd === "orientExtension" ? [c.cmd, c.sid, c.landscape]
           : c.cmd === "positionExtension" ? [c.cmd, c.sid, c.position]
           : c.cmd === "extend" || c.cmd === "viewOnly" ? [c.cmd, c.sid, c.on]
@@ -130,6 +131,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const session = Object.create(sandbox.RemoteSession.prototype);
   Object.assign(session, {
     attempt: new ConnectionAttempt(), disposed: false, sid: null, state: "connecting", mode: "desktop", settings: {},
+    annotating: false, annotationGeneration: 0,
     mainVideo: "active", videoMode: "active",
     sentView: null, viewAt: -Infinity, viewport: null, displays: [], currentDisplay: 0,
     shown: [0], maxStreams: 1, allDisplays: false, wantName: null, sentLayouts: [],
@@ -1022,6 +1024,63 @@ test("路径诊断信息随 stats 更新并在重连后清空", async () => {
   assert.equal(s.stats.route, undefined);
   s.dispose();
 });
+test("标注必须等被控端允许，暂停输入，不跨显示器布局或仅观看权限", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.create("desktop");
+  await s.start();
+  h.event(windowsHello);
+  s.setInteractive(true);
+  s.setAnnotating(true);
+  assert.equal(s.annotating, false);
+  h.event({ type: "annotation", generation: 3 });
+  s.setAnnotating(true);
+  assert.equal(s.input.interactive, false);
+  assert.equal(s.gamePaused, false);
+  assert.equal(s.canCaptureKeyboard, false);
+  await Promise.resolve();
+  const count = h.calls.length;
+  s.screen.dispatchEvent(new Event("pointerdown"));
+  s.screen.dispatchEvent(new Event("pointermove"));
+  s.screen.dispatchEvent(new Event("pointerup"));
+  s.sendCombo(["MetaLeft"]);
+  await Promise.resolve();
+  assert.equal(h.calls.length, count);
+  s.annotate(3, { type: "undo" });
+  h.event({ type: "annotation", generation: 4 });
+  s.annotate(3, { type: "undo" });
+  s.setAnnotating(false);
+  assert.equal(s.input.interactive, true);
+  assert.equal(s.mouseMode, "game");
+  s.setAnnotating(true);
+  h.event({ type: "viewOnly", on: true, locked: true });
+  h.event({ type: "annotation", generation: 5 });
+  s.setAnnotating(true);
+  s.annotate(5, { type: "undo" });
+  assert.equal(s.annotating, false);
+  assert.equal(s.input.interactive, false);
+  assert.deepEqual(h.calls.filter(([cmd]) => cmd === "annotate"), [
+    ["annotate", 7, 3, { type: "undo" }],
+    ["annotate", 7, 4, { type: "clear" }],
+  ]);
+  s.dispose();
+});
+
+test("标注按画面所在窗口和实际显示器命中，不把多屏间隙算在相邻屏幕上", () => {
+  const { session: s } = sessionHarness();
+  const popup = {};
+  const a = fakeCanvas(), b = fakeCanvas();
+  Object.assign(a.style, { left: "15px", width: "100px", height: "80px" });
+  Object.assign(b.style, { left: "180px", width: "150px", height: "60px" });
+  for (const c of [a, b]) Object.assign(c, { parentElement: s.screen });
+  Object.assign(s, { canvases: [a, b], displays: [{ index: 0 }, { index: 1 }], shown: [1, 0] });
+  assert.equal(s.annotationTarget(s.screen, 50, 55).display.index, 1);
+  assert.equal(s.annotationTarget(s.screen, 150, 55), undefined);
+  assert.equal(s.annotationTarget(s.screen, 190, 55).display.index, 0);
+  Object.assign(b, { parentElement: popup });
+  assert.equal(s.annotationTarget(s.screen, 190, 55), undefined);
+  assert.equal(s.annotationTarget(popup, 190, 55).display.index, 0);
+});
+
 test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都不能操作，重连仍只接收画面和声音", async () => {
   const attempts: any[] = [];
   const h = sessionHarness(async (_code, _resume, opts, clipboard) => {

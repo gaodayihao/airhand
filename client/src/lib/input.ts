@@ -141,7 +141,7 @@ export class RemoteInput {
   /** 无边框应用：标题栏的单击、双击仍交给对方，拖动才交给本机窗口管理器。 */
   windowDrag: { hit(x: number, y: number, alt: boolean): boolean; start(): void } | null = null;
   private captionPress: PointerEvent | null = null;
-  /** 暂停输入前后不能用仍按着的 buttons 补出点击。 */
+  /** 暂停输入前后不能用仍按着的 buttons 补出点击（例如正在画箭头时被控端撤回标注）。 */
   private waitForPress = false;
   /** 拦下来的快捷键：抬起时也不发 */
   private swallowed = new Set<string>();
@@ -553,6 +553,8 @@ export class RemoteInput {
 
   private onLockChange() {
     this.lockPending = false;
+    // 请求发出后才进入标注或仅观看，迟到的锁定也要放开。
+    if (!this._interactive && this.locked) this.unlock();
     this.frac = { x: 0, y: 0 };
     if (!this.locked) {
       // 用户按了 Esc（或者浏览器收回了锁定）：自动锁定到下一次点击之前不再来；游戏模式等用户点画面
@@ -798,7 +800,7 @@ export class RemoteInput {
     });
     on("pointercancel", e => {
       if (e.pointerType === "mouse") this.cursor.leave();
-      this.releaseAll();
+      if (this._interactive) this.releaseAll();
     });
     on("lostpointercapture", e => {
       if (this.captionPress && this.captionPress.pointerId === e.pointerId) {
@@ -822,7 +824,11 @@ export class RemoteInput {
     }, { passive: false });
     on("paste", e => { if (this._interactive) this.onPaste?.(e); });
     on("keydown", e => {
-      if (!this._interactive) return;
+      // 本地按下的键可能在恢复控制后才松开（例如 Esc 结束标注）。
+      if (!this._interactive) {
+        this.swallowed.add(physicalCode(e));
+        return;
+      }
       e.stopPropagation();
       if (this.ime?.handles(e)) return;
       // 粘贴键：不拦住浏览器，它接着触发 paste 事件（见 onPaste）；这个键放到它后面发
@@ -830,6 +836,7 @@ export class RemoteInput {
       if (!paste) e.preventDefault();
       const code = physicalCode(e);
       if (!code) return;
+      if (!e.repeat) this.swallowed.delete(code);
       if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
       if (paste) {
         this.pressed.add(code);
@@ -868,7 +875,10 @@ export class RemoteInput {
       this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
     });
     on("keyup", e => {
-      if (!this._interactive) return;
+      if (!this._interactive) {
+        this.swallowed.delete(physicalCode(e));
+        return;
+      }
       e.preventDefault(); e.stopPropagation();
       const code = physicalCode(e);
       // 输入法确认后 keyup 往往不再带 isComposing。只松开真正发给远端的键。
@@ -903,7 +913,8 @@ export class RemoteInput {
     });
     on("blur", e => {
       if (this.ime && (e.relatedTarget === c || e.relatedTarget === this.ime.field)) return;
-      this.cancelEscHold(); this.lastCaps = null; this.lastNum = null; this.releaseAll();
+      this.cancelEscHold(); this.lastCaps = null; this.lastNum = null;
+      if (this._interactive) this.releaseAll();
     }, { capture: true });
   }
 
