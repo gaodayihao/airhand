@@ -901,7 +901,7 @@ class FileSession(
                     break
                 }
                 val h = client.handle()
-                val cmd = Commands.connect(code, resume, SETTINGS, hostKey, pairing, fileTransfer = true)
+                val cmd = Commands.connect(code, resume, SETTINGS, hostKey, pairing, fileTransfer = true, pathMode = app.settings.value.pathMode)
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
