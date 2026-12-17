@@ -6,7 +6,7 @@ import { api, type AppInfo, type Codec, type HostState, type PathMode, type Pres
 import type { ExtensionChoice, ResolutionDraft } from "./connection-form";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
-import { loadDeviceThumbs, loadPinnedCodes, removeDeviceThumb, saveDeviceThumb, savePinnedCodes, togglePinnedCode } from "./home-prefs";
+import { loadDeviceThumbs, loadPinnedCodes, loadThumbStyle, removeDeviceThumb, saveDeviceThumb, savePinnedCodes, saveThumbStyle, togglePinnedCode, type ThumbStyle } from "./home-prefs";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import { DEFAULT_PRIVACY_PRESET, parsePreferredMode, parsePrivacyPreset, type PrivacyPresetId } from "./privacy";
@@ -85,6 +85,7 @@ interface State {
   selectedDeviceCode: string | null;
   pinnedCodes: string[];
   deviceThumbs: Record<string, string>;
+  thumbStyle: ThumbStyle;
   devicePresence: Record<string, boolean>;
   recent: Recent[];
   /** 我的设备：连接过的电脑，最近连过的在前面 */
@@ -312,6 +313,7 @@ let state: State = {
   selectedDeviceCode: null,
   pinnedCodes: typeof loadPinnedCodes === "function" ? loadPinnedCodes() : [],
   deviceThumbs: typeof loadDeviceThumbs === "function" ? loadDeviceThumbs() : {},
+  thumbStyle: typeof loadThumbStyle === "function" ? loadThumbStyle() : "painting",
   devicePresence: {},
   recent: [],
   devices: [],
@@ -553,6 +555,10 @@ export const store = {
   removeDeviceThumb: (code: string) => {
     const deviceThumbs = removeDeviceThumb(state.deviceThumbs, code);
     if (deviceThumbs !== state.deviceThumbs) set({ deviceThumbs });
+  },
+  setThumbStyle: (thumbStyle: ThumbStyle) => {
+    saveThumbStyle(thumbStyle);
+    set({ thumbStyle });
   },
   patchDraft: (patch: Partial<Draft>) => set({ draft: { ...state.draft, ...patch } }),
   /** 打开设置（`section`：直接到那一部分）。再打开一次是关掉 */

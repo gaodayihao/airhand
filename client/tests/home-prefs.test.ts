@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { deviceOsKind, sortDevicesWithPins, togglePinnedCode } from "../src/lib/home-prefs.ts";
+import { deviceOsKind, loadThumbStyle, saveThumbStyle, sortDevicesWithPins, togglePinnedCode } from "../src/lib/home-prefs.ts";
 import type { SavedDevice } from "../src/lib/api.ts";
 
 function dev(code: string, os: string, lastUsed: number): SavedDevice {
@@ -42,5 +42,25 @@ describe("home-prefs", () => {
     assert.equal(deviceOsKind("iPadOS"), "ios");
     assert.equal(deviceOsKind("Ubuntu Linux"), "linux");
     assert.equal(deviceOsKind(""), "other");
+  });
+
+  it("loadThumbStyle and saveThumbStyle persist valid styles with painting default", () => {
+    const prev = (globalThis as { localStorage?: Storage }).localStorage;
+    const map = new Map<string, string>();
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+    };
+    try {
+      assert.equal(loadThumbStyle(), "painting");
+      saveThumbStyle("frosted");
+      assert.equal(loadThumbStyle(), "frosted");
+      saveThumbStyle("original");
+      assert.equal(loadThumbStyle(), "original");
+      map.set("airhand.thumbStyle", "unknown-value");
+      assert.equal(loadThumbStyle(), "painting");
+    } finally {
+      (globalThis as { localStorage?: Storage }).localStorage = prev;
+    }
   });
 });

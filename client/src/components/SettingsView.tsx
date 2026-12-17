@@ -15,12 +15,14 @@ import { OS } from "../lib/platform";
 import { normalizeFingerprint, validServer } from "../lib/server-config";
 import { serverStatus, store, useStore, PATH_MODES, type SettingsSection } from "../lib/store";
 import { THEMES, setThemePref, useResolvedTheme, useThemePref, type ThemePref } from "../lib/theme";
+import { THUMB_STYLES, applyThumbFilter, type ThumbStyle } from "../lib/thumb-filter";
 import {
   IconArrowLeft,
   IconCheck,
   IconContrast,
   IconCopy,
   IconDownload,
+  IconEye,
   IconInfo,
   IconLogOut,
   IconMonitor,
@@ -28,6 +30,7 @@ import {
   IconRefresh,
   IconServer,
   IconSettings,
+  IconShield,
   IconSun,
   IconTrash,
   IconWarn,
@@ -225,6 +228,9 @@ function GeneralPage() {
         <div className="row stack">
           <ThemePicker />
         </div>
+        <div className="row stack">
+          <ThumbStylePicker />
+        </div>
         <Row title={t("toolbar.position")} desc={t("toolbar.hint")}>
           <ToolbarPositionPicker />
         </Row>
@@ -278,6 +284,153 @@ function ThemePicker() {
         })}
       </div>
       {pref === "system" && <div className="row-desc">{t(`theme.systemNow.${resolved}`)}</div>}
+    </div>
+  );
+}
+
+const THUMB_STYLE_ICONS: Record<ThumbStyle, typeof IconShield> = {
+  painting: IconShield,
+  frosted: IconContrast,
+  original: IconEye,
+};
+
+function drawThumbPreviewScene(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  const bg = ctx.createLinearGradient(0, 0, w, h);
+  bg.addColorStop(0, "#cfe8f7");
+  bg.addColorStop(1, "#dbe4ff");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // 桌面窗口外框
+  ctx.fillStyle = "#ffffff";
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(18, 13, w - 36, h - 26, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  // 侧边栏
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(18, 13, 66, h - 26, [8, 0, 0, 8]);
+  ctx.fillStyle = "#f1f5f9";
+  ctx.fill();
+  ctx.restore();
+
+  // 顶栏
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(18, 13, w - 36, 20, [8, 8, 0, 0]);
+  ctx.fillStyle = "#f8fafc";
+  ctx.fill();
+  ctx.restore();
+
+  ctx.strokeStyle = "#e2e8f0";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(18, 33);
+  ctx.lineTo(w - 18, 33);
+  ctx.moveTo(84, 33);
+  ctx.lineTo(84, h - 13);
+  ctx.stroke();
+
+  // 窗口控制点
+  const dots = ["#f87171", "#fbbf24", "#34d399"];
+  dots.forEach((color, idx) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(30 + idx * 9, 23, 2.7, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // 侧边栏条目
+  ctx.fillStyle = "#dbeafe";
+  ctx.beginPath();
+  ctx.roundRect(24, 42, 54, 15, 4);
+  ctx.fill();
+  ctx.fillStyle = "#1e3a8a";
+  ctx.font = "600 9px sans-serif";
+  ctx.fillText("Desktop", 29, 53);
+  ctx.fillStyle = "#64748b";
+  ctx.font = "500 9px sans-serif";
+  ctx.fillText("Terminal", 29, 71);
+  ctx.fillText("Notes", 29, 87);
+
+  // 右侧插画/图表卡片（展示非文字轮廓）
+  ctx.fillStyle = "#1e293b";
+  ctx.beginPath();
+  ctx.roundRect(196, 44, 54, 48, 6);
+  ctx.fill();
+  ctx.fillStyle = "#f59e0b";
+  ctx.beginPath();
+  ctx.arc(217, 65, 11, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#38bdf8";
+  ctx.beginPath();
+  ctx.arc(232, 74, 8, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 左侧模拟敏感文字（展示防泄露效果）
+  ctx.fillStyle = "#0f172a";
+  ctx.font = "700 12px sans-serif";
+  ctx.fillText("Project Plan", 95, 54);
+  ctx.fillStyle = "#334155";
+  ctx.font = "500 9.5px monospace";
+  ctx.fillText("10.0.0.12:8080", 95, 72);
+  ctx.fillText("Token: sk-live", 95, 86);
+  ctx.fillText("Meeting 15:30", 95, 100);
+}
+
+function ThumbStylePreview({ style }: { style: ThumbStyle }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+    drawThumbPreviewScene(ctx, canvas.width, canvas.height);
+    if (style !== "original") {
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      applyThumbFilter(img.data, canvas.width, canvas.height, style, { radius: 3, dispRadius: 2.5 });
+      ctx.putImageData(img, 0, 0);
+    }
+  }, [style]);
+  return <canvas ref={ref} className="thumb-style-preview" width={280} height={140} aria-hidden />;
+}
+
+/** 设备缩略图风格：三个带实时处理示例图的选项 */
+function ThumbStylePicker() {
+  const t = useT();
+  const style = useStore((s) => s.thumbStyle);
+  return (
+    <div className="theme-picker">
+      <div className="row-text">
+        <div className="row-title">{t("thumbStyle.title")}</div>
+        <div className="row-desc">{t("thumbStyle.hint")}</div>
+      </div>
+      <div className="theme-options" role="radiogroup" aria-label={t("thumbStyle.title")}>
+        {THUMB_STYLES.map((s) => {
+          const Icon = THUMB_STYLE_ICONS[s];
+          return (
+            <label key={s} className={`theme-option ${style === s ? "active" : ""}`}>
+              <input
+                type="radio"
+                className="visually-hidden"
+                name="thumbStyle"
+                value={s}
+                checked={style === s}
+                onChange={() => store.setThumbStyle(s)}
+              />
+              <ThumbStylePreview style={s} />
+              <span className="theme-label">
+                <Icon size={15} />
+                {t(`thumbStyle.${s}`)}
+              </span>
+            </label>
+          );
+        })}
+      </div>
     </div>
   );
 }

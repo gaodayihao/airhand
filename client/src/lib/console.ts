@@ -36,6 +36,7 @@ function fileError(e: unknown): FileError {
 import type { AvSyncStats } from "./avsync";
 import type { FromWorker, ToWorker } from "./console-worker";
 import type { Area, EnhanceLevel } from "./enhance";
+import type { ThumbStyle } from "./thumb-filter";
 import ConsoleWorker from "./console-worker?worker";
 
 /** 会话的画面在 Worker 里，它告诉主线程的 */
@@ -72,7 +73,7 @@ export interface MediaView {
   /** 第 stream 路画面怎么显示：显示区域（设备像素；null = 1:1 显示）、画面增强的强度（见 enhance.ts） */
   setLayout(stream: number, area: Area | null, enhance: EnhanceLevel): void;
   /** 请求 Worker 截取当前画面缩略图 */
-  requestThumb?(): void;
+  requestThumb?(style?: ThumbStyle): void;
   /** 会话关掉了 */
   dispose(): void;
 }
@@ -443,7 +444,7 @@ export class ConsoleLink {
         this.post({ t: "canvas", id, stream, canvas: offscreen, firstSeq }, [offscreen]);
       },
       setLayout: (stream, area, enhance) => this.post({ t: "layout", id, stream, area, enhance }),
-      requestThumb: () => this.post({ t: "thumb", id }),
+      requestThumb: (style) => this.post({ t: "thumb", id, style }),
       dispose: () => {
         if (out.onThumb) {
           const cb = out.onThumb;

@@ -8,6 +8,7 @@ import type { AvSync } from "./avsync";
 import { annexBToAvc, avcC, codecString, h264NeedsAvc, markH264NeedsAvc } from "./codec.ts";
 import { enhance as enhanceFrame, renderPlan, type Area, type EnhanceLevel } from "./enhance.ts";
 import type { VideoHeader } from "./media.ts";
+import { applyThumbFilter, type ThumbStyle } from "./thumb-filter.ts";
 
 interface PendingVideo {
   key: boolean;
@@ -81,7 +82,7 @@ export class VideoPlayer {
   }
 
   /** 从最近解码的画面截取缩略图（在 Worker 里直接读 VideoFrame，不受 OffscreenCanvas 移交限制） */
-  async captureThumb(maxW = 480, maxH = 270): Promise<Blob | null> {
+  async captureThumb(maxW = 960, maxH = 540, style: ThumbStyle = "painting"): Promise<Blob | null> {
     const frame = this.last;
     if (!frame || typeof OffscreenCanvas === "undefined") return null;
     const fw = frame.displayWidth;
@@ -97,17 +98,22 @@ export class VideoPlayer {
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(frame, 0, 0, w, h);
+      if (style !== "original") {
+        const imgData = ctx.getImageData(0, 0, w, h);
+        applyThumbFilter(imgData.data, w, h, style);
+        ctx.putImageData(imgData, 0, 0);
+      }
     } catch {
       return null;
     }
     try {
-      const webp = await out.convertToBlob({ type: "image/webp", quality: 0.68 });
+      const webp = await out.convertToBlob({ type: "image/webp", quality: 0.78 });
       if (webp.size > 0) return webp;
     } catch {
       // 回退到 JPEG
     }
     try {
-      const jpeg = await out.convertToBlob({ type: "image/jpeg", quality: 0.72 });
+      const jpeg = await out.convertToBlob({ type: "image/jpeg", quality: 0.82 });
       return jpeg.size > 0 ? jpeg : null;
     } catch {
       return null;

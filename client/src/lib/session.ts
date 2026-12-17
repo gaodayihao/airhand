@@ -809,7 +809,7 @@ export class RemoteSession implements GamepadTarget {
     const now = performance.now();
     if (!force && now - this.thumbAt < 30_000) return;
     this.thumbAt = now;
-    this.view.requestThumb?.();
+    this.view.requestThumb?.(store.get().thumbStyle);
   }
 
   dispose() {

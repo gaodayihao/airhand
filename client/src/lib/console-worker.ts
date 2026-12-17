@@ -14,6 +14,7 @@ import type { Area, EnhanceLevel } from "./enhance";
 import * as media from "./media";
 import { MicEncoder } from "./mic-encoder";
 import { VideoPlayer } from "./video";
+import type { ThumbStyle } from "./thumb-filter";
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -51,7 +52,7 @@ export type ToWorker =
   /** 主线程要关键帧（例如刚切回这个会话）：每一路 */
   | { t: "keyframe"; id: number }
   /** 截取第 0 路当前画面的缩略图 */
-  | { t: "thumb"; id: number };
+  | { t: "thumb"; id: number; style?: ThumbStyle };
 
 /** Worker → 主线程 */
 export type FromWorker =
@@ -387,7 +388,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     case "thumb": {
       const screen = view.screens.get(0);
       if (!screen) return;
-      void screen.video.captureThumb().then((blob) => {
+      void screen.video.captureThumb(960, 540, m.style ?? "painting").then((blob) => {
         if (blob) post({ t: "thumb", id: m.id, blob });
       });
       return;

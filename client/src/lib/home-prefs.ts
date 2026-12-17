@@ -1,10 +1,14 @@
 import type { SavedDevice } from "./api";
+import { THUMB_STYLES, applyThumbFilter, type ThumbStyle } from "./thumb-filter.ts";
+
+export { THUMB_STYLES, type ThumbStyle };
 
 const PINNED_KEY = "airhand.pinnedDevices";
 const THUMBS_KEY = "airhand.deviceThumbs";
+const THUMB_STYLE_KEY = "airhand.thumbStyle";
 const MAX_THUMBS = 12;
-const THUMB_WIDTH = 480;
-const THUMB_HEIGHT = 270;
+const THUMB_WIDTH = 960;
+const THUMB_HEIGHT = 540;
 
 export type DeviceOsKind = "windows" | "macos" | "linux" | "android" | "ios" | "other";
 
@@ -116,7 +120,25 @@ export function removeDeviceThumb(prev: Record<string, string>, code: string): R
   return next;
 }
 
-export function captureCanvasThumb(canvas: HTMLCanvasElement | undefined): string | null {
+export function loadThumbStyle(): ThumbStyle {
+  try {
+    const raw = globalThis.localStorage?.getItem(THUMB_STYLE_KEY);
+    if (raw && (THUMB_STYLES as readonly string[]).includes(raw)) return raw as ThumbStyle;
+  } catch {
+    // 忽略隐私模式或存储异常
+  }
+  return "painting";
+}
+
+export function saveThumbStyle(style: ThumbStyle): void {
+  try {
+    globalThis.localStorage?.setItem(THUMB_STYLE_KEY, style);
+  } catch {
+    // 忽略存储配额或隐私模式异常
+  }
+}
+
+export function captureCanvasThumb(canvas: HTMLCanvasElement | undefined, style: ThumbStyle = "painting"): string | null {
   if (!canvas || typeof document === "undefined") return null;
   if (canvas.width <= 0 || canvas.height <= 0) return null;
   try {
@@ -128,10 +150,17 @@ export function captureCanvasThumb(canvas: HTMLCanvasElement | undefined): strin
     out.height = h;
     const ctx = out.getContext("2d");
     if (!ctx) return null;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(canvas, 0, 0, w, h);
-    const webp = out.toDataURL("image/webp", 0.65);
+    if (style !== "original") {
+      const imgData = ctx.getImageData(0, 0, w, h);
+      applyThumbFilter(imgData.data, w, h, style);
+      ctx.putImageData(imgData, 0, 0);
+    }
+    const webp = out.toDataURL("image/webp", 0.78);
     if (webp.startsWith("data:image/webp")) return webp;
-    const jpeg = out.toDataURL("image/jpeg", 0.72);
+    const jpeg = out.toDataURL("image/jpeg", 0.82);
     return jpeg.startsWith("data:image/") ? jpeg : null;
   } catch {
     return null;
