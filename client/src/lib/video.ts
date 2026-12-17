@@ -34,6 +34,7 @@ interface VideoOptions {
 }
 const MAX_QUEUED = 120;
 const MAX_BYTES = 32 * 1024 * 1024;
+const OUTPUT_TIMEOUT_MS = 2_000;
 export class VideoPlayer {
   decodeAvg = 0;
   private options: VideoOptions;
@@ -42,9 +43,8 @@ export class VideoPlayer {
   private codec: Codec = "h264";
   private avc = false;
   private waitKey = true;
-  private chunks = 0;
   private decoded = 0;
-  private configuredAt = 0;
+  private outputTimer: ReturnType<typeof setTimeout> | undefined;
   private pending = new Map<number, number>();
   private queue: PendingVideo[] = [];
   private queuedBytes = 0;
@@ -61,13 +61,20 @@ export class VideoPlayer {
 
   constructor(options: VideoOptions) { this.options = options; }
 
-  reset() {
+  private closeDecoder() {
     const decoder = this.decoder;
     this.decoder = null; // reject any late callback from the old decoder
     if (decoder && decoder.state !== "closed") decoder.close();
+    clearTimeout(this.outputTimer);
+    this.outputTimer = undefined;
+    this.pending.clear();
+    this.decoded = 0;
+  }
+
+  reset() {
+    this.closeDecoder();
     this.configKey = "";
     this.waitKey = true;
-    this.pending.clear();
     clearTimeout(this.timer);
     this.timer = undefined;
     this.queue = [];
@@ -183,6 +190,29 @@ export class VideoPlayer {
     this.options.requestKeyframe();
   }
 
+  private decoderFailed() {
+    if (this.decoded === 0) this.unsupported(this.codec);
+    else { this.reset(); this.options.requestKeyframe(); }
+  }
+
+  /**
+   * decodeQueueSize 降到 0 只说明解码器接收了输入，不保证输出。每一路独立看进度，
+   * 不能靠下一帧触发检查（静止后可能不再来帧），也不能把没有新输入的静止画面当作卡住。
+   */
+  private watchOutput() {
+    if (this.outputTimer !== undefined) return;
+    const before = this.decoded;
+    this.outputTimer = setTimeout(() => {
+      this.outputTimer = undefined;
+      if (!this.pending.size) return;
+      if (this.decoded !== before) { this.watchOutput(); return; }
+      console.warn("video decoder stopped producing frames", this.codec, this.decoded);
+      // 一开始只有少量输入，解码器可能还在缓冲。先补关键帧，仍等至少 10 帧才判定格式不支持。
+      if (this.decoded === 0 && this.pending.size < 10) { this.options.requestKeyframe(); return; }
+      this.decoderFailed();
+    }, OUTPUT_TIMEOUT_MS);
+  }
+
   private decode(v: PendingVideo) {
     let data = v.data;
     if (v.key) {
@@ -204,15 +234,13 @@ export class VideoPlayer {
       return;
     }
     const decoder = this.decoder!;
-    if (this.decoded === 0 && this.chunks >= 10 && performance.now() - this.configuredAt > 2000) {
-      this.unsupported(this.codec);
-      return;
-    }
     if (decoder.decodeQueueSize > 8) { this.reset(); this.options.requestKeyframe(); return; }
     if (this.avc && !v.key) data = annexBToAvc(data).data;
-    this.chunks++;
     const timestamp = v.seq * 1000;
+    // 没有输出时也要限制计时样本的数量，始终保留最新一次提交。
+    if (this.pending.size >= 32) this.pending.delete(this.pending.keys().next().value!);
     this.pending.set(timestamp, performance.now());
+    this.watchOutput();
     try {
       decoder.decode(new EncodedVideoChunk({ type: v.key ? "key" : "delta", timestamp, data }));
     } catch {
@@ -222,14 +250,9 @@ export class VideoPlayer {
   }
 
   private configure(kind: Codec, codec: string, width: number, height: number, key: string, description?: Uint8Array): boolean {
-    const old = this.decoder;
-    this.decoder = null;
-    if (old && old.state !== "closed") old.close();
-    this.pending.clear();
+    this.closeDecoder();
     this.codec = kind;
     this.avc = description !== undefined;
-    this.chunks = this.decoded = 0;
-    this.configuredAt = performance.now();
     let decoder: VideoDecoder | null = null;
     try {
       decoder = new VideoDecoder({
@@ -241,8 +264,7 @@ export class VideoPlayer {
         error: (e) => {
           console.warn("video decoder error", e);
           if (this.decoder !== decoder) return;
-          if (this.decoded === 0) this.unsupported(kind);
-          else { this.reset(); this.options.requestKeyframe(); }
+          this.decoderFailed();
         },
       });
       this.decoder = decoder;
@@ -261,11 +283,14 @@ export class VideoPlayer {
   private draw(frame: VideoFrame) {
     const t0 = this.pending.get(frame.timestamp);
     if (t0 !== undefined) {
-      this.pending.delete(frame.timestamp);
+      // 更早的输入即使被解码器跳过也不用再等，按提交顺序清理（序号会回绕）。
+      for (const stamp of this.pending.keys()) {
+        this.pending.delete(stamp);
+        if (stamp === frame.timestamp) break;
+      }
       const ms = performance.now() - t0;
       this.decodeAvg = this.decodeAvg === 0 ? ms : this.decodeAvg * 0.9 + ms * 0.1;
     }
-    if (this.pending.size > 32) this.pending.clear();
     const w = frame.displayWidth;
     const h = frame.displayHeight;
     if (w !== this.frameW || h !== this.frameH) {
