@@ -20,6 +20,7 @@
 //!   鼠标进入主窗口第二行（界面用 [`set_dock_hotzone`] 上报的矩形）时给控制台发 `popout-dock-hover`，松手时仍在里面就发
 //!   `popout-dock-drop`（控制台把这个显示器放回主窗口）。热区全部换算成物理像素（主窗口和弹出窗口的缩放可能不同）；
 //! * 窗口最小化 / 还原时给控制台发 `popout-minimized`（最小化的显示器不再向对方要画面）。
+//! 显示器弹窗带系统标题栏。远程应用的画面本身已有标题栏，直接作为无边框的本地顶层窗口。
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -35,6 +36,7 @@ use tracing::warn;
 
 /// 弹出窗口的 label 都以它开头（界面在网址的 # 后面给出完整的 label）
 const PREFIX: &str = "popout-";
+const APP_PREFIX: &str = "popout-app-";
 /// 新窗口占它所在显示器可用区域的多少
 const SHARE: f64 = 0.8;
 /// label 里 `popout-` 后面以它开头：窗口放在鼠标位置（从标签拖出来的），不是副屏居中
@@ -95,10 +97,10 @@ pub fn on_new_window(
     let at_cursor = label
         .strip_prefix(PREFIX)
         .is_some_and(|r| r.starts_with(AT_CURSOR));
-    let application = label.starts_with("popout-app-");
+    let application = label.starts_with(APP_PREFIX);
     let size = features.size().filter(|_| application);
     let (min_w, min_h) = if application {
-        (260., 160.)
+        (64., 40.)
     } else {
         (480., 300.)
     };
@@ -107,8 +109,7 @@ pub fn on_new_window(
         // 和控制台共用 WebView 的环境（Windows）、配置（macOS）、关联的 webview（Linux），界面才能访问它
         .window_features(features)
         .title("Airhand")
-        // 无边框：顶栏由界面画（Windows / Linux）；macOS 留着红绿灯（Overlay 标题栏）
-        .decorations(cfg!(target_os = "macos"))
+        .decorations(cfg!(target_os = "macos") && !application)
         .min_inner_size(min_w, min_h)
         .visible(false)
         .disable_drag_drop_handler()
@@ -132,7 +133,7 @@ pub fn on_new_window(
                 .flatten();
             match cursor {
                 Some(c) => place_at(&window, c.x, c.y),
-                None => place(app, &window, size),
+                None => place(app, &window),
             }
             watch_events(app, &window);
             let _ = window.show();
@@ -539,7 +540,28 @@ fn place_rect(areas: &[(i32, i32, u32, u32)], x: f64, y: f64) -> Option<(i32, i3
 
 /// 新窗口放在哪：本机有好几个显示器时放到控制台不在、也还没有弹出窗口的那个显示器上（都有了就是控制台不在的那个），
 /// 只有一个显示器时放在控制台所在的显示器上。占那个显示器可用区域的 [`SHARE`]，居中
-fn place(app: &AppHandle, window: &WebviewWindow, size: Option<tauri::LogicalSize<f64>>) {
+// WebView2 有时不传 window.open 的尺寸，有时给的是发起窗口的逻辑尺寸。
+// 应用 label 带原始物理像素，按目标显示器的工作区等比限制，不做两次 DPI 换算。
+fn app_size(label: &str) -> Option<[u32; 2]> {
+    let (size, _) = label.strip_prefix(APP_PREFIX)?.split_once('-')?;
+    let (width, height) = size.split_once('x')?;
+    let size = [width.parse().ok()?, height.parse().ok()?];
+    size.iter().all(|n| (1..=16384).contains(n)).then_some(size)
+}
+
+fn fit([width, height]: [u32; 2], area: PhysicalSize<u32>, max_scale: f64) -> PhysicalSize<u32> {
+    let scale = max_scale
+        .min(f64::from(area.width) / f64::from(width))
+        .min(f64::from(area.height) / f64::from(height));
+    PhysicalSize::new(
+        ((f64::from(width) * scale).round() as u32).max(1),
+        ((f64::from(height) * scale).round() as u32).max(1),
+    )
+}
+
+/// 应用在控制台所在的显示器上打开；多屏桌面优先使用空闲的其他显示器。
+fn place(app: &AppHandle, window: &WebviewWindow) {
+
     let monitors = window.available_monitors().unwrap_or_default();
     let console = app
         .get_webview_window(crate::CONSOLE)
@@ -552,42 +574,103 @@ fn place(app: &AppHandle, window: &WebviewWindow, size: Option<tauri::LogicalSiz
         .collect();
     let same = |a: &Monitor, b: &Monitor| a.position() == b.position() && a.size() == b.size();
     let not_console = |m: &&Monitor| console.as_ref().is_none_or(|c| !same(m, c));
-    let target = monitors
-        .iter()
-        .filter(not_console)
-        .find(|m| !taken.iter().any(|t| same(m, t)))
-        .or_else(|| monitors.iter().find(not_console))
-        .or(console.as_ref());
+    let size = app_size(window.label());
+    let target = size.and(console.as_ref()).or_else(|| {
+        monitors
+            .iter()
+            .filter(not_console)
+            .find(|m| !taken.iter().any(|t| same(m, t)))
+            .or_else(|| monitors.iter().find(not_console))
+            .or(console.as_ref())
+    });
     let Some(target) = target else {
         return;
     };
     let area = target.work_area();
     let (w, h) = match size {
-        Some(s) if s.width > 0. && s.height > 0. => {
-            let scale = target
-                .scale_factor()
-                .min(f64::from(area.size.width) * 0.9 / s.width)
-                .min(f64::from(area.size.height) * 0.85 / s.height);
-            (
-                (s.width * scale).round() as u32,
-                (s.height * scale).round() as u32,
-            )
+        Some(s) => {
+            let available = PhysicalSize::new(area.size.width * 9 / 10, area.size.height * 9 / 10);
+            let size = fit(s, available, 1.);
+            (size.width, size.height)
         }
         _ => (
             (f64::from(area.size.width) * SHARE).round() as u32,
             (f64::from(area.size.height) * SHARE).round() as u32,
         ),
     };
-    let x = area.position.x + ((area.size.width - w) / 2) as i32;
-    let y = area.position.y + ((area.size.height - h) / 2) as i32;
+    let x = area.position.x + (area.size.width.saturating_sub(w) / 2) as i32;
+    let y = area.position.y + (area.size.height.saturating_sub(h) / 2) as i32;
     // 先挪过去再改大小：两个显示器的缩放不一样时，挪过去之后系统会按新的缩放改一次大小
     let _ = window.set_position(PhysicalPosition::new(x, y));
     let _ = window.set_size(PhysicalSize::new(w, h));
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub(crate) enum AppAction {
+    Drag,
+    Minimize,
+    Fit { size: [u32; 2], maximized: bool },
+}
+
+/// 操作的是弹出的应用，不是发起调用的控制台。远端不能指定本地屏幕位置。
+pub(crate) fn app_action(app: &AppHandle, label: &str, action: AppAction) -> tauri::Result<()> {
+    let Some(w) = window(app, label).filter(|_| label.starts_with(APP_PREFIX)) else {
+        return Ok(());
+    };
+    match action {
+        AppAction::Drag => w.start_dragging(),
+        AppAction::Minimize => w.minimize(),
+        AppAction::Fit { size, maximized } => {
+            if !size.iter().all(|n| (1..=16384).contains(n)) || w.is_minimized()? {
+                return Ok(());
+            }
+            let Some(monitor) = w.current_monitor()? else {
+                return Ok(());
+            };
+            let area = monitor.work_area();
+            let target = fit(size, area.size, if maximized { f64::INFINITY } else { 1. });
+            // 两端工作区比例不同时，按实际画面占满一边，不裁掉按钮，也不把画面拉宽。
+            if maximized && target == area.size {
+                return w.maximize();
+            }
+            if w.is_maximized()? {
+                w.unmaximize()?;
+            }
+            let pos = w.outer_position()?;
+            let axis = |start: i32, current: i32, available: u32, used: u32| {
+                let free = available.saturating_sub(used) as i32;
+                if maximized {
+                    start + free / 2
+                } else {
+                    current.clamp(start, start + free)
+                }
+            };
+            let x = axis(area.position.x, pos.x, area.size.width, target.width);
+            let y = axis(area.position.y, pos.y, area.size.height, target.height);
+            if (x, y) != (pos.x, pos.y) {
+                w.set_position(PhysicalPosition::new(x, y))?;
+            }
+            w.set_size(target)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn application_size_is_physical_and_fits_without_a_second_frame() {
+        assert_eq!(app_size("popout-app-1244x972-k2x9-3"), Some([1244, 972]));
+        assert_eq!(app_size("popout-1244x972-k2x9-3"), None);
+        assert_eq!(app_size("popout-app-0x972-k2x9-3"), None);
+        assert_eq!(app_size("popout-app-999999x972-k2x9-3"), None);
+        let area = PhysicalSize::new(1920, 1080);
+        assert_eq!(fit([1244, 972], area, 1.), PhysicalSize::new(1244, 972));
+        assert_eq!(fit([2400, 1800], area, 1.), PhysicalSize::new(1440, 1080));
+        assert_eq!(fit([1280, 720], area, f64::INFINITY), area);
+    }
 
     #[test]
     fn only_popout_labels_are_accepted() {

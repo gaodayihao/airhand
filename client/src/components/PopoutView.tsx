@@ -1,6 +1,5 @@
 // 弹出窗口里的界面（对方的一个显示器放在单独的窗口里，见 lib/popout.ts）：主窗口的 React 用 portal 渲染进那个窗口，
-// 事件、状态都和主窗口共用。无边框自定义顶栏（与主窗口第二行一致）：显示器标签（可按住拖回主窗口合并）、
-// 信号图标与时长（可点击弹出详情卡）、放回主窗口、全屏、以及窗口控制按钮；全屏时从选定的边缘唤出。
+// 事件、状态都和主窗口共用。显示器弹窗使用无边框自定义顶栏；桌面版远程应用只显示应用本身。
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
@@ -56,10 +55,11 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
   // 订阅语言切换（文案直接用导入的 t）
   useT();
   const host = useSessionTitle(s);
+  const seamless = s.application && api.kind === "desktop";
   const info = s.displays.find((d) => d.index === display);
   const tabLabel = info ? displayTabText(info) : t("session.display", { n: display + 1 });
   const title = s.appWindow
-    ? `${s.appWindow.title} · ${host} — Airhand`
+    ? `${s.appWindow.title} · ${host}${seamless ? "" : " — Airhand"}`
     : `${host} · ${tabLabel}${s.viewOnly ? ` · ${t("connect.viewOnly")}` : ""}`;
   // 窗口标题（桌面版由 Rust 同步到系统标题栏）
   useEffect(() => p.setTitle(title), [p, title]);
@@ -78,78 +78,80 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
 
   return (
     <>
-      <SessionToolbar
-        fullscreen={fullscreen}
-        popout
-        application={s.application}
-        className={NATIVE_WINDOW_BUTTONS && !fullscreen ? "native-buttons" : undefined}
-      >
-        <div
-          className="display-tab active popout-tab"
-          title={s.appWindow ? title : info?.primary ? t("tab.primaryTip", { w: info.width, h: info.height }) : info ? `${info.width}×${info.height}` : tabLabel}
-          onMouseDown={startDrag}
+      {!seamless && (
+        <SessionToolbar
+          fullscreen={fullscreen}
+          popout
+          application={s.application}
+          className={NATIVE_WINDOW_BUTTONS && !fullscreen ? "native-buttons" : undefined}
         >
-          {s.appWindow ? s.appWindow.title : tabLabel}
-        </div>
-        <SignalButton
-          s={s}
-          open={signalOpen}
-          onToggle={() => setSignalOpen((v) => !v)}
-          onClose={closeSignal}
-          win={p.win}
-        />
-        <div
-          className="popout-drag"
-          onMouseDown={startDrag}
-          onDoubleClick={() => {
-            if (!fullscreen && api.popouts) p.toggleMaximize();
-          }}
-        />
-        <div className="popout-actions">
-          <button
-            className="tb-btn icon"
-            title={t("session.popIn")}
-            aria-label={t("session.popIn")}
-            onMouseDown={keepFocus}
-            onClick={() => {
-              s.dockDisplay(display);
-              window.focus();
-              s.focus();
-            }}
+          <div
+            className="display-tab active popout-tab"
+            title={s.appWindow ? title : info?.primary ? t("tab.primaryTip", { w: info.width, h: info.height }) : info ? `${info.width}×${info.height}` : tabLabel}
+            onMouseDown={startDrag}
           >
-            <IconPopIn size={17} />
-          </button>
-          <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen, !s.viewOnly)} />
-          {api.popouts && !NATIVE_WINDOW_BUTTONS && !fullscreen && (
-            <div className="win-buttons">
-              <button
-                className="win-btn"
-                title={t("window.minimize")}
-                onMouseDown={keepFocus}
-                onClick={() => p.minimize()}
-              >
-                <IconWinMinimize />
-              </button>
-              <button
-                className="win-btn"
-                title={p.maximized ? t("window.restore") : t("window.maximize")}
-                onMouseDown={keepFocus}
-                onClick={() => p.toggleMaximize()}
-              >
-                {p.maximized ? <IconWinRestore /> : <IconWinMaximize />}
-              </button>
-              <button
-                className="win-btn close"
-                title={t("window.close")}
-                onMouseDown={keepFocus}
-                onClick={() => p.close()}
-              >
-                <IconWinClose />
-              </button>
-            </div>
-          )}
-        </div>
-      </SessionToolbar>
+            {s.appWindow ? s.appWindow.title : tabLabel}
+          </div>
+          <SignalButton
+            s={s}
+            open={signalOpen}
+            onToggle={() => setSignalOpen((v) => !v)}
+            onClose={closeSignal}
+            win={p.win}
+          />
+          <div
+            className="popout-drag"
+            onMouseDown={startDrag}
+            onDoubleClick={() => {
+              if (!fullscreen && api.popouts) p.toggleMaximize();
+            }}
+          />
+          <div className="popout-actions">
+            <button
+              className="tb-btn icon"
+              title={t("session.popIn")}
+              aria-label={t("session.popIn")}
+              onMouseDown={keepFocus}
+              onClick={() => {
+                s.dockDisplay(display);
+                window.focus();
+                s.focus();
+              }}
+            >
+              <IconPopIn size={17} />
+            </button>
+            <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen, !s.viewOnly)} />
+            {api.popouts && !NATIVE_WINDOW_BUTTONS && !fullscreen && (
+              <div className="win-buttons">
+                <button
+                  className="win-btn"
+                  title={t("window.minimize")}
+                  onMouseDown={keepFocus}
+                  onClick={() => p.minimize()}
+                >
+                  <IconWinMinimize />
+                </button>
+                <button
+                  className="win-btn"
+                  title={p.maximized ? t("window.restore") : t("window.maximize")}
+                  onMouseDown={keepFocus}
+                  onClick={() => p.toggleMaximize()}
+                >
+                  {p.maximized ? <IconWinRestore /> : <IconWinMaximize />}
+                </button>
+                <button
+                  className="win-btn close"
+                  title={t("window.close")}
+                  onMouseDown={keepFocus}
+                  onClick={() => p.close()}
+                >
+                  <IconWinClose />
+                </button>
+              </div>
+            )}
+          </div>
+        </SessionToolbar>
+      )}
       {!live && (
         <div className="stage-overlay">
           <div className="overlay-card">
@@ -159,7 +161,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           </div>
         </div>
       )}
-      {live && s.application && <ApplicationStatus s={s} />}
+      {live && s.application && (!seamless || !s.appReady || s.appState === "minimized") && <ApplicationStatus s={s} />}
       {live && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
     </>
   );

@@ -64,6 +64,13 @@ export interface AppWindow {
   title: string;
   width: number;
   height: number;
+  /** 只有选中后的新被控端报告，坐标相对窗口左上角，不含桌面位置。 */
+  frame?: {
+    resizable: boolean;
+    maximized: boolean;
+    captionHeight: number;
+    drag: [number, number][];
+  };
 }
 
 export type ApplicationState = "choose" | "closed" | "locked" | "active" | "inactive" | "minimized" | "failed";
@@ -844,7 +851,7 @@ export type Command =
   | { cmd: "keyframe"; sid: number; stream?: number }
   /** 只看被控端的第 index 个显示器 */
   | { cmd: "display"; sid: number; index: number }
-  | { cmd: "application"; sid: number; window: number | null }
+  | { cmd: "application"; sid: number; window: number | null; size?: [number, number] }
   /** 看被控端的哪几个显示器：第 i 项是第 i 路画面（多屏同时显示） */
   | { cmd: "view"; sid: number; streams: StreamView[] }
   /** 开启 / 关闭被控端的声音 */
@@ -896,6 +903,7 @@ export interface DockRect {
 
 /** 桌面版的弹出窗口（Tauri 窗口，按 label 找到它，见 src-tauri/src/popout.rs） */
 export interface PopoutFrames {
+  app(label: string, action: AppWindowAction): Promise<void>;
   setFullscreen(label: string, on: boolean): Promise<void>;
   isFullscreen(label: string): Promise<boolean>;
   /** 把窗口拿到前面（最小化了的先还原） */
@@ -912,6 +920,10 @@ export interface PopoutFrames {
   onDockHover(cb: (ev: { active: boolean; label: string }) => void): () => void;
   onDockDrop(cb: (ev: { label: string }) => void): () => void;
 }
+
+export type AppWindowAction =
+  | { type: "drag" | "minimize" }
+  | { type: "fit"; size: [number, number]; maximized: boolean };
 
 /** 窗口内某个远程画布的 CSS 矩形（相对该窗口客户端区域左上角） */
 export interface CanvasRect {

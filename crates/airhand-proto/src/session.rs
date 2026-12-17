@@ -476,6 +476,25 @@ pub struct AppWindow {
     pub width: u32,
     #[n(3)]
     pub height: u32,
+    /// 只在选中后提供。旧被控端没有此项，控制端只能在本地等比缩放。
+    #[n(4)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<AppFrame>,
+}
+
+/// 窗口自身的标题栏命中区域（相对于采集画面，物理像素），不暴露桌面位置或 HWND。
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppFrame {
+    #[n(0)]
+    pub resizable: bool,
+    #[n(1)]
+    pub maximized: bool,
+    #[n(2)]
+    pub caption_height: u32,
+    /// 可拖动的水平区间 [left, right)，不包括标签页和窗口按钮。
+    #[n(3)]
+    pub drag: Vec<[u32; 2]>,
 }
 
 open_enum! {
@@ -1151,6 +1170,9 @@ pub enum ControllerMsg {
     Application {
         #[n(0)]
         id: Option<u32>,
+        /// 仅在收到 AppWindow.frame 后发送。只改当前已选窗口的可见尺寸，不选择或激活窗口。
+        #[n(1)]
+        size: Option<[u32; 2]>,
     },
     /// 只在独立扩展屏报告了方向且不共享时发送。用绝对方向，重复请求不会反复翻转。
     #[n(18)]
@@ -1240,7 +1262,11 @@ impl std::fmt::Debug for ControllerMsg {
                 f.debug_tuple("VirtualLayout").field(monitors).finish()
             }
             Self::ViewOnly { on } => f.debug_struct("ViewOnly").field("on", on).finish(),
-            Self::Application { id } => f.debug_struct("Application").field("id", id).finish(),
+            Self::Application { id, size } => f
+                .debug_struct("Application")
+                .field("id", id)
+                .field("size", size)
+                .finish(),
             Self::Unlock { .. } => f
                 .debug_struct("Unlock")
                 .field("password", &"<redacted>")
