@@ -6,7 +6,8 @@ import {
   useState,
 } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { closeTab, fmtCode, openSession, toggleFullscreen, watchLocalScreen } from "../lib/actions";
+import { closeTab, fmtCode, openSession, toggleFullscreen } from "../lib/actions";
+import { watchLocalScreen } from "../lib/local-screen";
 import { api } from "../lib/api";
 import { t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
@@ -31,7 +32,6 @@ import { Dropdown } from "./Popover";
 import { SessionOverlay } from "./SessionOverlay";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { SignalButton } from "./SignalPopover";
-import { useVirtualDisplayFollow } from "./VirtualDisplayPanel";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
 export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
@@ -63,7 +63,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
   // 订阅语言切换（文案直接用导入的 t）
   useT();
   useSession(s);
-  useVirtualDisplayFollow(s);
   const immersive = useStore((st) => st.immersive);
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);

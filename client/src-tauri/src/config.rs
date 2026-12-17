@@ -2337,6 +2337,11 @@ mod tests {
             quality: None,
             mouse: None,
             swap_ctrl_command: false,
+            view_style: Some(crate::devices::ViewStyle::Native { percent: 75 }),
+            virtual_display: Some(airhand_proto::session::VirtualDisplaySettings {
+                scale: 125,
+                ..Default::default()
+            }),
             host_key: None,
         }
     }
@@ -2471,7 +2476,10 @@ mod tests {
         put_theme(&mut doc, Theme::Dark);
         let text = doc.to_string();
         assert_eq!(text.matches("theme = ").count(), 1);
-        assert_eq!(text.matches(theme_note().lines().next().unwrap()).count(), 1);
+        assert_eq!(
+            text.matches(theme_note().lines().next().unwrap()).count(),
+            1
+        );
         assert!(text.find("theme = \"dark\"").unwrap() < text.find("[code]").unwrap());
         assert_eq!(parse(&text).unwrap().theme, Theme::Dark);
 

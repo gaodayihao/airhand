@@ -1,8 +1,9 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭窗口（先确认）、对本机的操作、全屏。
-import { api, toProblem, type ExtensionResolution, type HostAction, type QualitySettings, type SavedDevice } from "./api";
-import { extensionResolution, followsScreen, requestsPairing, screenResolution, type ExtensionChoice } from "./connection-form";
+import { api, toProblem, type HostAction, type QualitySettings, type SavedDevice } from "./api";
+import { extensionResolution, followsScreen, requestsPairing, type ExtensionChoice } from "./connection-form";
 import * as devices from "./devices";
 import type { FileSession } from "./files_session";
+import { localScreen } from "./local-screen";
 import { OS } from "./platform";
 import { RemoteSession, type DesktopMode } from "./session";
 import { emptyDraft, isDesktop, store, type Session } from "./store";
@@ -20,37 +21,6 @@ let pending: Pending | null = null;
  */
 export interface OpenOptions {
   pairing?: string | null;
-}
-
-export async function localScreen() {
-  return (await api.frame?.monitorSize().catch(() => null)) ?? screenResolution();
-}
-
-/** 拖到另一块显示器、系统旋转时重新读屏幕像素，不根据窗口宽高判方向。 */
-export function watchLocalScreen(update: (size: ExtensionResolution) => void) {
-  let timer: number;
-  let revision = 0;
-  const refresh = () => {
-    const current = ++revision;
-    clearTimeout(timer);
-    timer = window.setTimeout(async () => {
-      const size = await localScreen();
-      if (current === revision && size.width > 0 && size.height > 0) update(size);
-    }, 150);
-  };
-  refresh();
-  const unlisten = api.frame?.onMoved(refresh);
-  window.addEventListener("resize", refresh);
-  window.addEventListener("focus", refresh);
-  window.screen.orientation?.addEventListener("change", refresh);
-  return () => {
-    revision++;
-    clearTimeout(timer);
-    unlisten?.();
-    window.removeEventListener("resize", refresh);
-    window.removeEventListener("focus", refresh);
-    window.screen.orientation?.removeEventListener("change", refresh);
-  };
 }
 
 /**
@@ -112,6 +82,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   s.onConnected = rememberSession;
   s.onSettingsChange = rememberQuality;
   s.onInputSettingsChange = rememberInputSettings;
+  s.onDisplaySettingsChange = (patch) => setDevices(devices.patchDevice(store.get().devices, s, patch));
 }
 
 /**
