@@ -40,6 +40,7 @@ mod single_instance;
 pub mod status;
 mod sysinfo;
 mod theme;
+mod thumbs;
 mod transfer_hud;
 mod tray;
 #[cfg(target_os = "macos")]
@@ -281,6 +282,7 @@ fn show_console_window(app: &AppHandle) {
     let security = state.security_prefs.lock().unwrap().clone();
     let security_json = serde_json::to_string(&security).unwrap_or_else(|_| "{}".into());
     let software_cursor = state.software_cursor.load(Ordering::Relaxed);
+    let thumb_style = thumbs::load_thumb_style();
     // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
@@ -302,11 +304,12 @@ fn show_console_window(app: &AppHandle) {
         };
         let builder = builder
             .title(console_title())
-            // WebView 数据目录是临时的，建窗时注入当前语言、外观和软件光标偏好。
+            // WebView 数据目录是临时的，建窗时注入当前语言、外观、缩略图风格和软件光标偏好。
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_SECURITY__ = {security_json}; window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor};",
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_SECURITY__ = {security_json}; window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; window.__AIRHAND_THUMB_STYLE__ = {:?};",
                 i18n::current().code(),
-                theme.code()
+                theme.code(),
+                thumb_style
             ))
             .inner_size(1240.0, 820.0)
             .min_inner_size(780.0, 540.0)
@@ -886,6 +889,40 @@ fn set_language(app: AppHandle, lang: Lang) {
     set_lang(&app, lang);
 }
 
+#[tauri::command]
+async fn thumbs_load() -> std::collections::HashMap<String, String> {
+    tauri::async_runtime::spawn_blocking(thumbs::load_device_thumbs)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn thumb_save(code: String, data_url: String) {
+    std::thread::spawn(move || {
+        if let Err(e) = thumbs::save_device_thumb(&code, &data_url) {
+            warn!("can't save device thumb: {e:#}");
+        }
+    });
+}
+
+#[tauri::command]
+fn thumb_remove(code: String) {
+    std::thread::spawn(move || {
+        if let Err(e) = thumbs::remove_device_thumb(&code) {
+            warn!("can't remove device thumb: {e:#}");
+        }
+    });
+}
+
+#[tauri::command]
+fn thumb_style_save(style: String) {
+    std::thread::spawn(move || {
+        if let Err(e) = thumbs::save_thumb_style(&style) {
+            warn!("can't save thumb style: {e:#}");
+        }
+    });
+}
+
 /// 主窗口切换外观（跟随系统 / 浅色 / 深色）
 #[tauri::command]
 fn set_theme(app: AppHandle, theme: theme::Theme) {
@@ -1362,6 +1399,10 @@ pub fn run() {
             get_key_locks,
             devices_load,
             devices_save,
+            thumbs_load,
+            thumb_save,
+            thumb_remove,
+            thumb_style_save,
             server_config,
             set_server_config,
             update_status,

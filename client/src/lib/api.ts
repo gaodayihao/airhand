@@ -990,6 +990,11 @@ export interface Backend {
   loadDevices(): Promise<SavedDevice[] | null>;
   /** 保存整个列表 */
   saveDevices(devices: SavedDevice[]): Promise<void>;
+  /** 桌面版持久化的设备缩略图（WebView 使用临时目录，不能只靠 localStorage） */
+  loadDeviceThumbs?(): Promise<Record<string, string>>;
+  saveDeviceThumb?(code: string, dataUrl: string): Promise<void>;
+  removeDeviceThumb?(code: string): Promise<void>;
+  saveThumbStyle?(style: import("./thumb-filter").ThumbStyle): Promise<void>;
   /**
    * 剪贴板里的文件（见 files.ts）。这里复制的文件（粘贴到画面上、拖到画面上的）公告给被控端，它粘贴时才来取
    * （由 `files` 读）；桌面版的本机剪贴板由 Rust 端自己同步，只有拖放走这里

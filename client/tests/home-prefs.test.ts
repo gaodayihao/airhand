@@ -46,12 +46,14 @@ describe("home-prefs", () => {
 
   it("loadThumbStyle and saveThumbStyle persist valid styles with painting default", () => {
     const prev = (globalThis as { localStorage?: Storage }).localStorage;
+    const prevInjected = (globalThis as { __AIRHAND_THUMB_STYLE__?: unknown }).__AIRHAND_THUMB_STYLE__;
     const map = new Map<string, string>();
     (globalThis as { localStorage?: unknown }).localStorage = {
       getItem: (k: string) => map.get(k) ?? null,
       setItem: (k: string, v: string) => void map.set(k, v),
     };
     try {
+      delete (globalThis as { __AIRHAND_THUMB_STYLE__?: unknown }).__AIRHAND_THUMB_STYLE__;
       assert.equal(loadThumbStyle(), "painting");
       saveThumbStyle("frosted");
       assert.equal(loadThumbStyle(), "frosted");
@@ -59,8 +61,17 @@ describe("home-prefs", () => {
       assert.equal(loadThumbStyle(), "original");
       map.set("airhand.thumbStyle", "unknown-value");
       assert.equal(loadThumbStyle(), "painting");
+
+      // Desktop WebView injected value takes precedence over localStorage
+      (globalThis as { __AIRHAND_THUMB_STYLE__?: unknown }).__AIRHAND_THUMB_STYLE__ = "frosted";
+      assert.equal(loadThumbStyle(), "frosted");
     } finally {
       (globalThis as { localStorage?: Storage }).localStorage = prev;
+      if (prevInjected === undefined) {
+        delete (globalThis as { __AIRHAND_THUMB_STYLE__?: unknown }).__AIRHAND_THUMB_STYLE__;
+      } else {
+        (globalThis as { __AIRHAND_THUMB_STYLE__?: unknown }).__AIRHAND_THUMB_STYLE__ = prevInjected;
+      }
     }
   });
 });

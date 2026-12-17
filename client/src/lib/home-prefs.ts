@@ -121,6 +121,10 @@ export function removeDeviceThumb(prev: Record<string, string>, code: string): R
 }
 
 export function loadThumbStyle(): ThumbStyle {
+  const injected = (globalThis as { __AIRHAND_THUMB_STYLE__?: unknown }).__AIRHAND_THUMB_STYLE__;
+  if (typeof injected === "string" && (THUMB_STYLES as readonly string[]).includes(injected)) {
+    return injected as ThumbStyle;
+  }
   try {
     const raw = globalThis.localStorage?.getItem(THUMB_STYLE_KEY);
     if (raw && (THUMB_STYLES as readonly string[]).includes(raw)) return raw as ThumbStyle;

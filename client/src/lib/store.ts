@@ -550,15 +550,30 @@ export const store = {
   },
   setDeviceThumb: (code: string, dataUrl: string) => {
     const deviceThumbs = saveDeviceThumb(state.deviceThumbs, code, dataUrl);
-    if (deviceThumbs !== state.deviceThumbs) set({ deviceThumbs });
+    if (deviceThumbs !== state.deviceThumbs) {
+      set({ deviceThumbs });
+      void api.saveDeviceThumb?.(code, dataUrl).catch(console.warn);
+    }
+  },
+  hydrateDeviceThumbs: (thumbs: Record<string, string>) => {
+    const merged: Record<string, string> = {};
+    for (const [k, v] of Object.entries(thumbs)) {
+      if (/^\d{6}$/.test(k) && typeof v === "string" && v.startsWith("data:image/")) {
+        merged[k] = v;
+      }
+    }
+    const next = { ...merged, ...state.deviceThumbs };
+    if (Object.keys(next).length > 0) set({ deviceThumbs: next });
   },
   removeDeviceThumb: (code: string) => {
     const deviceThumbs = removeDeviceThumb(state.deviceThumbs, code);
     if (deviceThumbs !== state.deviceThumbs) set({ deviceThumbs });
+    void api.removeDeviceThumb?.(code).catch(console.warn);
   },
   setThumbStyle: (thumbStyle: ThumbStyle) => {
     saveThumbStyle(thumbStyle);
     set({ thumbStyle });
+    void api.saveThumbStyle?.(thumbStyle).catch(console.warn);
   },
   patchDraft: (patch: Partial<Draft>) => set({ draft: { ...state.draft, ...patch } }),
   /** 打开设置（`section`：直接到那一部分）。再打开一次是关掉 */

@@ -95,6 +95,7 @@ function Main() {
     const unUpdate = api.updates?.onChanged(store.setUpdate);
     void api.updates?.status().then(store.setUpdate);
     void loadDevices();
+    void api.loadDeviceThumbs?.().then((thumbs) => store.hydrateDeviceThumbs(thumbs)).catch(console.warn);
     void supportedDecoders().then(store.setDecoders);
     const unStatus = api.onServerStatus(store.setServer);
     const unOnline = api.onHostOnline(store.hostOnline);

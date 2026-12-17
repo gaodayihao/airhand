@@ -147,6 +147,22 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return invoke<void>("devices_save", { devices });
   }
 
+  loadDeviceThumbs() {
+    return invoke<Record<string, string>>("thumbs_load");
+  }
+
+  saveDeviceThumb(code: string, dataUrl: string) {
+    return invoke<void>("thumb_save", { code, dataUrl });
+  }
+
+  removeDeviceThumb(code: string) {
+    return invoke<void>("thumb_remove", { code });
+  }
+
+  saveThumbStyle(style: import("../thumb-filter").ThumbStyle) {
+    return invoke<void>("thumb_style_save", { style });
+  }
+
   setLanguage(lang: Lang) {
     return invoke<void>("set_language", { lang });
   }
