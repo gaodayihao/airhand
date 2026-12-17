@@ -31,6 +31,8 @@ interface VideoOptions {
   recovered(): void;
   /** 画面的大小（像素）变了 */
   resized(w: number, h: number): void;
+  /** 一帧解码完成（不包括布局变化导致的重画） */
+  presented?(): void;
   /** 增强（默认用 enhance.ts 的；测试里换掉）：返回画好的 canvas，null 时照原来的方法画 */
   enhance?: typeof enhanceFrame;
 }
@@ -74,6 +76,7 @@ export class VideoPlayer {
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** 最后画的一帧（重画用） */
   private last: VideoImage | null = null;
+  private presented = false;
   private frameW = 0;
   private frameH = 0;
   /** 显示区域（设备像素；null = 1:1 显示）和增强的强度，见 setLayout */
@@ -85,7 +88,7 @@ export class VideoPlayer {
   constructor(options: VideoOptions) { this.options = options; }
 
   /** 借用到下一帧为止，不要 close。 */
-  get latest(): VideoImage | null { return this.last; }
+  get latest(): VideoImage | null { return this.presented ? this.last : null; }
 
   private releaseLast() {
     if (this.last && "close" in this.last) this.last.close();
@@ -449,6 +452,8 @@ export class VideoPlayer {
     this.releaseLast();
     this.last = frame;
     this.render(frame);
+    this.presented = true;
+    this.options.presented?.();
   }
 
   private render(frame: VideoImage) {

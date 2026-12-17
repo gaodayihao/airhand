@@ -51,6 +51,7 @@ export type NativeVideoStatus =
 /** 会话的画面在 Worker 里，它告诉主线程的 */
 export interface ViewOutput {
   nativeVideo(generation: number, status: NativeVideoStatus): void;
+  screenOutput(generation: number, state: import("./api").CameraState): void;
   /** 第 stream 路画面的大小（像素）变了 */
   size(stream: number, w: number, h: number, firstSeq?: number): void;
   /** 光标包（见 media.ts） */
@@ -76,6 +77,8 @@ export interface MediaView {
   setAudio(port: MessagePort | null): void;
   /** 本机麦克风：采集它的音频线程的端口（见 mic.ts），Worker 编码之后发给被控端；null = 不发 */
   setMic(port: MessagePort | null): void;
+  setCamera(generation: number, port: MessagePort | null): void;
+  setScreenOutput(generation: number): void;
   /** 声音时钟（见 avsync.ts）：`localMs` 是主线程 performance.now() 的时基 */
   audioClock(hostUs: number, localMs: number, appliedMs: number): void;
   /** 请被控端给每一路画面编一个关键帧（例如刚切回这个会话）。和解码出错时 Worker 自己要的一起限流 */
@@ -298,6 +301,9 @@ export class ConsoleLink {
       case "recovered":
         this.views.get(m.id)?.recovered();
         return;
+      case "screenOutput":
+        this.views.get(m.id)?.screenOutput(m.generation, m.state);
+        return;
       case "stats":
         this.views.get(m.id)?.stats(m.decodeMs, m.sync);
         return;
@@ -468,6 +474,8 @@ export class ConsoleLink {
       setSync: (on) => this.post({ t: "sync", id, on }),
       setAudio: (port) => this.post({ t: "audio", id, port }, port ? [port] : []),
       setMic: (port) => this.post({ t: "mic", id, port }, port ? [port] : []),
+      setCamera: (generation, port) => this.post({ t: "camera", id, generation, port }, port ? [port] : []),
+      setScreenOutput: (generation) => this.post({ t: "screenOutput", id, generation }),
       // Worker 的 performance.now() 从它自己创建时算起：换成绝对时间交过去
       audioClock: (hostUs, localMs, appliedMs) =>
         this.post({ t: "clock", id, hostUs, at: performance.timeOrigin + localMs, appliedMs }),

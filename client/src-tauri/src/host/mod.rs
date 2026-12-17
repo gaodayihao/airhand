@@ -5,6 +5,7 @@ mod annotation;
 mod application;
 pub(crate) mod audio;
 pub(crate) mod audio_mute;
+pub(crate) mod camera;
 pub mod capture;
 pub(crate) mod clock;
 mod cursor;

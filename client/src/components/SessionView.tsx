@@ -3,6 +3,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useId,
   useState,
 } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -11,6 +12,7 @@ import { watchLocalScreen } from "../lib/local-screen";
 import { api } from "../lib/api";
 import { t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
+import { OS } from "../lib/platform";
 import { noticeText, sessionStateText } from "../lib/messages";
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
@@ -21,6 +23,7 @@ import { FileManagerView } from "./FileManagerView";
 import {
   IconAppWindow,
   IconArrowLeft,
+  IconCamera,
   IconChevron,
   IconExtension,
   IconEye,
@@ -55,7 +58,7 @@ export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: 
 }
 
 /** 控制中心、信号详情、全屏时的会话切换器：同一时刻只开一个 */
-type Menu = null | "signal" | "control" | "sessions";
+type Menu = null | "signal" | "control" | "sessions" | "camera";
 
 /** 第二行的按钮不抓走键盘焦点（同 TitleBar 的 keepFocus），否则远程画面失焦后键盘输入就断了 */
 const keepFocus = (e: { preventDefault(): void }) => e.preventDefault();
@@ -253,6 +256,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
   };
 
   const live = s.state === "live";
+  const canSendCamera = !s.viewOnly && s.cameraState !== null && s.cameraState !== "unsupported";
+  const canOutputScreen = api.kind === "desktop" && OS !== "mac" && !s.application;
+  const videoOn = s.cameraEnabled || s.screenEnabled;
+  const videoProblem = s.cameraError || [s.cameraState, s.screenState].some(
+    (state) => state && !["available", "ready", "streaming"].includes(state));
+  const videoLabel = t(s.cameraEnabled ? "camera.sharing" : s.screenEnabled ? "camera.outputOn" : "camera.title");
   const detachedApp = s.application && s.isPopped(0);
   useEffect(() => {
     if (s.appPopupBlocked) setToast(t("apps.blocked"));
@@ -371,6 +380,23 @@ export function SessionView({ s }: { s: RemoteSession }) {
             }}
           />
           <AnnotationToggle s={s} screen={s.screen} />
+          {live && (canSendCamera || canOutputScreen) && (
+            <div className="menu-anchor">
+              <button type="button" className={`tb-btn icon ${videoOn ? "on" : ""}`}
+                aria-expanded={menu === "camera"} aria-label={videoLabel} title={videoLabel}
+                onMouseDown={keepFocus}
+                onClick={() => toggleMenu("camera")}>
+                <IconCamera size={17} />
+                {videoProblem ? <span className="tb-dot warn" /> : videoOn && <span className="tb-dot" />}
+              </button>
+              {menu === "camera" && (
+                <Dropdown onClose={closeMenu} className="audio-menu">
+                  {canSendCamera && <CameraSwitch s={s} output={false} />}
+                  {canOutputScreen && <CameraSwitch s={s} output />}
+                </Dropdown>
+              )}
+            </div>
+          )}
           <button
             className={`tb-btn icon fm-tb-btn ${s.filesDrawerOpen ? "on" : ""}`}
             title={t("cc.filesHint")}
@@ -493,6 +519,34 @@ export function SessionView({ s }: { s: RemoteSession }) {
   );
 }
 
+function CameraSwitch({ s, output }: { s: RemoteSession; output: boolean }) {
+  const id = useId();
+  const state = output ? s.screenState : s.cameraState;
+  const on = output ? s.screenEnabled : s.cameraEnabled;
+  const hint = () => {
+    if (!output && s.cameraError) return t(`camera.local.${s.cameraError}` as const);
+    switch (state) {
+      case "ready": return t(output ? "camera.screenReady" : "camera.ready");
+      case "streaming": return t(output ? "camera.screenLive" : "camera.live");
+      case "noDriver": return t(output ? "camera.driverHere" : "camera.driverThere");
+      case "noPermission": return t(output ? "camera.permissionHere" : "camera.permissionThere");
+      case "busy": return t("camera.busy");
+      case "failed": return t("camera.failed");
+      default: return t(on ? "camera.starting" : output ? "camera.screenHint" : "camera.hint");
+    }
+  };
+  return (
+    <label className="dd-item toggle" htmlFor={id}>
+      <span>
+        <span id={`${id}-label`}>{t(output ? "camera.screen" : "camera.send")}</span>
+        <span id={`${id}-hint`} className="muted small block" aria-live="polite">{hint()}</span>
+      </span>
+      <input id={id} type="checkbox" className="switch" checked={on}
+        aria-labelledby={`${id}-label`} aria-describedby={`${id}-hint`}
+        onChange={(e) => output ? s.setScreenEnabled(e.target.checked) : s.setCameraEnabled(e.target.checked)} />
+    </label>
+  );
+}
 
 function ExtensionStatus({ s }: { s: RemoteSession }) {
   const state = s.extensionState;

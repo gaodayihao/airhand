@@ -374,7 +374,33 @@ pub enum HostMsg {
         #[n(0)]
         generation: u32,
     },
+    /// 0 代的 Available 公布能力。只有收到本端请求那一代的 Streaming，控制端才送图。
+    #[n(26)]
+    Camera {
+        #[n(0)]
+        generation: u32,
+        #[n(1)]
+        state: CameraState,
+    },
 }
+
+open_enum! {
+    /// 反向摄像头。Ready 已插上但没有读者，Streaming 才有程序在读。
+    pub enum CameraState {
+        Unsupported = 0 => "unsupported",
+        Available = 1 => "available",
+        Ready = 2 => "ready",
+        Streaming = 3 => "streaming",
+        Busy = 4 => "busy",
+        NoDriver = 5 => "noDriver",
+        NoPermission = 6 => "noPermission",
+        Failed = 7 => "failed",
+    }
+}
+
+/// 反向 Video(0)：每条帧流的密文里是 `generation u32 LE | 一张 1280×720 的基线 JPEG`。
+/// 和正向屏幕不同方向的密钥、独立计数；只保留最新的完整帧。最大 512 KiB，不含代号。
+pub const MAX_CAMERA_JPEG: usize = 512 * 1024;
 
 /// 只改 Airhand 的虚拟屏。0 × 0 跟随主屏（独立扩展屏保留握手尺寸）。
 /// scale: 0 跟随主屏，1 Windows 推荐，其余为百分比；与串流画质无关。
@@ -762,6 +788,7 @@ impl HostMsg {
             | HostMsg::Annotation { .. }
             | HostMsg::ViewOnly { .. }
             | HostMsg::Mic { .. }
+            | HostMsg::Camera { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::VirtualDisplay(_)
             | HostMsg::VirtualLayout(_)
@@ -1264,6 +1291,12 @@ pub enum ControllerMsg {
     /// 切换媒体连接路径模式（自动 / 优先锁定直连 / 强制中继），会话中实时生效
     #[n(103)]
     PathMode(#[n(0)] PathMode),
+    /// 仅收到 Camera 能力后才能开启。每次开启用新的非零代号，0 表示关闭，旧帧不能跨代。
+    #[n(21)]
+    Camera {
+        #[n(0)]
+        generation: u32,
+    },
     /// 只在收到 [`HostMsg::Annotation`] 的非零代号后发送。
     #[n(22)]
     Annotate {
@@ -1302,6 +1335,10 @@ impl std::fmt::Debug for ControllerMsg {
             Self::Audio { enabled } => f.debug_struct("Audio").field("enabled", enabled).finish(),
             Self::Direct(offer) => f.debug_tuple("Direct").field(offer).finish(),
             Self::Mic { enabled } => f.debug_struct("Mic").field("enabled", enabled).finish(),
+            Self::Camera { generation } => f
+                .debug_struct("Camera")
+                .field("generation", generation)
+                .finish(),
             Self::View { streams } => f.debug_struct("View").field("streams", streams).finish(),
             Self::Files(msg) => f.debug_tuple("Files").field(msg).finish(),
             Self::Privacy { mode, preset } => f
@@ -1371,6 +1408,7 @@ impl ControllerMsg {
             | Self::ViewOnly { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
+            | Self::Camera { .. }
             | Self::Annotate { .. }
             | Self::Privacy { .. }
             | Self::Extend { .. }

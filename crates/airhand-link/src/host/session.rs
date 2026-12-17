@@ -200,6 +200,12 @@ pub enum Request {
     },
     /// 打开 / 关闭控制端的麦克风（见 [`MicSink`]）
     Mic(bool),
+    /// 控制端的摄像头：0 拔掉，非零是这次插入的代号。
+    Camera(u32),
+    CameraFrame {
+        generation: u32,
+        jpeg: bytes::Bytes,
+    },
     /// 设置防窥模式与隐私屏保预设（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
     Privacy {
         mode: airhand_proto::session::PrivacyMode,
@@ -277,6 +283,12 @@ impl std::fmt::Debug for Request {
                 .debug_struct("Annotate")
                 .field("generation", generation)
                 .field("action", action)
+                .finish(),
+            Self::Camera(generation) => f.debug_tuple("Camera").field(generation).finish(),
+            Self::CameraFrame { generation, jpeg } => f
+                .debug_struct("CameraFrame")
+                .field("generation", generation)
+                .field("len", &jpeg.len())
                 .finish(),
         }
     }
@@ -1116,6 +1128,7 @@ mod tests {
             ControllerMsg::VirtualDisplay(Default::default()),
             ControllerMsg::VirtualLayout(vec![]),
             ControllerMsg::Mic { enabled: true },
+            ControllerMsg::Camera { generation: 1 },
             ControllerMsg::Annotate {
                 generation: 1,
                 action: airhand_proto::session::Annotation::Clear,

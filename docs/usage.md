@@ -69,7 +69,7 @@ On Windows Airhand is installed with its installer, either for all users or just
 - **First install**: administrator accounts choose in the installer (for all users by default). For other accounts the installer asks first: Yes runs it again as administrator (you'll need an administrator password) to install for all users; No installs just for you
 - **Upgrading, reinstalling**: the installer keeps the way Airhand was installed and doesn't ask again. The copy installed for all users needs administrator rights; other accounts get an explanation and then a prompt for an administrator password. If the tray was open before the upgrade, it opens again afterwards (when you upgrade someone's computer remotely, the connection comes back)
 - **Switching between the two**: uninstall first, then install again
-- **Virtual USB device driver**: the installer offers [usbip-win2](https://github.com/vadimgrn/usbip-win2) if it's not already installed (both installation modes). It's required for [gamepads](#gamepads) and [microphone forwarding](#microphone), but not for ordinary keyboard and mouse control
+- **Virtual USB device driver**: the installer offers [usbip-win2](https://github.com/vadimgrn/usbip-win2) if it's not already installed (both installation modes). It's required for [gamepads](#gamepads), [microphone forwarding](#microphone) and [USB video](#usb-video), but not for ordinary keyboard and mouse control
 - **Keyboard and mouse**: with the driver installed, Windows connects a USB keyboard and mouse when a session starts and unplugs them after the last controller disconnects. Airhand uses the original input method while the devices aren't ready, if the driver is unavailable or in privacy mode. It also uses that method for Unicode text and absolute positioning across multiple monitors
   - If Windows stops reading the virtual keyboard and mouse, Airhand discards queued input, unplugs the devices and switches to software input. It tries USB HID again on the next connection after all controllers disconnect
 
@@ -428,6 +428,14 @@ While clipboard sync is on (the clipboard button in the toolbar, on by default),
 
 See [Known limitations](limitations.md) for the details.
 
+### USB video
+
+Click the camera on the remote desktop toolbar. Both switches are off by default and reset on switching connections, disconnect or reconnect. Install the driver **where the camera should appear**: usbip-win2 on Windows, or `vhci-hcd`, `uvcvideo` and USB/IP attach privileges on Linux. The unprivileged `uinput` backend cannot attach cameras.
+
+- **Send this computer’s camera** requires support on both ends and control permission. Choose **Airhand Camera** in the remote app. The controller requests camera access and sends encrypted 720p video at up to 30 fps only while an app reads it. Available from the desktop console and secure web contexts with camera access and WebCodecs. Switching to view-only stops forwarding.
+- **Use the remote screen as a local camera** is available on Windows and Linux desktop consoles. Add a Video Capture Device in OBS and choose **Airhand Screen** with device defaults. It includes the first remote display, not the toolbar, local pointer or other windows. The initial resolution is retained (up to 1080p60); later changes are scaled to fit. Minimizing the console does not pause the output. Decoded pixels stay local, with no second network stream.
+
+Other apps with camera access can also read these devices. Allow a few seconds for first-time setup. Each direction can be used by one connection at a time. For voice, enable the microphone separately.
 ### Microphone
 
 Send this computer's microphone to the remote computer: programs there (meetings, voice typing, voice messages) hear you when they record from its virtual microphone. Off by default and turned on per connection (the microphone button in the toolbar → **Send this computer's microphone**); it's only sent while you're viewing that connection. The browser asks for microphone access the first time (the desktop console doesn't).

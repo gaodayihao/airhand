@@ -719,6 +719,7 @@ export type SystemAction =
   | "volumeUp"
   | "volumeDown";
 
+export type CameraState = "unsupported" | "available" | "ready" | "streaming" | "busy" | "noDriver" | "noPermission" | "failed";
 /** 一笔是一条完整的折线。坐标相对单块显示器，两个轴分别为 0..65535。 */
 export type Annotation =
   | { type: "stroke"; display: number; color: number; width: number; points: [number, number][] }
@@ -772,6 +773,7 @@ export type SessionEvent =
   | { type: "clipboard"; text: string }
   /** 被控端能不能接本机的麦克风：会话开始时一次，之后有变化再来；对方的版本旧时没有。detail：出错时的技术信息 */
   | { type: "mic"; state: MicState; detail: string | null }
+  | { type: "camera"; generation: number; state: CameraState }
   | { type: "annotation"; generation: number }
   | { type: "virtualDisplay"; status: VirtualDisplayStatus | null }
   | { type: "virtualLayout"; status: VirtualLayoutStatus | null }
@@ -879,6 +881,7 @@ export type Command =
   | { cmd: "virtualLayout"; sid: number; monitors: VirtualMonitor[] }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }
+  | { cmd: "camera"; sid: number; generation: number }
   /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏、键盘鼠标不起作用） */
   | { cmd: "privacy"; sid: number; mode: PrivacyMode; preset: string }
   /** 被控端静音运行 / 结束后恢复声音 / 结束后锁屏 */

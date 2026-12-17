@@ -209,6 +209,13 @@ fn commands() -> Vec<(Value, Command)> {
                 enabled: true,
             },
         ),
+        (
+            json!({ "cmd": "camera", "sid": 3, "generation": 7 }),
+            Command::Camera {
+                sid: 3,
+                generation: 7,
+            },
+        ),
         // 防窥模式（多屏隐私屏保 / 关闭显示屏）
         (
             json!({ "cmd": "privacy", "sid": 3, "mode": "overlay", "preset": "black" }),
