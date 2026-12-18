@@ -69,6 +69,7 @@ On Windows Airhand is installed with its installer, either for all users or just
 - **Switching between the two**: uninstall first, then install again
 - **Virtual USB device driver**: the installer offers [usbip-win2](https://github.com/vadimgrn/usbip-win2) if it's not already installed (both installation modes). It's required for [gamepads](#gamepads) and [microphone forwarding](#microphone), but not for ordinary keyboard and mouse control
 - **Keyboard and mouse**: with the driver installed, Windows connects a USB keyboard and mouse when a session starts and unplugs them after the last controller disconnects. Airhand uses the original input method while the devices aren't ready, if the driver is unavailable or in privacy mode. It also uses that method for Unicode text and absolute positioning across multiple monitors
+  - If Windows stops reading the virtual keyboard and mouse, Airhand discards queued input, unplugs the devices and switches to software input. It tries USB HID again on the next connection after all controllers disconnect
 
 ### For all users
 
