@@ -39,8 +39,16 @@ import type { Area, EnhanceLevel } from "./enhance";
 import type { ThumbStyle } from "./thumb-filter";
 import ConsoleWorker from "./console-worker?worker";
 
+/** 仅桌面版主窗口，坐标相对 WebView 的宽高。 */
+export interface VideoRect { x: number; y: number; w: number; h: number }
+export type NativeVideoStatus =
+  | { state: "ready"; width: number; height: number }
+  | { state: "stats"; decodeMs: number; presentedFps: number }
+  | { state: "failed" };
+
 /** 会话的画面在 Worker 里，它告诉主线程的 */
 export interface ViewOutput {
+  nativeVideo(generation: number, status: NativeVideoStatus): void;
   /** 第 stream 路画面的大小（像素）变了 */
   size(stream: number, w: number, h: number, firstSeq?: number): void;
   /** 光标包（见 media.ts） */
@@ -74,6 +82,7 @@ export interface MediaView {
   setLayout(stream: number, area: Area | null, enhance: EnhanceLevel): void;
   /** 请求 Worker 截取当前画面缩略图 */
   requestThumb?(style?: ThumbStyle): void;
+  setNativeVideo(generation: number, rect: VideoRect | null): void;
   /** 会话关掉了 */
   dispose(): void;
 }
@@ -82,6 +91,7 @@ type Incoming =
   | { type: "reply"; id: number; ok?: unknown; err?: Problem }
   | { type: "server"; state: ServerState }
   | { type: "event"; ch: number; event: SessionEvent }
+  | { type: "nativeVideo"; ch: number; generation: number; status: NativeVideoStatus | { state: "prepared" } }
   | { type: "hostOnline"; code: number }
   /** 被控端要这里复制的文件（见 files.ts）：列出目录 */
   | { type: "fileList"; req: number; path: string[] }
@@ -110,6 +120,7 @@ interface Pending {
 interface Chan {
   /** connect 返回之后才知道 */
   sid: number | null;
+  view: MediaView | null;
   onEvent: (ev: SessionEvent) => void;
 }
 
@@ -319,6 +330,16 @@ export class ConsoleLink {
       case "event":
         this.onEvent(msg.ch, msg.event);
         return;
+      case "nativeVideo": {
+        const view = this.chans.get(msg.ch)?.view;
+        if (!view) return;
+        if (msg.status.state === "prepared") {
+          this.post({ t: "nativePrepared", id: view.id, ch: msg.ch, generation: msg.generation });
+        } else {
+          this.views.get(view.id)?.nativeVideo(msg.generation, msg.status);
+        }
+        return;
+      }
       case "hostOnline":
         for (const l of this.onlineListeners) l(msg.code);
         return;
@@ -445,6 +466,7 @@ export class ConsoleLink {
       },
       setLayout: (stream, area, enhance) => this.post({ t: "layout", id, stream, area, enhance }),
       requestThumb: (style) => this.post({ t: "thumb", id, style }),
+      setNativeVideo: (generation, rect) => this.post({ t: "nativeVideo", id, generation, rect }),
       dispose: () => {
         if (out.onThumb) {
           const cb = out.onThumb;
@@ -467,7 +489,7 @@ export class ConsoleLink {
     clipboard: boolean,
   ): Promise<SessionInfo> {
     const ch = this.nextCh++;
-    const chan: Chan = { sid: null, onEvent };
+    const chan: Chan = { sid: null, view, onEvent };
     this.chans.set(ch, chan);
     // 先告诉 Worker 这个 ch 的画面画在哪里：会话的第一批数据可能比 connect 的回复先到（终端会话没有画面）
     if (view) this.post({ t: "bind", ch, id: view.id });

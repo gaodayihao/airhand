@@ -34,6 +34,8 @@ pub mod host;
 mod keyboard_hook;
 #[cfg(target_os = "macos")]
 mod login_item;
+#[cfg(any(target_os = "macos", test))]
+mod metal;
 mod pointer;
 mod popout;
 mod single_instance;
@@ -341,12 +343,17 @@ fn show_console_window(app: &AppHandle) {
         // 网页画出来之前的底色和界面的背景一样。跟随系统、又问不到系统时，窗口建好之后再按窗口的外观定
         let builder = match theme.dark() {
             Some(dark) => builder.background_color(theme::background(dark)),
+            // Wry 指定背景色后，WebKit 不再自己填白底。建好窗口后再应用实际系统外观。
+            #[cfg(target_os = "macos")]
+            None => builder.background_color(theme::background(false)),
+            #[cfg(not(target_os = "macos"))]
             None => builder,
         };
         // 无边框：标题栏就是控制台顶部的标签栏（拖动、双击最大化、窗口按钮都由界面处理）。
         // macOS 保留系统的红绿灯按钮，叠在标签栏左侧（垂直居中于 40px 高的标签栏）
         #[cfg(target_os = "macos")]
         let builder = builder
+            .initialization_script(format!("window.__AIRHAND_METAL__ = {};", metal::enabled()))
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
             .traffic_light_position(tauri::LogicalPosition::new(16.0, 22.0));
@@ -379,6 +386,8 @@ fn show_console_window(app: &AppHandle) {
                 }
                 #[cfg(windows)]
                 let _ = w.show();
+                #[cfg(target_os = "macos")]
+                metal::clear_webview_background(&w);
                 let _ = w.set_focus();
             }
             Err(e) => warn!("can't open the console: {e}"),
@@ -404,6 +413,8 @@ fn apply_theme(app: &AppHandle, theme: theme::Theme) {
             .or_else(|| w.theme().ok().map(|t| t == tauri::Theme::Dark));
         if let Some(dark) = dark {
             let _ = w.set_background_color(Some(theme::background(dark)));
+            #[cfg(target_os = "macos")]
+            metal::clear_webview_background(&w);
         }
     }
     #[cfg(windows)]
