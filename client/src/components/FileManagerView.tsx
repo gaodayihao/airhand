@@ -39,6 +39,7 @@ import {
   IconFolderPlus,
   IconHardDrive,
   IconHome,
+  IconPencil,
   IconRefresh,
   IconSearch,
   IconTrash,
@@ -618,6 +619,7 @@ export function FileManagerView({
                 openRename(menu.side);
               }}
             >
+              <IconPencil size={14} />
               <span>{t("files.rename")}</span>
             </button>
           )}
