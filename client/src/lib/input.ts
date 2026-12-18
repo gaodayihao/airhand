@@ -45,6 +45,7 @@
 import type { InputEvent, MouseButton, MouseMode } from "./api";
 import { LocalCursor } from "./cursor.ts";
 import { isPasteKey } from "./files.ts";
+import { LocalIme } from "./local-ime.ts";
 
 /** 指针在网页里的位置 */
 type Point = Pick<MouseEvent, "clientX" | "clientY">;
@@ -114,6 +115,7 @@ export class RemoteInput {
   private canvas: HTMLElement;
   /** 画面所在的网页（主窗口的，或者弹出窗口的）：指针锁定在它上面；测试里没有时为 null */
   private readonly doc: Document | null;
+  private readonly ime?: LocalIme;
   private locate: Locate | null;
   private send: (events: InputEvent[]) => void;
   private connected: () => boolean;
@@ -198,12 +200,22 @@ export class RemoteInput {
   /** 让对方释放了所有按键（对方也把手柄放回了原位）：会话据此把手柄现在的样子重新发一遍（见 gamepad.ts） */
   onReleaseAll: (() => void) | null = null;
 
-  /** `locate`：指针在第几路画面上（多屏）；不给就是整个元素都是第 0 路画面 */
-  constructor(canvas: HTMLElement, connected: () => boolean, send: (events: InputEvent[]) => void, locate?: Locate) {
+  /** `locate`：指针在第几路画面上（多屏）；不给就是整个元素都是第 0 路画面。 */
+  constructor(
+    canvas: HTMLElement,
+    connected: () => boolean,
+    send: (events: InputEvent[]) => void,
+    locate?: Locate,
+    /** 只有远程应用传入此标签启用本机输入法。 */
+    imeLabel?: string,
+  ) {
     this.canvas = canvas; this.connected = connected; this.send = send;
     this.cursor = new LocalCursor(canvas);
     this.locate = locate ?? null;
     this.doc = canvas.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+    if (imeLabel && canvas.ownerDocument) {
+      this.ime = new LocalIme(canvas, imeLabel, this.abort.signal, text => this.sendText(text));
+    }
     this.bind();
   }
 
@@ -211,6 +223,10 @@ export class RemoteInput {
   set interactive(v: boolean) {
     const was = this._interactive;
     this._interactive = v;
+    if (this.ime) {
+      if (!v) this.ime.reset();
+      this.ime.field.readOnly = !v;
+    }
     if (!v) {
       this.captionPress = null;
       this.cursor.leave();
@@ -282,6 +298,7 @@ export class RemoteInput {
   }
 
   reset() {
+    this.ime?.reset();
     this.captionPress = null;
     this.generation++;
     clearTimeout(this.timer);
@@ -305,8 +322,10 @@ export class RemoteInput {
     this.cancelEscHold();
     this.unlock();
   }
-  dispose() { this.reset(); this.abort.abort(); }
+  dispose() { this.reset(); this.abort.abort(); this.ime?.field.remove(); }
   releaseAll() {
+    this.ime?.reset();
+    if (this.captionPress) this.waitForPress = true;
     this.captionPress = null;
     this.cancelEscHold();
     this.pressed.clear();
@@ -322,7 +341,24 @@ export class RemoteInput {
     this.crossLatest = null;
     this.crossPending = null;
   }
-  focus() { this.canvas.focus({ preventScroll: true }); }
+  focus() { (this.ime?.field ?? this.canvas).focus({ preventScroll: true }); }
+
+  sendText(text: string) {
+    // 统一换行，按 Unicode 码点分块，不能把 UTF-16 代理对切成两条无效的 JSON 字符串。
+    const t = text.replace(/\r\n/g, "\n").replace(/\n/g, "\r");
+    let piece = "", count = 0;
+    for (const char of t) {
+      piece += char;
+      if (++count === 512) {
+        this.enqueue([{ type: "text", text: piece }], true);
+        piece = "";
+        count = 0;
+      }
+    }
+    if (piece) this.enqueue([{ type: "text", text: piece }], true);
+  }
+
+
 
   /** 连接建立或窗口获得焦点时重置锁定状态缓存，并尝试主动读取本机锁定状态同步给被控端 */
   syncKeyLocks() {
@@ -663,6 +699,7 @@ export class RemoteInput {
       }
       this.enqueue([{ type: "mouseMove", ...movePos }, ...buttons], urgent || buttons.length > 0);
       // 先量画面（posRaw），再改光标的 transform，避免一次移动里写完样式又读取布局。
+      if (edge === "down" && e.button === 0) this.ime?.position(movePos.x, movePos.y);
       if (e.pointerType === "mouse") this.cursor.move(this.lastPointer);
     }
     // 松开最后一个键（照上面的方式发出去之后）：按着键期间光标出现了的，现在解除
@@ -679,6 +716,7 @@ export class RemoteInput {
       // 切到别的程序或系统收回键盘锁时，画面元素不一定收到 blur / keyup。
       const releaseHeld = () => {
         this.cursor.leave();
+        this.ime?.reset();
         if (!this.pressed.size && !this.buttons && !this.swallowed.size && !this.captionPress) return;
         this.releaseAll();
       };
@@ -705,8 +743,7 @@ export class RemoteInput {
         else if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= 4) {
           this.captionPress = null;
           // 系统拖动可能接管后续的松开。不能在重新进入画面时用 buttons 补出远端点击。
-          this.waitForPress = true;
-          if (this.pressed.size) this.releaseAll();
+            if (this.pressed.size) this.releaseAll();
           this.windowDrag?.start();
         }
         return;
@@ -755,6 +792,11 @@ export class RemoteInput {
       if (e.pointerType === "mouse") this.cursor.leave();
       this.releaseAll();
     });
+    on("lostpointercapture", e => {
+      if (this.captionPress && this.captionPress.pointerId === e.pointerId) {
+        this.captionPress = null;
+      }
+    });
     on("contextmenu", e => e.preventDefault());
     on("auxclick", e => e.preventDefault());
     on("wheel", e => {
@@ -772,10 +814,11 @@ export class RemoteInput {
     on("paste", e => { if (this._interactive) this.onPaste?.(e); });
     on("keydown", e => {
       if (!this._interactive) return;
+      e.stopPropagation();
+      if (this.ime?.handles(e)) return;
       // 粘贴键：不拦住浏览器，它接着触发 paste 事件（见 onPaste）；这个键放到它后面发
       const paste = this.onPaste !== null && !e.repeat && isPasteKey(e);
       if (!paste) e.preventDefault();
-      e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
       if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
@@ -819,6 +862,9 @@ export class RemoteInput {
       if (!this._interactive) return;
       e.preventDefault(); e.stopPropagation();
       const code = physicalCode(e);
+      // 输入法确认后 keyup 往往不再带 isComposing。只松开真正发给远端的键。
+      if (this.ime && !this.pressed.has(code) && !(IS_MAC && code === "CapsLock")) return;
+      e.preventDefault();
       if (!code) return;
       if (this.swallowed.delete(code)) return;
       if (code === "Escape") this.cancelEscHold();
@@ -843,7 +889,10 @@ export class RemoteInput {
       this.enqueue(events, true);
     });
     on("focus", () => { this.syncKeyLocks(); });
-    on("blur", () => { this.cancelEscHold(); this.lastCaps = null; this.lastNum = null; this.releaseAll(); });
+    on("blur", e => {
+      if (this.ime && (e.relatedTarget === c || e.relatedTarget === this.ime.field)) return;
+      this.cancelEscHold(); this.lastCaps = null; this.lastNum = null; this.releaseAll();
+    }, { capture: true });
   }
 
   private tapCaps() {
