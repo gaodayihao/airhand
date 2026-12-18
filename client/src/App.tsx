@@ -9,7 +9,7 @@ import { TitleBar } from "./components/TitleBar";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast, syncKeyboardLock } from "./lib/actions";
 import { api } from "./lib/api";
-import { supportedDecoders } from "./lib/codec";
+import { supportedWebDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
 import { markPlatform } from "./lib/platform";
 import { isDesktop, store, useStore } from "./lib/store";
@@ -96,7 +96,7 @@ function Main() {
     void api.updates?.status().then(store.setUpdate);
     void loadDevices();
     void api.loadDeviceThumbs?.().then((thumbs) => store.hydrateDeviceThumbs(thumbs)).catch(console.warn);
-    void supportedDecoders().then(store.setDecoders);
+    void supportedWebDecoders().then(store.setWebDecoders);
     const unStatus = api.onServerStatus(store.setServer);
     const unOnline = api.onHostOnline(store.hostOnline);
     const unPresence = api.onPresence?.(store.setPresence);

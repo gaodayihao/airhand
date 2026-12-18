@@ -20,6 +20,8 @@ function loadStoreHarness(initial: Record<string, string> = {}) {
     useCallback: (fn: unknown) => fn,
     useSyncExternalStore: () => null,
     fmtCode: (c: string) => c,
+    api: { kind: "web" },
+    decoderSupport: (web: string[]) => ({ decoders: web, webDecoders: web, nativeDecoders: [] }),
     ENHANCE_LEVELS: ["off", "low", "high"],
     SCROLL_STYLES: ["auto", "bar", "edge"],
     DEFAULT_PRESET: "balanced",

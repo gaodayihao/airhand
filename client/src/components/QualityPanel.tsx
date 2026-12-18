@@ -59,7 +59,7 @@ export function QualityPanel({
 }) {
   const t = useT();
   useSession(s);
-  const decoders = useStore((st) => st.decoders);
+  const decoders = useStore((st) => s.nativeAvailable ? st.decoders : st.webDecoders);
   const enhance = useStore((st) => st.enhance);
   const [draftKbps, setDraftKbps] = useState(s.settings.bitrateKbps);
   const timer = useRef<number | undefined>(undefined);

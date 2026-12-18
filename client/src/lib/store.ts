@@ -3,6 +3,7 @@
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
 import { api, type AppInfo, type Codec, type HostState, type PathMode, type PresenceUpdate, type PrivacyMode, type Problem, type QualitySettings, type SavedDevice, type SecurityPrefs, type ServerState, type UpdateStatus } from "./api";
+import { decoderSupport } from "./codec";
 import type { ExtensionChoice, ResolutionDraft } from "./connection-form";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
@@ -111,6 +112,8 @@ interface State {
   /** 自动更新（桌面版）；网页版、还没读到时为 null */
   update: UpdateStatus | null;
   decoders: Codec[];
+  webDecoders: Codec[];
+  nativeDecoders: Codec[];
   immersive: boolean;
   toolbarEdge: ToolbarEdge;
   /** 画面增强（所有会话通用，见 enhance.ts） */
@@ -243,7 +246,11 @@ export function loadLocalCursor(): boolean {
 }
 
 /** 桌面版的 WebView 是临时的，和外观一样从配置文件注入；网页版才读浏览器存储。 */
-const injected = globalThis as { __AIRHAND_SOFTWARE_CURSOR__?: boolean; __AIRHAND_PLAY_REMOTE_SOUND__?: boolean };
+const injected = globalThis as {
+  __AIRHAND_SOFTWARE_CURSOR__?: boolean;
+  __AIRHAND_PLAY_REMOTE_SOUND__?: boolean;
+  __AIRHAND_METAL_CODECS__?: unknown;
+};
 function loadToggle(key: string, saved: boolean | undefined, fallback: boolean): boolean {
   if (typeof saved === "boolean") return saved;
   try {
@@ -334,7 +341,7 @@ let state: State = {
   app: null,
   host: null,
   update: null,
-  decoders: ["h264"],
+  ...decoderSupport(["h264"], api.kind === "desktop" ? injected.__AIRHAND_METAL_CODECS__ : undefined),
   immersive: false,
   toolbarEdge: loadToolbarEdge(),
   enhance: loadEnhance(),
@@ -452,7 +459,7 @@ export const store = {
   setApp: (app: AppInfo) => set({ app }),
   setHost: (host: HostState) => set({ host }),
   setUpdate: (update: UpdateStatus) => set({ update }),
-  setDecoders: (decoders: Codec[]) => set({ decoders }),
+  setWebDecoders: (web: Codec[]) => set(decoderSupport(web, state.nativeDecoders)),
   setConsoleHidden: (consoleHidden: boolean) => {
     if (consoleHidden !== state.consoleHidden) set({ consoleHidden });
   },
