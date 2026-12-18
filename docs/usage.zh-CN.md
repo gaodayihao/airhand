@@ -6,6 +6,8 @@
 
 双击运行（Windows 要先安装，见 [Windows 安装版](#windows-安装版)），打开的是 Airhand 的**主窗口**，同时右下角（macOS 是屏幕顶部的菜单栏，Linux 是顶栏 / 任务栏的状态区）出现托盘图标：灰色表示没连上服务器，彩色表示已连接。关掉主窗口之后 Airhand 一直在托盘里运行，本机照样能被控制；开机（登录时）自动启动的 Airhand 只在托盘里，不打开窗口。Airhand 已经在运行时再打开一次，就是把主窗口拿出来。
 
+调整主窗口大小后，从托盘重新打开或重启 Airhand 时会恢复上次的大小。最大化、最小化和全屏不会覆盖普通窗口的大小。
+
 桌面版**主页**的“本机”区域显示别人连接这台电脑所需的信息。要连接其他设备，见[控制端](#控制端)。
 
 配对码默认隐藏。点眼睛图标查看，30 秒后或窗口失去焦点时自动隐藏。也可以直接点复制图标。只向信任的人提供这两个码。
@@ -133,6 +135,8 @@ Airhand 要保存的东西都在一个 `config.toml` 里（里面有注释）。
 | Windows | 安装目录：`C:\Program Files\Airhand\config.toml`，仅为我安装时是 `%LOCALAPPDATA%\Programs\Airhand\config.toml`（没有安装的调试构建在程序旁边） |
 | macOS | `~/Library/Application Support/app.airhand.client/config.toml` |
 | Linux | `$XDG_CONFIG_HOME/airhand/config.toml`，默认 `~/.config/airhand/config.toml` |
+
+主窗口大小（`window-size.json`）和主页背景（`wallpaper`）按用户保存：Windows 在 `%LOCALAPPDATA%\app.airhand.client\`，macOS 和 Linux 与 `config.toml` 同目录。恢复默认背景会删除 `wallpaper` 文件。
 
 | 键 | 说明 |
 |---|---|

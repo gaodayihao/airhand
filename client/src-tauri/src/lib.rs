@@ -11,7 +11,7 @@
 //! * macOS 的登录时自动启动是系统的登录项（见 [`login_item`]），第一次从"应用程序"文件夹运行时默认打开；
 //! * 配置和数据只有一个 `config.toml`（见 [`config`]）：服务器设置、本机的控制码、控制台的"我的设备"
 //!   （见 [`devices`]）。Windows 在安装目录，macOS 在 `~/Library/Application Support/app.airhand.client/`，
-//!   Linux 在 `~/.config/airhand/`；被删掉了会自动重新生成。其余运行时产生的文件退出时删除（见 [`ephemeral`]）；
+//!   Linux 在 `~/.config/airhand/`；被删掉了会自动重新生成。主窗口大小单独存放，临时文件退出时删除（见 [`ephemeral`]）；
 //! * 界面支持中文 / 英文，默认跟随系统语言，选过的记在 `config.toml` 里（见 [`i18n`]）；
 //! * macOS 可以在远程控制时暂停 AWDL（隔空投送等用的 Wi-Fi 直连），走 Wi-Fi 时不再周期性地卡顿（见 `awdl`）；
 //! * 自动检查更新（GitHub Releases，正式版 / 预发布版两个通道），托盘菜单、控制台里一键更新（见 [`update`]）。
@@ -46,6 +46,11 @@ mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
 mod update;
+<<<<<<< HEAD
+=======
+mod wallpaper;
+mod window_size;
+>>>>>>> dbc65ca (fix(client): remember the main window size across reopens and restarts (#318))
 #[cfg(windows)]
 mod winsvc;
 
@@ -79,6 +84,7 @@ pub struct AppState {
     hub: StatusHub,
     services: Mutex<Services>,
     console_opening: AtomicBool,
+    console_size: std::sync::OnceLock<Mutex<window_size::WindowSize>>,
     webview_dirs: Mutex<Vec<PathBuf>>,
     /// Windows 安装版：被控端在系统服务里运行（托盘只负责显示和操作）
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -205,6 +211,19 @@ impl Hosting {
 
 // ───────────────────────────── 控制台 ─────────────────────────────
 
+/// 控制台按登录用户保存的文件。Windows 为所有用户安装时，config.toml 由服务维护，且所有账户共用。
+fn user_file(_app: &AppHandle, name: &str) -> Result<PathBuf, Problem> {
+    #[cfg(windows)]
+    {
+        let dir = _app.path().app_local_data_dir().map_err(Problem::failed)?;
+        Ok(dir.join(name))
+    }
+    #[cfg(not(windows))]
+    config::path()
+        .map(|p| p.with_file_name(name))
+        .ok_or_else(|| Problem::failed("no configuration directory"))
+}
+
 /// 启停控制端服务（不涉及窗口）。被控端不受影响：它一直运行（本进程里，或者 Windows 安装版的系统服务里），
 /// 控制台开着时本机照样能被控制——以前 macOS / Linux 上打开控制台时被控端停下，忘了关控制台本机就连不上了
 fn set_console_service(app: &AppHandle, on: bool) {
@@ -286,6 +305,8 @@ fn show_console_window(app: &AppHandle) {
     // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
+        let size = window_size::initial(&app);
+        let min = window_size::MIN.cast::<f64>();
         let builder =
             WebviewWindowBuilder::new(&app, CONSOLE, WebviewUrl::App("index.html".into()))
                 // 把对方的一个显示器放到单独的窗口里（见 popout）
@@ -311,8 +332,9 @@ fn show_console_window(app: &AppHandle) {
                 theme.code(),
                 thumb_style
             ))
-            .inner_size(1240.0, 820.0)
-            .min_inner_size(780.0, 540.0)
+            .inner_size(size.width, size.height)
+            .min_inner_size(min.width, min.height)
+            .prevent_overflow()
             .center()
             .incognito(true)
             .disable_drag_drop_handler()
@@ -469,6 +491,8 @@ fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
 }
 
 fn on_console_destroyed(app: &AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || window_size::save(&handle));
     // 关掉控制台：控制端服务和它的会话停下。被控端照常运行
     set_console_service(app, false);
     // 弹出窗口里的画面是控制台画的，控制台没了它们也就没用了
@@ -1075,7 +1099,7 @@ fn set_fullscreen(window: tauri::WebviewWindow, on: bool) -> Result<(), Problem>
 
 /// 控制台窗口是不是全屏（包括 macOS 上自己铺满屏幕的全屏，见 [`fullscreen`]）
 #[tauri::command]
-fn window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, Problem> {
+fn window_fullscreen(window: tauri::Window) -> Result<bool, Problem> {
     fullscreen::is_on(&window).map_err(Problem::failed)
 }
 
@@ -1378,6 +1402,7 @@ pub fn run() {
             hub: hub.clone(),
             services: Mutex::default(),
             console_opening: AtomicBool::new(false),
+            console_size: Default::default(),
             webview_dirs: Mutex::default(),
             service_mode,
             console: Default::default(),
@@ -1529,6 +1554,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
+            WindowEvent::Resized(size) => {
+                if window.label() == CONSOLE {
+                    window_size::resized(window, *size);
+                }
+            }
             WindowEvent::Destroyed => {
                 keyboard_hook::on_window_destroyed(window);
                 if window.label() == CONSOLE {
@@ -1587,6 +1617,8 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => open_console(app),
         RunEvent::Exit => {
+            // 直接退出时主窗口可能还开着，不能等 Destroyed 的后台任务。
+            window_size::save(app);
             EXITING.store(true, Ordering::Release);
             keyboard_hook::shutdown();
             transfer_hud::shutdown();

@@ -6,6 +6,8 @@
 
 Double-click to run (on Windows install it first, see [Windows installation](#windows-installation)). Airhand's **main window** opens, and a tray icon appears in the bottom-right corner (on macOS in the menu bar at the top of the screen, on Linux in the top bar / panel status area). Grey means not connected to the server, coloured means connected. Closing the main window keeps Airhand running in the tray, so the computer can still be controlled; when Airhand starts with Windows (or at sign-in) it only goes to the tray, without opening the window. Opening Airhand again while it's running brings the main window back.
 
+When you reopen the main window from the tray or restart Airhand, it returns to the last size you set. Maximizing, minimizing or going full screen doesn't change the saved size.
+
 On the desktop **Home** page, **This device** shows the details needed to connect to this computer. To connect to another device, see [Controller](#controller).
 
 The pairing code is hidden by default. Click the eye to reveal it for 30 seconds or until the window loses focus. You can also copy it without revealing it. Only share these codes with someone you trust.
@@ -133,6 +135,8 @@ Everything Airhand saves is in one `config.toml` (with comments). Settings → A
 | Windows | The install directory: `C:\Program Files\Airhand\config.toml`, or `%LOCALAPPDATA%\Programs\Airhand\config.toml` when installed just for you (next to the program for debug builds that aren't installed) |
 | macOS | `~/Library/Application Support/app.airhand.client/config.toml` |
 | Linux | `$XDG_CONFIG_HOME/airhand/config.toml`, by default `~/.config/airhand/config.toml` |
+
+The main window size (`window-size.json`) and Home wallpaper (`wallpaper`) are saved per user under `%LOCALAPPDATA%\app.airhand.client\` on Windows or alongside `config.toml` on macOS and Linux. Resetting the wallpaper deletes the `wallpaper` file.
 
 | Key | Description |
 |---|---|
