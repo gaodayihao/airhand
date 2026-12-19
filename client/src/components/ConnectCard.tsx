@@ -26,6 +26,7 @@ import {
   IconTerminal,
   IconWarn,
 } from "./Icons";
+import { ExtensionPositionPicker } from "./ExtensionPositionPicker";
 
 const MODES = [
   ["desktop", IconMonitor],
@@ -131,7 +132,7 @@ function ResolutionFields() {
 
 export function ConnectCard() {
   const t = useT();
-  const { code, preset, mode, pairing, busy, error } = useStore((s) => s.draft);
+  const { code, preset, mode, pairing, busy, error, resolution } = useStore((s) => s.draft);
   const terminal = mode === "terminal";
   const files = mode === "files";
   const application = mode === "application";
@@ -293,7 +294,11 @@ export function ConnectCard() {
           </div>
         )}
 
-        {mode === "extension" && <ResolutionFields />}
+        {mode === "extension" && <>
+          <ResolutionFields />
+          <ExtensionPositionPicker value={resolution.position} disabled={busy}
+            onChange={(position) => store.patchDraft({ resolution: { ...resolution, position } })} />
+        </>}
         {files ? (
           <div className="terminal-explainer"><IconInfo size={17} /><p>{t("connect.filesTip")}</p></div>
         ) : terminal ? (

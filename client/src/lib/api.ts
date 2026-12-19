@@ -401,6 +401,8 @@ export interface SessionInfo {
 }
 
 export interface ExtensionResolution { width: number; height: number }
+export const EXTENSION_POSITIONS = ["left", "right", "above", "below"] as const;
+export type ExtensionPosition = typeof EXTENSION_POSITIONS[number];
 
 export interface VirtualDisplaySettings extends ExtensionResolution {
   /** 0 = match host, 1 = Windows recommended, otherwise a percentage. */
@@ -453,6 +455,7 @@ export interface ConnectOptions {
   extension?: ExtensionResolution;
   /** 连接路径偏好（自动 / 优先锁定直连 / 强制中继） */
   pathMode?: PathMode;
+  extensionPosition?: ExtensionPosition;
 }
 
 /** 连接路径偏好（airhand_proto::session::PathMode） */
@@ -753,7 +756,7 @@ export type SessionEvent =
   /** 被控端有没有静音着（会话开始时、控制端改了静音设置之后）；detail：做不到的原因（英文技术信息） */
   | { type: "securityState"; hostMuted: boolean; detail: string | null }
   | { type: "viewOnly"; on: boolean; locked: boolean }
-  | { type: "extension"; state: ExtensionState; landscape?: boolean; shared?: boolean }
+  | { type: "extension"; state: ExtensionState; landscape?: boolean; shared?: boolean; position?: ExtensionPosition }
   /** 被控端能不能接本机的手柄：会话开始时一次，之后有变化再来；对方不能接（手机、版本旧）时没有。detail：出错时的技术信息 */
   | { type: "gamepad"; state: GamepadSupport; detail: string | null }
   /** 游戏让第 pad 个手柄震动：大马达、小马达 0-255，照着震到下一次；都是 0 是停下 */
@@ -836,6 +839,7 @@ export type Command =
   | { cmd: "audio"; sid: number; enabled: boolean }
   | { cmd: "viewOnly"; sid: number; on: boolean }
   | { cmd: "orientExtension"; sid: number; landscape: boolean }
+  | { cmd: "positionExtension"; sid: number; position: ExtensionPosition }
   | { cmd: "virtualDisplay"; sid: number; settings: VirtualDisplaySettings }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }

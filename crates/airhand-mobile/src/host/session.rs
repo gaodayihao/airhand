@@ -285,6 +285,7 @@ impl Platform for Phone {
             | Request::SecurityConfig { .. }
             | Request::Extend(_)
             | Request::OrientExtension(_)
+            | Request::PositionExtension(_)
             | Request::VirtualDisplay(_) => {}
             // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
             Request::Terminal(_) => {}
@@ -507,6 +508,7 @@ mod tests {
                 mode: airhand_proto::handshake::SessionMode::ViewOnly,
                 file_transfer: false,
                 path_mode: Default::default(),
+                extension_position: None,
             },
         ));
         let lists = |host: &Host| -> Vec<serde_json::Value> {

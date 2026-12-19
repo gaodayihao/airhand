@@ -49,6 +49,7 @@ import { Popover } from "./Popover";
 import { QualityPanel } from "./QualityPanel";
 import { SecurityPanel } from "./SecurityPanel";
 import { VirtualDisplayPanel } from "./VirtualDisplayPanel";
+import { ExtensionPositionPicker } from "./ExtensionPositionPicker";
 
 export type ControlSub = "displays" | "virtualDisplay" | "quality" | "window" | "sound" | "peripherals" | "tools" | "security";
 
@@ -438,6 +439,13 @@ function DisplaysPanel({ s, onClose, onToast }: { s: RemoteSession; onClose: () 
     <div className="cc-list display-menu">
       {s.extension && (
         <>
+          {s.extensionPositionSupported && (
+            <ExtensionPositionPicker
+              value={s.extension.position}
+              disabled={s.state !== "live" || s.extensionState !== "on" || s.extensionShared}
+              onChange={(position) => s.setExtensionPosition(position)}
+            />
+          )}
           {s.extensionRotatable ? ORIENTATIONS.map((mode) => (
             <button
               key={mode}

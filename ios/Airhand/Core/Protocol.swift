@@ -83,7 +83,10 @@ enum Commands {
                        "pairing": pairing ?? NSNull(), "settings": settings.json, "audio": audio, "privacy": privacy]
         if terminal { c["terminal"] = true }
         if viewOnly { c["viewOnly"] = true }
-        if let size = extensionSize { c["extension"] = ["width": size.width, "height": size.height] }
+        if let size = extensionSize {
+            c["extension"] = ["width": size.width, "height": size.height]
+            c["extensionPosition"] = size.position.rawValue
+        }
         if pathMode != "auto" { c["pathMode"] = pathMode }
         return c
     }
@@ -101,6 +104,9 @@ enum Commands {
     static func extend(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("extend", sid); c["on"] = on; return c }
     static func orientExtension(_ sid: UInt32, _ landscape: Bool) -> JSON {
         var c = cmd("orientExtension", sid); c["landscape"] = landscape; return c
+    }
+    static func positionExtension(_ sid: UInt32, _ position: ExtensionPosition) -> JSON {
+        var c = cmd("positionExtension", sid); c["position"] = position.rawValue; return c
     }
     static func virtualDisplay(_ sid: UInt32, _ size: ExtensionResolution, _ scale: Int) -> JSON {
         var c = cmd("virtualDisplay", sid)

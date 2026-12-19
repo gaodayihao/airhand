@@ -94,7 +94,7 @@ use crate::wire::{read_msg, write_msg};
 use airhand_proto::files::FileMsg;
 use airhand_proto::framing;
 use airhand_proto::handshake::{
-    ControllerIntro, DeviceAction, PublicKey, SEAL_OVERHEAD, SessionMode,
+    ControllerIntro, DeviceAction, ExtensionPosition, PublicKey, SEAL_OVERHEAD, SessionMode,
 };
 use airhand_proto::media;
 use airhand_proto::session::{
@@ -273,6 +273,10 @@ pub enum Command {
     OrientExtension {
         sid: u32,
         landscape: bool,
+    },
+    PositionExtension {
+        sid: u32,
+        position: ExtensionPosition,
     },
     VirtualDisplay {
         sid: u32,
@@ -541,6 +545,7 @@ impl Command {
             | Command::Privacy { sid, .. }
             | Command::Extend { sid, .. }
             | Command::OrientExtension { sid, .. }
+            | Command::PositionExtension { sid, .. }
             | Command::VirtualDisplay { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
@@ -618,6 +623,8 @@ pub struct ConnectOptions {
     /// 连接路径偏好（自动 / 优先锁定直连 / 强制中继）
     #[serde(default)]
     pub path_mode: PathMode,
+    #[serde(default)]
+    pub extension_position: Option<ExtensionPosition>,
 }
 
 #[derive(Clone)]
@@ -798,6 +805,7 @@ impl ControllerService {
                 if !size.valid() {
                     return Err(Problem::failed("invalid extension resolution"));
                 }
+                intro.extension_position = opts.extension_position;
                 SessionMode::Extension(size)
             }
             _ => return Err(Problem::failed("conflicting session modes")),
@@ -1110,6 +1118,9 @@ impl ControllerService {
             Command::Extend { sid, on } => (sid, ControllerMsg::Extend { on }),
             Command::OrientExtension { sid, landscape } => {
                 (sid, ControllerMsg::OrientExtension { landscape })
+            }
+            Command::PositionExtension { sid, position } => {
+                (sid, ControllerMsg::PositionExtension(position))
             }
             Command::VirtualDisplay { sid, settings } => {
                 (sid, ControllerMsg::VirtualDisplay(settings))

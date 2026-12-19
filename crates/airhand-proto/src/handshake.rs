@@ -247,6 +247,26 @@ pub struct ControllerIntro {
     /// 开始时连接路径偏好（自动 / 优先锁定直连 / 强制中继；之后的变化是 `ControllerMsg::PathMode`）
     #[cbor(n(14), skip_if = "crate::session::PathMode::is_auto", default)]
     pub path_mode: crate::session::PathMode,
+    /// 独立扩展屏相对本机桌面的位置。单独追加（index 15），避免与 fork 的 8..=14 冲突。
+    #[cbor(n(15), skip_if = "Option::is_none", default)]
+    pub extension_position: Option<ExtensionPosition>,
+}
+
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[cbor(index_only)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionPosition {
+    #[default]
+    #[n(0)]
+    Right,
+    #[n(1)]
+    Left,
+    #[n(2)]
+    Above,
+    #[n(3)]
+    Below,
 }
 
 /// 扩展屏的实际像素数，与视频编码的短边上限无关。允许竖屏，最多一块 8K 屏。

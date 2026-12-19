@@ -180,6 +180,7 @@ import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.QualityControls
+import app.airhand.android.ui.phone.ExtensionPositionPicker
 import app.airhand.android.ui.phone.wheelModeDesc
 import app.airhand.android.ui.phone.wheelModeName
 import app.airhand.android.ui.screenResolution
@@ -1512,27 +1513,37 @@ private fun MainMenu(
             }
         }
     }
-    extension?.takeIf { it.state == ExtensionState.ON && it.size.width != it.size.height }?.let { display ->
-        Spacer(Modifier.height(8.dp))
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-        ) {
-            if (display.canRotate) {
-                DrawerToggleItem(
-                    icon = Icons.Outlined.StayCurrentLandscape,
-                    title = stringResource(R.string.extension_auto),
-                    checked = display.size.follow,
-                    onToggle = session::followExtension,
-                )
-            } else {
-                Text(
-                    stringResource(if (display.shared) R.string.extension_shared else R.string.extension_update),
-                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+    extension?.takeIf { it.state == ExtensionState.ON }?.let { display ->
+        if (display.positionSupported) {
+            ExtensionPositionPicker(
+                display.size.position,
+                display.canMove,
+                Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                session::positionExtension,
+            )
+        }
+        if (display.size.width != display.size.height) {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            ) {
+                if (display.canRotate) {
+                    DrawerToggleItem(
+                        icon = Icons.Outlined.StayCurrentLandscape,
+                        title = stringResource(R.string.extension_auto),
+                        checked = display.size.follow,
+                        onToggle = session::followExtension,
+                    )
+                } else {
+                    Text(
+                        stringResource(if (display.shared) R.string.extension_shared else R.string.extension_update),
+                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }

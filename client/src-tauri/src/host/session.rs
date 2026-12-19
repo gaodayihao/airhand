@@ -24,7 +24,7 @@ use airhand_link::host::{
     resolve_view, serve,
 };
 use airhand_proto::MAX_STREAMS;
-use airhand_proto::handshake::{ExtensionResolution, SessionMode};
+use airhand_proto::handshake::{ExtensionPosition, ExtensionResolution, SessionMode};
 use airhand_proto::session::{
     ByeReason, DisplayInfo, ExtensionState, HostHello, HostMsg, InputEvent, MicState, Notice,
     PrivacyMode, QualitySettings, StreamView, stricter_short,
@@ -507,7 +507,12 @@ struct Desktop {
     overlay_changes: watch::Receiver<u64>,
     /// 会话结束时告诉防窥门面：它开的遮罩接着开着，直到远程控制结束
     _privacy_guard: privacy::SessionGuard,
-    extension_sent: Option<(ExtensionState, Option<bool>, bool)>,
+    extension_sent: Option<(
+        ExtensionState,
+        Option<bool>,
+        bool,
+        Option<ExtensionPosition>,
+    )>,
     #[cfg(windows)]
     virtual_sent: Option<airhand_proto::session::VirtualDisplayStatus>,
     extended_view: ExtendedView,
@@ -779,13 +784,17 @@ impl Desktop {
                 .extension
                 .filter(|s| s.width != s.height)
                 .map(|s| s.width > s.height);
-            let shared = landscape.is_some() && self.screens.extension_shared();
-            let status = (state, landscape, shared);
+            let (shared, position) = self
+                .extension
+                .map(|_| self.screens.extension_details())
+                .unwrap_or_default();
+            let status = (state, landscape, shared, position);
             if self.extension_sent != Some(status) {
                 self.out.send(&HostMsg::Extension {
                     state,
                     landscape,
                     shared,
+                    position,
                 })?;
                 self.extension_sent = Some(status);
             }
@@ -1298,6 +1307,11 @@ impl Platform for Desktop {
     /// 控制端确认了握手：是真的在连（重放的握手消息走不到这里），这时才在托盘里显示它、
     /// 打开它在握手里要的防窥模式（断线重连时接着开着，见 [`virtual_display`]）
     fn confirmed(&mut self) {
+        let position = self
+            .identity
+            .as_ref()
+            .and_then(|(_, _, a)| a.extension_position)
+            .unwrap_or_default();
         #[cfg(target_os = "linux")]
         let controller = self.identity.as_ref().map(|(_, _, a)| a.key);
         if let Some((gate, ip, admitted)) = self.identity.take() {
@@ -1333,7 +1347,10 @@ impl Platform for Desktop {
             }
         }
         if let Some(size) = self.extension {
-            self.screens.set_extension(true, Some(size));
+            self.screens.set_extension(
+                true,
+                Some(virtual_display::ExtensionLayout { size, position }),
+            );
         }
         #[cfg(target_os = "macos")]
         {
@@ -1477,6 +1494,11 @@ impl Platform for Desktop {
                     // 即便显示器编号不变也要停掉旧采集、释放输入。等新尺寸枚举到后再开。
                     self.apply_view(Vec::new()).await;
                     self.refresh_displays().await?;
+                }
+            }
+            Request::PositionExtension(position) => {
+                if self.extension.is_some() && !self.view_only && self.identity.is_none() {
+                    self.screens.position_extension(position);
                 }
             }
             Request::VirtualDisplay(_settings) => {

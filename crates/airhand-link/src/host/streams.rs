@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use airhand_proto::datagram;
 use airhand_proto::framing;
-use airhand_proto::handshake::{Confirm, PublicKey, SessionMode};
+use airhand_proto::handshake::{Confirm, ExtensionPosition, PublicKey, SessionMode};
 use airhand_proto::session::{
     ControllerDatagram, ControllerMsg, DirectOffer, HostDatagram, InputEvent, MAX_CLIPBOARD_TEXT,
     PathMode, PrivacyMode, QualitySettings, StreamView, sanitize_privacy_preset,
@@ -287,6 +287,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         },
         ControllerMsg::Extend { on } => Request::Extend(on),
         ControllerMsg::OrientExtension { landscape } => Request::OrientExtension(landscape),
+        ControllerMsg::PositionExtension(position) => Request::PositionExtension(position),
         ControllerMsg::VirtualDisplay(settings) => {
             if !settings.valid() {
                 return None;
@@ -379,6 +380,7 @@ pub struct Admitted {
     pub file_transfer: bool,
     /// 开始时连接路径偏好（自动 / 优先锁定直连 / 强制中继）
     pub path_mode: PathMode,
+    pub extension_position: Option<ExtensionPosition>,
 }
 
 impl HostStreams {
@@ -428,6 +430,7 @@ impl HostStreams {
             mode: r.intro.mode,
             file_transfer: r.intro.file_transfer,
             path_mode: r.intro.path_mode.or_auto(),
+            extension_position: r.intro.extension_position,
         };
         info!(
             session_id,
@@ -925,6 +928,10 @@ mod tests {
         assert_eq!(
             request(ControllerMsg::OrientExtension { landscape: false }),
             Some(Request::OrientExtension(false))
+        );
+        assert_eq!(
+            request(ControllerMsg::PositionExtension(ExtensionPosition::Above)),
+            Some(Request::PositionExtension(ExtensionPosition::Above))
         );
         let settings = airhand_proto::session::VirtualDisplaySettings {
             scale: 1,

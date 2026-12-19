@@ -154,9 +154,10 @@
 //!
 //! # 无线扩展屏
 //!
-//! 独立扩展屏会话在握手里指定分辨率，确认后再建屏，只有独立屏就绪才采集。支持的被控端在 Hello 后用
+//! 独立扩展屏会话在握手里指定分辨率和位置，确认后再建屏，只有独立屏就绪才采集。支持的被控端在 Hello 后用
 //! [`HostMsg::Extension`] 报告本会话的状态。报告了方向的独占扩展屏就绪后可用 [`ControllerMsg::OrientExtension`]
-//! 切换横竖屏，不改变长短边的像素数。旧控制端在普通桌面会话里用 [`ControllerMsg::Extend`]
+//! 切换横竖屏，不改变长短边的像素数。报告了位置时可用 [`ControllerMsg::PositionExtension`] 移到桌面的另一侧。
+//! 旧控制端在普通桌面会话里用 [`ControllerMsg::Extend`]
 //! 申请一块独立的桌面，开好后被控端自动切过去（照常发 [`HostMsg::Displays`]），把本机鼠标画进画面。
 //! 关闭时回到原来的视图，最后一个使用它的会话关闭或离开就撤屏。防窥优先，不能用扩展屏解除防窥。
 //!
@@ -306,9 +307,12 @@ pub enum HostMsg {
         /// 当前请求的方向，切换时随 starting 确认。旧版本、普通桌面和正方形屏幕省略。
         #[n(1)]
         landscape: Option<bool>,
-        /// 共用期间不能切换方向。
+        /// 共用期间不能切换方向或位置。
         #[cbor(n(2), skip_if = "is_false")]
         shared: bool,
+        /// 独立扩展屏的位置；省略表示不支持调整位置。
+        #[n(3)]
+        position: Option<crate::handshake::ExtensionPosition>,
     },
     /// 应用会话：选择时是可选窗口列表，选中后只报告该窗口。first_seq 是该窗口的首帧序号，
     /// 控制和视频通道独立到达，换窗口时不能把上一窗口的在途帧显示在新窗口里。
@@ -1148,6 +1152,9 @@ pub enum ControllerMsg {
     /// 切换媒体连接路径模式（自动 / 优先锁定直连 / 强制中继），会话中实时生效
     #[n(103)]
     PathMode(#[n(0)] PathMode),
+    /// 只在独占的独立扩展屏报告了位置后发送。不会移动物理屏。
+    #[n(23)]
+    PositionExtension(#[n(0)] crate::handshake::ExtensionPosition),
 }
 
 impl std::fmt::Debug for ControllerMsg {
@@ -1185,6 +1192,7 @@ impl std::fmt::Debug for ControllerMsg {
                 .debug_struct("OrientExtension")
                 .field("landscape", landscape)
                 .finish(),
+            Self::PositionExtension(pos) => f.debug_tuple("PositionExtension").field(pos).finish(),
             Self::VirtualDisplay(settings) => {
                 f.debug_tuple("VirtualDisplay").field(settings).finish()
             }
@@ -1231,6 +1239,7 @@ impl ControllerMsg {
             | Self::Privacy { .. }
             | Self::Extend { .. }
             | Self::OrientExtension { .. }
+            | Self::PositionExtension(_)
             | Self::VirtualDisplay(_)
             | Self::Terminal(_)
             | Self::Unlock { .. }

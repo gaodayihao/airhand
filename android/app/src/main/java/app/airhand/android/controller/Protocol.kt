@@ -1,6 +1,7 @@
 package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
+import app.airhand.android.core.ExtensionPosition
 import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.PrivacyMode
@@ -182,7 +183,10 @@ object Commands {
             if (terminal) put("terminal", true)
             if (fileTransfer) put("fileTransfer", true)
             if (viewOnly) put("viewOnly", true)
-            if (extension != null) put("extension", JSONObject().put("width", extension.width).put("height", extension.height))
+            if (extension != null) {
+                put("extension", JSONObject().put("width", extension.width).put("height", extension.height))
+                put("extensionPosition", extension.position.wire)
+            }
         }
 
     /** 连接选项（`ConnectOptions`） */
@@ -221,6 +225,8 @@ object Commands {
     fun viewOnly(sid: Int, on: Boolean): JSONObject = cmd("viewOnly", sid).put("on", on)
     fun extend(sid: Int, on: Boolean): JSONObject = cmd("extend", sid).put("on", on)
     fun orientExtension(sid: Int, landscape: Boolean): JSONObject = cmd("orientExtension", sid).put("landscape", landscape)
+    fun positionExtension(sid: Int, position: ExtensionPosition): JSONObject =
+        cmd("positionExtension", sid).put("position", position.wire)
     fun virtualDisplay(sid: Int, size: ExtensionResolution, scale: Int): JSONObject =
         cmd("virtualDisplay", sid).put("settings", JSONObject()
             .put("width", size.width).put("height", size.height).put("follow", size.follow).put("scale", scale))

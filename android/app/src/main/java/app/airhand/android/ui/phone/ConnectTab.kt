@@ -39,7 +39,6 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.RestartAlt
@@ -112,6 +111,7 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.RemoteSession.Mode
 import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.Code
+import app.airhand.android.core.ExtensionPosition
 import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
@@ -1441,6 +1441,37 @@ private fun ResolutionPresets(
                     },
                     onClick = { open = false; onSelect(size) },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ExtensionPositionPicker(
+    position: ExtensionPosition,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onChange: (ExtensionPosition) -> Unit,
+) {
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val columns = if (maxWidth >= 248.dp * fontScale) 4 else 2
+        Column(Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.extension_position), style = MaterialTheme.typography.labelLarge)
+            for (row in ExtensionPosition.entries.chunked(columns)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (side in row) {
+                        val label = when (side) {
+                            ExtensionPosition.LEFT -> R.string.extension_left
+                            ExtensionPosition.RIGHT -> R.string.extension_right
+                            ExtensionPosition.ABOVE -> R.string.extension_above
+                            ExtensionPosition.BELOW -> R.string.extension_below
+                        }
+                        ModeButton(position == side, enabled, { onChange(side) }, Modifier.weight(1f)) {
+                            Text(stringResource(label), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        }
+                    }
+                }
             }
         }
     }

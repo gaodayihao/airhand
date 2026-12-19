@@ -23,6 +23,22 @@ struct ExtensionOrientationPicker: View {
     }
 }
 
+struct ExtensionPositionPicker: View {
+    @Binding var selection: ExtensionPosition
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L.t("extension_position")).font(.subheadline.weight(.medium))
+            Picker(L.t("extension_position"), selection: $selection) {
+                ForEach(ExtensionPosition.allCases, id: \.self) { side in
+                    Text(L.t("extension_\(side.rawValue)")).tag(side)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+}
+
 /// 首页（远程）：输入 6 位控制码，或者从“我的设备”里点一下就连
 struct ConnectView: View {
     @Bindable var app: AppModel
@@ -34,6 +50,7 @@ struct ConnectView: View {
     @State private var closingTerminal: TerminalSession?
     @State private var matchScreen = true
     @State private var localOrientation = ExtensionOrientation.follow
+    @State private var position = ExtensionPosition.right
     @State private var measuredScreen: ExtensionResolution?
     @State private var followCustom = false
     @State private var width = ""
@@ -245,6 +262,7 @@ struct ConnectView: View {
                     else { setCustom(size.selecting(mode, screen: screen)) }
                 }))
             }
+            ExtensionPositionPicker(selection: $position)
             Text(L.t(sizeError ? "extension_invalid" : "extension_off"))
                 .font(.footnote).foregroundStyle(sizeError ? Theme.bad : Theme.sub)
         }
@@ -369,7 +387,8 @@ struct ConnectView: View {
 
     private func openDevice(_ code: String) {
         if app.settings.preferExtension {
-            let size = chosenSize(screenResolution)
+            var size = chosenSize(screenResolution)
+            size.position = position
             guard size.valid else { sizeError = true; return }
             app.connect(code: code, extensionSize: size)
         } else {
