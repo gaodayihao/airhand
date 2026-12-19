@@ -13,7 +13,8 @@ function playback(t: TestContext, initiallySilent = false) {
     callbacks: any;
     silent = initiallySilent;
     constructor(callbacks: any) { this.callbacks = callbacks; decoders.push(this); }
-    configure() {}
+    configure(config: VideoDecoderConfig) { this.config = config; }
+    config?: VideoDecoderConfig;
     close() { this.state = "closed"; }
     decode({ timestamp }: EncodedVideoChunk) {
       if (!this.silent) this.callbacks.output({ timestamp, displayWidth: 64, displayHeight: 64, close() {} });
@@ -108,6 +109,31 @@ test("解码器已裁剪、按比例显示、画面小于包头或不是普通 A
   original({ codedHeight: 680, displayHeight: 680, visibleRect: { x: 0, y: 0, width: 1920, height: 680 } });
   configure("h265");
   original();
+});
+
+test("切换真彩重建解码器，拒绝降采样输出并能切回普通 AV1", (t) => {
+  const { players, push, decoders, keys, unsupported, drawn } = playback(t, true);
+  push(0, 1, true);
+  const high = (seq: number) => players[0].push({
+    stream: 0, seq, key: true, codec: "av1High", width: 64, height: 64, captureUs: 0,
+  }, new Uint8Array(1));
+  high(2);
+  assert.equal(decoders[0].state, "closed");
+  assert.equal(decoders[1].config.codec, "av01.1.13M.08.0.000.01.01.01.0");
+  assert.equal(decoders[1].config.hardwareAcceleration, "prefer-software");
+  let closed = 0;
+  const output = (format: string) => decoders[1].callbacks.output({
+    timestamp: 2000, displayWidth: 64, displayHeight: 64, format, close() { closed++; },
+  });
+  output("I444");
+  assert.equal(drawn[0], 1);
+  output("NV12");
+  assert.equal(closed, 1);
+  assert.equal(drawn[0], 1);
+  assert.deepEqual(unsupported, [0]);
+  assert.deepEqual(keys, [0]);
+  push(0, 3, true);
+  assert.equal(decoders[2].config.codec, "av01.0.13M.08");
 });
 
 test("多屏：静止不催帧；恢复送帧后解码器没有输出，只重置卡住的那一路", (t) => {
