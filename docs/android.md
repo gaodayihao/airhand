@@ -45,6 +45,8 @@ The menu shows the device name, connection details and safety code. Keyboard, so
 - **Game controls**: game keys and gamepads for computers; **On-screen keys** for phones
 - **Gestures**
 
+**Typing in VMware Workstation**: click inside the VM to give it keyboard focus. When the Windows host recognizes the guest console, it automatically converts text from the phone keyboard and **Type it in** to keystrokes. For text that requires an input method, such as Chinese, copy it on the phone, choose **Input → Clipboard → Send to the remote clipboard**, then paste inside the VM (usually `Ctrl+Shift+V` in GNOME Terminal). This requires [VMware clipboard sharing](limitations.md#windows).
+
 Portrait or landscape: by default the screen follows how you hold the phone (the orientation sensor, even with the system's auto-rotate off); with "Auto-rotate screen" off in Settings it follows the remote picture (landscape for computers, portrait for a phone held upright). The menu can switch to the other orientation, which then stays for the rest of the connection. **Extend display** uses its own orientation setting on the connection page or in the session menu.
 
 **Files**: files copied on the other side go on the phone's clipboard, so you can paste them in other apps, and the notification can "Save to Downloads" (the only way for folders). To send files from the phone, use **Share → Send to the other device** in a file manager or the gallery, then paste on the other side (this also works while the phone shares its screen: they go to the device controlling it). Copying only sends a list; the contents travel when you paste (see [Usage → Copying and pasting files](usage.md#copying-and-pasting-files)).

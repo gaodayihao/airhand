@@ -3,6 +3,7 @@
 //! 每个会话已有自己的注入线程（见 `thread`）。共用一套设备和按键计数，在同一把锁下按顺序交给
 //! USB 或 SendInput，不再另排一个取消不了的输入队列。按下时选定路径，松开时仍走原路。
 
+mod text;
 mod usb;
 mod window;
 pub(super) use window::WindowInput;
@@ -23,7 +24,7 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
     MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
@@ -382,13 +383,10 @@ impl WinInjector {
                         ));
                     }
                 }
-                // HID 只能表示物理键；输入法提交的文字不能按某种键盘布局猜成按键。
                 InputEvent::Text { text } => {
-                    for unit in text.encode_utf16() {
-                        self.batch.push(keybd(0, unit, KEYEVENTF_UNICODE));
-                        self.batch
-                            .push(keybd(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
-                    }
+                    // 前面的点击可能改变焦点。先等 USB，再判断文字要发给谁。
+                    wait_usb(shared.device());
+                    text::send(text, shared.held.keys());
                 }
                 InputEvent::ReleaseAll => release(&mut shared, &mut self.own, &mut self.batch),
                 InputEvent::KeyLocks { caps, num } => {
@@ -565,17 +563,42 @@ fn release(shared: &mut Shared, own: &mut HashSet<Control>, batch: &mut Vec<INPU
 
 fn flush(device: Option<&KeyboardMouse>, batch: &mut Vec<INPUT>) {
     if !batch.is_empty() {
-        // 不让文字等软件事件抢在还排着的 USB 按键之前。
-        if let Some(device) = device {
-            device.wait_idle(Duration::from_millis(20));
-        }
-        crate::host::dpi_aware(|| unsafe {
-            SendInput(batch, std::mem::size_of::<INPUT>() as i32);
-        });
+        send(device, batch);
         batch.clear();
     }
 }
 
+fn wait_usb(device: Option<&KeyboardMouse>) {
+    // 不让文字等软件事件抢在还排着的 USB 按键之前。
+    if let Some(device) = device {
+        device.wait_idle(Duration::from_millis(20));
+    }
+}
+
+fn send(device: Option<&KeyboardMouse>, batch: &[INPUT]) -> usize {
+    wait_usb(device);
+    crate::host::dpi_aware(|| unsafe {
+        SendInput(batch, std::mem::size_of::<INPUT>() as i32) as usize
+    })
+}
+
+<<<<<<< HEAD
+=======
+fn wait_usb(device: Option<&KeyboardMouse>) {
+    // 不让文字等软件事件抢在还排着的 USB 按键之前。
+    if let Some(device) = device {
+        device.wait_idle(Duration::from_millis(20));
+    }
+}
+
+fn send(device: Option<&KeyboardMouse>, batch: &[INPUT]) -> usize {
+    wait_usb(device);
+    crate::host::dpi_aware(|| unsafe {
+        SendInput(batch, std::mem::size_of::<INPUT>() as i32) as usize
+    })
+}
+
+>>>>>>> 6682690 (fix(windows,input): send scan codes to focused VMware consoles (#343))
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
