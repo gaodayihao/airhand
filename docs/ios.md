@@ -62,6 +62,14 @@ After zooming in, Airhand asks the remote for a sharper picture once your finger
 
 **[Windows virtual display settings](usage.md#windows-virtual-display-settings)**: in the session menu, choose **Virtual display settings**. For isolation and headless desktops, follow the iPhone or iPad’s orientation, choose a preset or enter a size. Adjust Windows scale separately. Choose the size before enabling isolation when possible. The privacy screen does not switch monitors.
 
+### Virtual mouse
+
+When controlling a computer, turn on **Input → Pointer → Virtual mouse**. **Game → Game controls** has the same switch. You don't need to enable game controls or create a layout.
+
+- Tap the left or right button to click at the pointer. To drag, hold the left button and move the pointer with another finger outside the panel. Release the button to drop.
+- Swipe up or down on the center wheel to scroll in that direction. Drag the top bar to move just the panel.
+- Adjust size and opacity in **Pointer**. The switch, position, size and opacity are saved per computer. The panel is hidden in view-only sessions and when controlling a phone.
+
 ### Game controls
 
 For computers, Menu → **Game controls** overlays buttons and sticks (same as Android): hold buttons (keys, mouse buttons, wheel, combos of up to 3 keys; tap-to-toggle; drag-to-look), WASD / arrow sticks with 8 directions, hysteresis and an edge key (Shift to sprint), floating start; dragging on empty space turns the view when the game hides the cursor. Buttons and sticks can also be those of an on-screen gamepad (an Xbox 360 controller): A B X Y, LB RB, LT RT, Back, Start, the Xbox button, LS RS, the D-pad, and the D-pad or the left / right stick as a stick (sending how far it's pushed). They make up one more gamepad of the device, plugged into the computer like a connected one (see [Gamepads](#gamepads) below), and the iPhone vibrates when the game makes it rumble; the computer must be able to take gamepads. Templates: shooter, skills (MOBA / ARPG), arrow keys, gamepad (Xbox); per-computer on/off and layout. The editor dims the picture with a dot grid; drag to place (snaps to other buttons and the center lines with guides and a tick), pinch to resize, tap to edit, undo, add, layout settings (name, opacity, look sensitivity, haptics).

@@ -145,6 +145,11 @@ fun GamePage(code: String, onEdit: (GameLayout) -> Unit, onClose: () -> Unit) {
         Spacer(Modifier.width(16.dp))
         Switch(checked = on && current != null, enabled = current != null, onCheckedChange = { games.setDevice(code, on = it, layout = current?.id) })
     }
+    // 游戏页只放快捷开关，给方案列表留出空间；大小和不透明度在「鼠标与触控」里调。
+    val mouse = data.mouseFor(code)
+    SwitchRow(stringResource(R.string.virtual_mouse), null, mouse.enabled) {
+        games.setDevice(code, mouse = mouse.copy(enabled = it))
+    }
 
     Text(
         stringResource(R.string.game_layouts),

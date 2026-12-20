@@ -40,6 +40,7 @@ import app.airhand.android.controller.VideoFit
 import app.airhand.android.data.GameLayout
 import app.airhand.android.data.GameStick
 import app.airhand.android.data.ScaleMode
+import app.airhand.android.data.VirtualMouse
 import app.airhand.android.data.WheelMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,6 +80,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         fun onViewport(size: Pair<Int, Int>?)
         fun onInput(events: List<Any>, now: Boolean)
         fun onToggleKeyboard()
+        fun onMouseMoved(mouse: VirtualMouse)
 
         /**
          * 游戏按键里画面上的手柄现在的样子（交给 Gamepads，和接着的手柄一样插到对方电脑上）；null：方案里没有手柄了，拔掉。
@@ -160,7 +162,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             sendDelta(nx * w, ny * h)
         }
 
-        override fun button(button: String, down: Boolean) = host.onInput(listOf(Input.button(button, down)), true)
+        override fun button(button: String, down: Boolean) = game.gestureButton(button, down)
         override fun wheel(dx: Int, dy: Int) = host.onInput(listOf(Input.wheel(dx, dy)), false)
         override fun zoom(factor: Float, fx: Float, fy: Float) = zoomBy(factor, fx, fy)
         override fun pan(dx: Float, dy: Float) = panBy(dx, dy)
@@ -195,6 +197,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         override fun key(code: String, down: Boolean) = host.onInput(listOf(Input.key(code, down)), true)
         override fun button(button: String, down: Boolean) = host.onInput(listOf(Input.button(button, down)), true)
         override fun wheel(dy: Int) = host.onInput(listOf(Input.wheel(0, dy)), true)
+        override fun mouseMoved(mouse: VirtualMouse) = host.onMouseMoved(mouse)
         override fun look(dx: Float, dy: Float) = lookBy(dx, dy)
         override fun pad(state: PadState) = host.onScreenPad(state, game.layout?.haptics != false)
         override fun haptic() {
@@ -203,6 +206,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
         override fun changed() {
             gameLayer.invalidate()
+            gestures.virtualButtonHeld = game.pressed(MousePart.LEFT) || game.pressed(MousePart.RIGHT)
             // 按着鼠标键的按钮（开火、右键转视角）和按着外接鼠标的键一样算（updateRelative）
             if (gameMouse != game.holdsMouse) {
                 gameMouse = game.holdsMouse
@@ -935,7 +939,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             return mouse(e)
         }
         val wasPressing = gestures.pressing
-        if (game.layout != null) split(e) else touch(e)
+        if (game.active) split(e) else touch(e)
         if (gestures.pressing != wasPressing) updateRelative()
         return true
     }
@@ -996,7 +1000,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             }
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
                 val p = pt(e.actionIndex)
-                if (game.up(p.id)) return
+                if (game.up(p.id, p.x, p.y)) return
                 if (freeIds.remove(p.id)) {
                     if (freeIds.isEmpty()) gestures.up(p, t) else gestures.pointerUp(p, freeIds.size, t)
                 }
@@ -1026,12 +1030,13 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
      * 显示游戏按键用的方案；null 收起。换了、收起都先把按着的松开；开 / 关之间正在进行的手势作废
      * （手指不会一半算按钮、一半算手势）
      */
-    fun setGame(layout: GameLayout?) {
-        if ((layout == null) != (game.layout == null)) {
+    fun setGame(layout: GameLayout?, mouse: VirtualMouse?) {
+        if ((layout == null) != (game.layout == null) || (mouse == null) != (game.mouse == null)) {
             gestures.cancel()
             freeIds.clear()
         }
         game.layout = layout
+        game.applyMouse(mouse)
         lookGain = layout?.look ?: 1f
         gestures.lookGain = layout?.look
         updateGestureExclusion()
@@ -1045,12 +1050,15 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
      * 拇指推摇杆时很容易碰到）。系统每条边最多让出 200dp，从下往上算，摇杆一般在下面
      */
     private fun updateGestureExclusion() {
-        val l = game.layout
-        val rects = if (l == null || !gameGeo.ready) emptyList() else l.controls.map { c ->
+        val rects = ArrayList<Rect>()
+        if (gameGeo.ready) game.mouseFrame?.let {
+            rects += Rect(it.left.toInt(), it.top.toInt(), it.right.toInt(), it.bottom.toInt())
+        }
+        if (gameGeo.ready) game.layout?.controls?.forEach { c ->
             val r = gameGeo.radius(c) * (if (c is GameStick) 1.3f else 1.15f)
             val x = gameGeo.cx(c)
             val y = gameGeo.cy(c)
-            Rect((x - r).toInt(), (y - r).toInt(), (x + r).toInt(), (y + r).toInt())
+            rects += Rect((x - r).toInt(), (y - r).toInt(), (x + r).toInt(), (y + r).toInt())
         }
         ViewCompat.setSystemGestureExclusionRects(this, rects)
     }
@@ -1319,6 +1327,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         touchpad.releaseButtons()
         touchpad.reset()
         gestures.cancel()
+        game.releaseAll()
         super.onDetachedFromWindow()
     }
 

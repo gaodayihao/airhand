@@ -175,6 +175,7 @@ import app.airhand.android.data.Settings
 import app.airhand.android.data.SavedShortcut
 import app.airhand.android.data.ShortcutDefaults
 import app.airhand.android.data.TouchMode
+import app.airhand.android.data.VirtualMouse
 import app.airhand.android.data.WheelMode
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
@@ -323,7 +324,9 @@ fun PhoneSession(
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
     val gameLayout = games.layoutFor(session.code)
-    val gameOn = !access.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
+    val controlComputer = !access.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS
+    val gameOn = controlComputer && games.isOn(session.code) && gameLayout != null
+    val mouse = games.mouseFor(session.code)
     var editor by remember { mutableStateOf<LayoutEditor?>(null) }
     LaunchedEffect(editor) { view.editor = editor }
     DisposableEffect(Unit) {
@@ -457,11 +460,13 @@ fun PhoneSession(
 
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
         val live = phase == RemoteSession.Phase.Live && video != null
-        val showGame = gameOn && live && !covered && !inputBar && editor == null
+        val showControls = controlComputer && live && !covered && !inputBar && editor == null
+        val showGame = showControls && gameOn
         val showGameTips = showGame && GAME_TIPS !in settings.tipsSeen
-        LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
+        val shownMouse = mouse.takeIf { showControls && it.enabled }
+        LaunchedEffect(showGame, gameLayout, shownMouse) { view.setGame(if (showGame) gameLayout else null, shownMouse) }
         // 画面上的手柄：只是收起时放回原位、不拔掉（游戏不会以为手柄断开了）；关掉游戏按键、换成没有手柄的方案时拔掉
-        val padLayout = gameOn && gameLayout?.usesPad == true
+        val padLayout = gameOn && gameLayout.usesPad
         LaunchedEffect(padLayout) { if (!padLayout) view.screenPadGone() }
 
         AnimatedVisibility(
@@ -639,6 +644,7 @@ fun PhoneSession(
         touch = touch,
         mode = mode,
         gameOn = gameOn,
+        mouse = mouse,
         settings = settings,
         actions = actions,
         debugTouchpadLog = debugTouchpadLog,
@@ -981,6 +987,7 @@ private fun SessionDrawerOverlay(
     touch: Boolean,
     mode: UiMode,
     gameOn: Boolean,
+    mouse: VirtualMouse,
     settings: Settings,
     actions: List<SystemAction>,
     debugTouchpadLog: Boolean,
@@ -1124,6 +1131,7 @@ private fun SessionDrawerOverlay(
                                     session = session,
                                     os = os,
                                     settings = settings,
+                                    mouse = mouse,
                                     debugTouchpadLog = debugTouchpadLog,
                                     onDebugTouchpadLog = onDebugTouchpadLog,
                                     onUpdate = onUpdateSettings,
@@ -1991,19 +1999,40 @@ private fun VideoCategoryPage(
     ) { v -> onUpdate { it.copy(autoRotate = v) } }
 }
 
-/** 外设与输入（本地光标、外接鼠标滚轮、屏幕双指滑动、手柄/游戏按键、键盘选项） */
+/** 虚拟鼠标独立于游戏方案，两个菜单入口编辑同一份偏好。 */
+@Composable
+private fun VirtualMouseOptions(code: String, mouse: VirtualMouse) {
+    fun save(next: VirtualMouse) = AirhandApp.instance.games.setDevice(code, mouse = next)
+    ToggleRow(
+        title = stringResource(R.string.virtual_mouse),
+        desc = stringResource(R.string.virtual_mouse_desc),
+        checked = mouse.enabled,
+    ) { save(mouse.copy(enabled = it)) }
+    if (mouse.enabled) {
+        val size = VirtualMouse.SIZE
+        val opacity = VirtualMouse.OPACITY
+        PercentSliderRow(stringResource(R.string.game_size), mouse.size, size.first, size.last, 5) { save(mouse.copy(size = it)) }
+        PercentSliderRow(stringResource(R.string.game_opacity), mouse.opacity, opacity.first, opacity.last, 5) { save(mouse.copy(opacity = it)) }
+    }
+}
+
+/** 外设与输入（虚拟鼠标、本地光标、外接鼠标滚轮、屏幕双指滑动、手柄/游戏按键、键盘选项） */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PeripheralsCategoryPage(
     session: RemoteSession,
     os: OsKind,
     settings: Settings,
+    mouse: VirtualMouse,
     debugTouchpadLog: Boolean,
     onDebugTouchpadLog: (Boolean) -> Unit,
     onUpdate: ((Settings) -> Settings) -> Unit,
     onEditGameLayout: (GameLayout) -> Unit,
     onClose: () -> Unit,
 ) {
+    if (os != OsKind.ANDROID && os != OsKind.IOS) {
+        VirtualMouseOptions(session.code, mouse)
+    }
     ToggleRow(
         title = stringResource(R.string.local_cursor),
         desc = stringResource(R.string.local_cursor_desc),

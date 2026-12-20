@@ -88,6 +88,14 @@ After you pinch to zoom the local view, a moment after your fingers stop the app
 
 **[Windows virtual display settings](usage.md#windows-virtual-display-settings)**: open **Virtual display settings** on the main session menu. For isolation and headless desktops, follow the phone or tablet’s orientation, choose a preset or enter a size. Adjust Windows scale separately. Choose the size before enabling isolation when possible. The privacy screen does not switch monitors.
 
+### Virtual mouse
+
+When controlling a computer, turn on **Input → Pointer → Virtual mouse**. **Game → Game keys** has the same switch. You don't need to enable game keys or create a layout.
+
+- Tap the left or right button to click at the pointer. To drag, hold the left button and move the pointer with another finger outside the panel. Release the button to drop.
+- Swipe up or down on the center wheel to scroll in that direction. Drag the top bar to move just the panel.
+- Adjust size and opacity in **Pointer**. The switch, position, size and opacity are saved per computer. The panel is hidden in view-only sessions and when controlling a phone.
+
 ### Game keys
 
 When controlling a computer, **Game controls** in the menu lets you lay buttons and a joystick over the picture, so games that need a keyboard (WASD to walk, Space to jump, hold Shift to run…) can be played from the phone. It lives only in the controller: it sends the key, mouse button, wheel and relative-motion events the protocol already has, so hosts don't need an update; Windows injects them as scan codes, which games accept. Buttons and sticks can also be those of an on-screen gamepad (an Xbox 360 controller), for games played with a gamepad (see On-screen gamepad below).

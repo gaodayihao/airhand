@@ -256,6 +256,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         game.os = session.os
         game.output.send = { [weak self] e in self?.session.input(e) }
         game.output.look = { [weak self] dx, dy in self?.look(dx, dy) }
+        game.mouse.holding = { [weak self] down in self?.gestures.virtualButtonHeld = down }
+        game.mouse.moved = { [weak self] mouse in
+            guard let self else { return }
+            self.app.games.setMouse(self.session.code, mouse)
+        }
         // 画面上的手柄：和接着的手柄一样交给 Gamepads（游戏让它震动时 iPhone 跟着震，方案里关了“按下时振动”就不震）
         game.output.pad = { [weak self] s in self?.gamepads?.screen(s, rumble: self?.game.layout?.haptics ?? true) }
         view.addSubview(game)
@@ -498,8 +503,12 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func gameChanged() {
-        let l = session.viewOnly || session.os.isPhone ? nil : app.games.active(session.code)
+        let computer = !session.viewOnly && !session.os.isPhone
+        let l = computer ? app.games.active(session.code) : nil
         game.apply(l)
+        let showMouse = computer && session.phase == .live && session.videoSize != nil
+            && (session.extensionSize == nil || session.extensionState == .on)
+        game.mouse.apply(showMouse ? app.games.pref(session.code).mouse : nil)
         gestures.lookGain = l.map { CGFloat($0.lookSpeed) }
         // 关掉了游戏按键、换成了没有手柄的方案：对方拔掉画面上的手柄（收起、松开时只是放回原位）
         if l?.usesPad != true { gamepads?.screen(nil) }
@@ -751,8 +760,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private func updateCursorLayer() {
         let c = session.cursor
         let mouse = hoverPoint != nil
-        let show = !session.viewOnly && session.phase == .live && session.extensionState != .on && !session.os.isPhone && !relative && c.visible
-            && (gestures.mode == .trackpad || mouse) && (!c.inFrame || app.settings.localCursor)
+        let show = !session.viewOnly && session.phase == .live && session.extensionState != .on && !relative && c.visible
+            && (gestures.mode == .trackpad || !game.mouse.isHidden || (mouse && !session.os.isPhone)) && (!c.inFrame || app.settings.localCursor)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -785,6 +794,17 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     // ───────────────────────────── 触摸 ─────────────────────────────
 
+    /// 取消拖动、长按、惯性滚动和仍按着的鼠标键。之后到达的松手事件不再属于画布。
+    private func cancelInput() {
+        gestures.cancel()
+        activeTouches.removeAll()
+        touchIds.removeAll()
+        if let b = mouseButtonDown { session.input([Input.button(b, false)]) }
+        mouseButtonDown = nil
+        for b in remoteMouseButtons { session.input([Input.button(b, false)]) }
+        remoteMouseButtons.removeAll()
+        deltaRemainder = .zero
+    }
     func touches(_ set: Set<UITouch>, _ event: UIEvent?, _ phase: UITouch.Phase) {
         // 仅观看也照样处理手势：双指缩放本机的画面，发出去的输入在会话那里丢掉
         guard session.phase == .live else { return }
@@ -878,7 +898,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         delta(dx / size.width * g, dy / size.height * g)
     }
 
-    func button(_ b: String, _ down: Bool) { session.input([Input.button(b, down)]) }
+    func button(_ b: String, _ down: Bool) {
+        // 先用手势开始拖动、再按虚拟左键时，也要等两处都松开才放下。
+        if game.mouse.isHidden { session.input([Input.button(b, down)]); return }
+        if down { game.output.press("mouse:" + b) } else { game.output.release("mouse:" + b) }
+    }
     func wheel(_ dx: Int, _ dy: Int) { session.input([Input.wheel(dx, dy)]) }
 
     func zoom(_ factor: CGFloat, _ focus: CGPoint) {
