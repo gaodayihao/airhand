@@ -372,7 +372,7 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
     }
 
     override fun onMouseMoved(mouse: VirtualMouse) {
-        session?.let { app.games.setDevice(it.code, mouse = mouse) }
+        session?.let { app.games.setDevice(it.deviceId, mouse = mouse) }
     }
 }
 

@@ -815,6 +815,7 @@ class FileSession(
     pairing: String? = null,
 ) {
     private val client = app.controller
+    val server: String = client.address
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -995,7 +996,7 @@ class FileSession(
         if (name.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = name
         if (os.isNotBlank()) hostOs.value = os
         safety.value = ok.optStringOrNull("safety")
-        app.devices.connected(code, name, os, resume ?: "", hostKey)
+        app.devices.connected(server, code, name, os, resume ?: "", hostKey)
         _phase.value = RemoteSession.Phase.Live
         ui { manager.onSessionLive() }
     }

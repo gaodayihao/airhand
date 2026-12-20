@@ -259,7 +259,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         game.mouse.holding = { [weak self] down in self?.gestures.virtualButtonHeld = down }
         game.mouse.moved = { [weak self] mouse in
             guard let self else { return }
-            self.app.games.setMouse(self.session.code, mouse)
+            self.app.games.setMouse(self.session.deviceId, mouse)
         }
         // 画面上的手柄：和接着的手柄一样交给 Gamepads（游戏让它震动时 iPhone 跟着震，方案里关了“按下时振动”就不震）
         game.output.pad = { [weak self] s in self?.gamepads?.screen(s, rumble: self?.game.layout?.haptics ?? true) }
@@ -403,10 +403,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if UserDefaults.standard.bool(forKey: "AirhandNoTips") { app.settings.tipsShown = true }
         if UserDefaults.standard.bool(forKey: "AirhandSelfTest") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.selfTest() } }
         if UserDefaults.standard.bool(forKey: "AirhandOpenMenu") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.openMenu() } }
-        if UserDefaults.standard.bool(forKey: "AirhandGame") { app.games.setEnabled(session.code, true) }
+        if UserDefaults.standard.bool(forKey: "AirhandGame") { app.games.setEnabled(session.deviceId, true) }
         if UserDefaults.standard.bool(forKey: "AirhandKeyboard") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.setKeyboard(true) } }
         if UserDefaults.standard.bool(forKey: "AirhandEditGame") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if let l = self.app.games.active(self.session.code) { self.editGame(l) } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if let l = self.app.games.active(self.session.deviceId) { self.editGame(l) } }
         }
         #endif
         if !session.viewOnly && !app.settings.tipsShown {
@@ -504,11 +504,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     private func gameChanged() {
         let computer = !session.viewOnly && !session.os.isPhone
-        let l = computer ? app.games.active(session.code) : nil
+        let l = computer ? app.games.active(session.deviceId) : nil
         game.apply(l)
         let showMouse = computer && session.phase == .live && session.videoSize != nil
             && (session.extensionSize == nil || session.extensionState == .on)
-        game.mouse.apply(showMouse ? app.games.pref(session.code).mouse : nil)
+        game.mouse.apply(showMouse ? app.games.pref(session.deviceId).mouse : nil)
         gestures.lookGain = l.map { CGFloat($0.lookSpeed) }
         // 关掉了游戏按键、换成了没有手柄的方案：对方拔掉画面上的手柄（收起、松开时只是放回原位）
         if l?.usesPad != true { gamepads?.screen(nil) }

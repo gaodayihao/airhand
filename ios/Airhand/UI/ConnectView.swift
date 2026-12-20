@@ -68,7 +68,7 @@ struct ConnectView: View {
                     if let s = app.session, s.phase == .live, !app.showingSession {
                         liveCard(s)
                     }
-                    ForEach(app.terminals, id: \.code) { t in
+                    ForEach(app.terminals, id: \.deviceId) { t in
                         if Self.showsCard(t), !app.showingTerminal { terminalCard(t) }
                     }
                     codeCard
@@ -84,10 +84,11 @@ struct ConnectView: View {
             .toolbar(.hidden, for: .navigationBar)
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in measuredScreen = screenResolution }
+        .onChange(of: app.controller.address) { digits = ""; focused = false; sizeError = false }
         .alert(L.t("rename"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField(L.t("device_name_placeholder"), text: $newName)
             Button(L.t("save")) {
-                if let d = renaming { app.devices.rename(d.code, to: newName) }
+                if let d = renaming { app.devices.rename(d.id, to: newName) }
                 renaming = nil
             }
             Button(L.t("cancel"), role: .cancel) { renaming = nil }
@@ -148,12 +149,16 @@ struct ConnectView: View {
         }
     }
 
+    private func cardName(_ name: String, server: String) -> String {
+        app.settings.relays.isEmpty ? name : "\(name) · \(app.settings.relay(server)?.label ?? server)"
+    }
+
     private func liveCard(_ s: RemoteSession) -> some View {
         Button { app.showingSession = true } label: {
             HStack(spacing: 12) {
                 DeviceIcon(os: s.os, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(s.hostName).font(.headline).foregroundStyle(.white)
+                    Text(cardName(s.hostName, server: s.server)).font(.headline).foregroundStyle(.white)
                     Text(L.t(s.viewOnly ? "view_only" : s.extensionSize != nil ? "extension_mode" : "session_live_card"))
                         .font(.caption).foregroundStyle(.white.opacity(0.8))
                 }
@@ -168,12 +173,15 @@ struct ConnectView: View {
 
     /// 终端还开着：点一下回到终端，右边的 × 断开连接并保留终端（先问一下）
     private func terminalCard(_ t: TerminalSession) -> some View {
-        Button { app.showTerminal(t) } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "terminal").font(.title2).foregroundStyle(.white).frame(width: 40, height: 40)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(t.hostName).font(.headline).foregroundStyle(.white)
-                    Text(terminalStatus(t)).font(.caption).foregroundStyle(.white.opacity(0.8))
+        HStack(spacing: 4) {
+            Button { app.showTerminal(t) } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "terminal").font(.title2).foregroundStyle(.white).frame(width: 40, height: 40)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(cardName(t.hostName, server: t.server)).font(.headline).foregroundStyle(.white)
+                        Text(terminalStatus(t)).font(.caption).foregroundStyle(.white.opacity(0.8))
+                    }
+                    Spacer(minLength: 0)
                 }
                 Spacer()
                 Button { closingTerminal = t } label: {
@@ -200,7 +208,8 @@ struct ConnectView: View {
     // ── 控制码 ──
 
     private var connecting: Bool { app.connectingCode != nil && app.connectingCode == Code.parse(digits) }
-    private var connectingTerminal: Bool { app.connectingTerminalCode != nil && app.connectingTerminalCode == Code.parse(digits) }
+    private var connectingTerminal: Bool { app.terminal(onSelectedServer: digits)?.phase == .connecting }
+    private var formBusy: Bool { connecting || connectingTerminal }
 
     private var screenResolution: ExtensionResolution { .localScreen() }
 
@@ -403,9 +412,10 @@ struct ConnectView: View {
     // ── 我的设备 ──
 
     private var devices: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let list = app.devices.devices(on: app.controller.address)
+        return VStack(alignment: .leading, spacing: 10) {
             SectionTitle(text: L.t("my_devices"))
-            if app.devices.list.isEmpty {
+            if list.isEmpty {
                 Card {
                     HStack(spacing: 12) {
                         Image(systemName: "sparkles.tv").font(.title2).foregroundStyle(Theme.faint)
@@ -413,7 +423,7 @@ struct ConnectView: View {
                     }
                 }
             } else {
-                ForEach(app.devices.list) { d in
+                ForEach(list) { d in
                     DeviceRow(app: app, device: d, openDevice: openDevice, openTerminal: openTerminal)
                         .contextMenu {
                             Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
@@ -430,9 +440,9 @@ struct ConnectView: View {
     }
 
     private func delete(_ d: SavedDevice) {
-        if app.session?.code == d.code { app.closeSession() }
-        if let t = app.terminals.first(where: { $0.code == d.code }) { app.closeTerminal(t) }
-        app.devices.remove(d.code)
+        if app.session?.deviceId == d.id { app.closeSession() }
+        if let t = app.terminals.first(where: { $0.deviceId == d.id }) { app.closeTerminal(t) }
+        app.devices.remove(d.id)
         app.show(L.t("device_deleted", d.title), action: L.t("undo")) { app.devices.restore(d) }
     }
 }
@@ -515,8 +525,8 @@ struct DeviceRow: View {
     var openDevice: (String) -> Void
     var openTerminal: (String) -> Void = { _ in }
 
-    private var session: RemoteSession? { app.session?.code == device.code ? app.session : nil }
-    private var terminal: TerminalSession? { app.terminals.first(where: { $0.code == device.code }) }
+    private var session: RemoteSession? { app.session?.deviceId == device.id ? app.session : nil }
+    private var terminal: TerminalSession? { app.terminals.first(where: { $0.deviceId == device.id }) }
 
     private var terminalWaiting: Bool {
         if let terminal, !terminal.presented, case .waitingHost = terminal.phase { return true }
@@ -528,7 +538,7 @@ struct DeviceRow: View {
         return terminalWaiting
     }
 
-    private var connecting: Bool { app.connectingCode == device.code || app.connectingTerminalCode == device.code }
+    private var connecting: Bool { session?.phase == .connecting || terminal?.phase == .connecting }
 
     var body: some View {
         Button {
@@ -614,7 +624,7 @@ struct PairingSheet: View {
     }
 
     private func submit() {
-        guard code.count == 6 else { return }
+        guard code.count == 6, request.server == app.controller.address else { return }
         dismiss()
         if request.terminal {
             app.openTerminal(code: request.code, pairing: code)

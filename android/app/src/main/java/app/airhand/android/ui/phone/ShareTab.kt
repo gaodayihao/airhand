@@ -184,6 +184,14 @@ fun ShareContent(snackbar: SnackbarHostState, showHeader: Boolean = true) {
                 }
             }
         }
+        if (settings.relays.isNotEmpty()) {
+            Text(
+                "${stringResource(R.string.server_primary)} · ${settings.server}",
+                Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         if (!st.running) {
             Card(
                 Modifier

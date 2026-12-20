@@ -323,10 +323,10 @@ fun PhoneSession(
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
-    val gameLayout = games.layoutFor(session.code)
+    val gameLayout = games.layoutFor(session.deviceId)
     val controlComputer = !access.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS
-    val gameOn = controlComputer && games.isOn(session.code) && gameLayout != null
-    val mouse = games.mouseFor(session.code)
+    val gameOn = controlComputer && games.isOn(session.deviceId) && gameLayout != null
+    val mouse = games.mouseFor(session.deviceId)
     var editor by remember { mutableStateOf<LayoutEditor?>(null) }
     LaunchedEffect(editor) { view.editor = editor }
     DisposableEffect(Unit) {
@@ -654,12 +654,12 @@ fun PhoneSession(
             app.updateSettings { it.copy(touchMode = m.toSetting()) }
         },
         onToggleGameKeys = {
-            app.games.setDevice(session.code, on = !gameOn, layout = gameLayout?.id)
+            app.games.setDevice(session.deviceId, on = !gameOn, layout = gameLayout?.id)
         },
         onEditGameLayout = { l ->
             menu = false
             keyboardOpen.value = false
-            app.games.setDevice(session.code, on = true, layout = l.id)
+            app.games.setDevice(session.deviceId, on = true, layout = l.id)
             editor = view.newEditor(l)
         },
         onUpdateSettings = { update -> app.updateSettings(update) },
@@ -2031,7 +2031,7 @@ private fun PeripheralsCategoryPage(
     onClose: () -> Unit,
 ) {
     if (os != OsKind.ANDROID && os != OsKind.IOS) {
-        VirtualMouseOptions(session.code, mouse)
+        VirtualMouseOptions(session.deviceId, mouse)
     }
     ToggleRow(
         title = stringResource(R.string.local_cursor),
@@ -2096,7 +2096,7 @@ private fun PeripheralsCategoryPage(
         GamepadSection(session, os)
         MenuSection(stringResource(R.string.menu_gaming))
         GamePage(
-            session.code,
+            session.deviceId,
             onEdit = onEditGameLayout,
             onClose = onClose,
         )

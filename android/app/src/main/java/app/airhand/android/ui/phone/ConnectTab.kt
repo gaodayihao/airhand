@@ -30,11 +30,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DevicesOther
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -120,6 +123,11 @@ import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.DeviceThumbnails
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.data.Settings
+import app.airhand.android.data.relay
+import app.airhand.android.data.selectRelay
+import app.airhand.android.data.selectedRelay
+import app.airhand.android.data.servers
 import app.airhand.android.ui.CodeInput
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
@@ -186,21 +194,28 @@ private fun rememberConnectBridge(
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val focus = LocalFocusManager.current
-    val server by app.controller.server.collectAsState()
+    val settings by app.settings.flow.collectAsState()
+    val client = app.controller
+    val address = client.address
+    val server by key(client) { client.server.collectAsState() }
     val session by app.session.collectAsState()
-    val phase = session?.phase?.collectAsState()?.value
+    val phase = key(session) { session?.phase?.collectAsState()?.value }
     val terminals by app.terminals.collectAsState()
     val phases = terminals.associateWith { t -> key(t) { t.phase.collectAsState().value } }
     val files by app.files.collectAsState()
     val filesPhase = files?.phase?.collectAsState()?.value
 
-    var error by remember { mutableStateOf<String?>(null) }
-    var errorCode by remember { mutableStateOf<String?>(null) }
-    var askUser by remember { mutableStateOf<PairingPrompt?>(null) }
-    var replacingFiles by remember { mutableStateOf<String?>(null) }
+    var error by remember(client) { mutableStateOf<String?>(null) }
+    var errorCode by remember(client) { mutableStateOf<String?>(null) }
+    var askUser by remember(client) { mutableStateOf<PairingPrompt?>(null) }
+    var replacingFiles by remember(client) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(session, phase) {
         val s = session ?: return@LaunchedEffect
+        if (s.server != address) {
+            if (phase is RemoteSession.Phase.Failed) app.endSession(s)
+            return@LaunchedEffect
+        }
         if (phase is RemoteSession.Phase.Failed) {
             error = Messages.problem(ctx, phase.reason)
             errorCode = s.code
@@ -211,6 +226,10 @@ private fun rememberConnectBridge(
     }
     for ((t, p) in phases) key(t) {
         LaunchedEffect(p) {
+            if (t.server != address) {
+                if (p is RemoteSession.Phase.Failed) app.endTerminal(t)
+                return@LaunchedEffect
+            }
             if (p is RemoteSession.Phase.Failed) {
                 error = Messages.problem(ctx, p.reason)
                 errorCode = t.code
@@ -240,7 +259,7 @@ private fun rememberConnectBridge(
         }
         // 已经在连这台了（连点两下、输入法重复提交）
         val cur = app.session.value
-        if (cur != null && cur.code == parsed && cur.mode == mode && cur.extension == extension) {
+        if (cur != null && cur.server == address && cur.code == parsed && cur.mode == mode && cur.extension == extension) {
             when (cur.phase.value) {
                 RemoteSession.Phase.Live, is RemoteSession.Phase.Reconnecting -> {
                     ctx.startActivity(Intent(ctx, SessionActivity::class.java))
@@ -269,9 +288,9 @@ private fun rememberConnectBridge(
             errorCode = c
             return
         }
-        val cur = app.terminals.value.find { it.code == parsed }
+        val cur = app.terminals.value.find { it.server == address && it.code == parsed }
         val p = cur?.phase?.value
-        if (cur != null && cur.code == parsed && p != null && p !is RemoteSession.Phase.Failed &&
+        if (cur != null && p != null && p !is RemoteSession.Phase.Failed &&
             p !is RemoteSession.Phase.Ended && p !is RemoteSession.Phase.Closed
         ) {
             if (p is RemoteSession.Phase.Live || cur.presented) showTerminal(cur)
@@ -292,7 +311,7 @@ private fun rememberConnectBridge(
         }
         val cur = app.files.value
         val p = cur?.phase?.value
-        if (cur != null && cur.code == parsed && p != null && p !is RemoteSession.Phase.Failed &&
+        if (cur != null && cur.server == address && cur.code == parsed && p != null && p !is RemoteSession.Phase.Failed &&
             p !is RemoteSession.Phase.Ended && p !is RemoteSession.Phase.Closed
         ) {
             if (p is RemoteSession.Phase.Live) ctx.startActivity(Intent(ctx, FileManagerActivity::class.java))
@@ -323,6 +342,7 @@ private fun rememberConnectBridge(
                 askUser = null
                 error = null
                 errorCode = null
+                if (app.controller !== client) return@EditTextDialog
                 val digits = it.filter(Char::isDigit)
                 when {
                     isFiles -> app.startFiles(c, pairing = digits)
@@ -357,7 +377,7 @@ private fun rememberConnectBridge(
             title = { Text(stringResource(R.string.server)) },
             text = {
                 Column {
-                    Text(app.settings.value.server, style = MaterialTheme.typography.bodyLarge)
+                    Text(address, style = MaterialTheme.typography.bodyLarge)
                     Spacer(Modifier.height(8.dp))
                     Text(Messages.server(ctx, server), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -372,13 +392,16 @@ private fun rememberConnectBridge(
         )
     }
 
+    val currentSession = session?.takeIf { it.server == address }
+    val localTerminals = terminals.filter { it.server == address }
+    val currentFiles = files?.takeIf { it.server == address }
     return ConnectBridge(
-        busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting },
-        waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost },
-        termBusyCode = terminals.find { phases[it] is RemoteSession.Phase.Connecting }?.code,
-        waitingTerminals = terminals.filter { !it.presented && phases[it] is RemoteSession.Phase.WaitingHost }.associateBy { it.code },
-        filesBusyCode = files?.code.takeIf { filesPhase is RemoteSession.Phase.Connecting },
-        filesWaitingCode = files?.code.takeIf { filesPhase is RemoteSession.Phase.WaitingHost },
+        busyCode = currentSession?.code.takeIf { phase is RemoteSession.Phase.Connecting },
+        waitingCode = currentSession?.code.takeIf { phase is RemoteSession.Phase.WaitingHost },
+        termBusyCode = localTerminals.find { phases[it] is RemoteSession.Phase.Connecting }?.code,
+        waitingTerminals = localTerminals.filter { !it.presented && phases[it] is RemoteSession.Phase.WaitingHost }.associateBy { it.code },
+        filesBusyCode = currentFiles?.code.takeIf { filesPhase is RemoteSession.Phase.Connecting },
+        filesWaitingCode = currentFiles?.code.takeIf { filesPhase is RemoteSession.Phase.WaitingHost },
         error = error,
         errorCode = errorCode,
         clearError = {
@@ -410,20 +433,26 @@ fun ConnectTab(
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val server by app.controller.server.collectAsState()
-    val presence by app.controller.presence.collectAsState()
-    val pendingActions by app.controller.pendingActions.collectAsState()
-    val devices by app.devices.flow.collectAsState()
+    val settings by app.settings.flow.collectAsState()
+    val client = app.controller
+    val address = client.address
+    val server by key(client) { client.server.collectAsState() }
+    val presence by key(client) { client.presence.collectAsState() }
+    val pendingActions by key(client) { client.pendingActions.collectAsState() }
+    val devices = app.devices.flow.collectAsState().value.filter { it.server.equals(address, true) }
     val session by app.session.collectAsState()
-    val phase = session?.phase?.collectAsState()?.value
+    val phase = key(session) { session?.phase?.collectAsState()?.value }
     val terminals by app.terminals.collectAsState()
     val phases = terminals.associateWith { t -> key(t) { t.phase.collectAsState().value } }
     val files by app.files.collectAsState()
-    val filesPhase = files?.phase?.collectAsState()?.value
+    val filesPhase = key(files) { files?.phase?.collectAsState()?.value }
 
-    LaunchedEffect(devices, server) {
+    fun cardName(name: String, server: String): String =
+        if (settings.relays.isEmpty()) name else "$name · ${settings.relay(server)?.label ?: server}"
+
+    LaunchedEffect(client, devices, server) {
         if (server == ServerState.Connected) {
-            app.controller.watchPresence(devices)
+            client.watchPresence(devices)
         }
     }
 
@@ -466,13 +495,16 @@ fun ConnectTab(
                 Text(stringResource(R.string.tab_devices), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 ServerPill(server) { serverDetails = true }
             }
+            if (settings.relays.isNotEmpty()) {
+                ServerPicker(settings) { a -> app.updateSettings { it.selectRelay(a) } }
+            }
         }
 
         val s = session
         if (s != null && (phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting)) {
             item {
                 ActiveSessionCard(
-                    name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
+                    name = cardName(s.hostName.collectAsState().value.ifBlank { Code.format(s.code) }, s.server),
                     os = s.hostOs.collectAsState().value,
                     status = stringResource(when {
                         s.access.collectAsState().value.viewOnly -> R.string.view_only
@@ -488,10 +520,10 @@ fun ConnectTab(
             if (p !is RemoteSession.Phase.Live && p !is RemoteSession.Phase.Reconnecting &&
                 p !is RemoteSession.Phase.Ended && !(p is RemoteSession.Phase.WaitingHost && t.presented)
             ) continue
-            item(key = "terminal-${t.code}") {
+            item(key = "terminal-${t.deviceId}") {
                 val count = t.tabs.collectAsState().value.size
                 ActiveSessionCard(
-                    name = t.hostName.collectAsState().value.ifBlank { Code.format(t.code) },
+                    name = cardName(t.hostName.collectAsState().value.ifBlank { Code.format(t.code) }, t.server),
                     os = t.hostOs.collectAsState().value,
                     status = when (p) {
                         is RemoteSession.Phase.Ended -> stringResource(R.string.session_ended)
@@ -769,7 +801,7 @@ fun ConnectTab(
                 confirming = null
                 if (bridge.errorCode == device.code) bridge.clearError()
                 scope.launch {
-                    val problem = app.controller.deviceAction(device, action)
+                    val problem = client.deviceAction(device, action)
                     val result = if (problem == null) {
                         ctx.getString(R.string.device_action_received, name, label)
                     } else "$name · ${Messages.problem(ctx, problem)}"
@@ -817,7 +849,7 @@ fun ConnectTab(
             placeholder = d.hostName.ifBlank { Code.format(d.code) },
             onDismiss = { renaming = null },
             onSave = {
-                app.devices.rename(d.code, it.takeIf { n -> n != d.hostName })
+                app.devices.rename(d.id, it.takeIf { n -> n != d.hostName })
                 renaming = null
             },
         )
@@ -832,7 +864,7 @@ fun ConnectTab(
             onConfirm = {
                 deleting = null
                 val removed = d
-                app.devices.delete(d.code)
+                app.devices.delete(d.id)
                 scope.launch {
                     val r = snackbar.showSnackbar(ctx.getString(R.string.device_deleted), ctx.getString(R.string.undo), withDismissAction = true)
                     if (r == SnackbarResult.ActionPerformed) app.devices.restore(removed)
@@ -1570,6 +1602,36 @@ private fun EmptyDevices(onGoAssist: () -> Unit) {
         Spacer(Modifier.height(16.dp))
         OutlinedButton(onClick = onGoAssist) {
             Text(stringResource(R.string.devices_empty_go_assist))
+        }
+    }
+}
+
+@Composable
+private fun ServerPicker(settings: Settings, onSelect: (String) -> Unit) {
+    val current = settings.selectedRelay
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Outlined.Dns, stringResource(R.string.server))
+            Text(current.label, Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Outlined.ArrowDropDown, null)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (relay in settings.servers) {
+                val selected = relay.server == current.server
+                DropdownMenuItem(
+                    modifier = Modifier.semantics { this.selected = selected },
+                    text = {
+                        Column {
+                            val label = if (relay.server == settings.server) stringResource(R.string.server_primary) else relay.label
+                            Text(label)
+                            if (label != relay.server) Text(relay.server, style = MaterialTheme.typography.bodySmall)
+                        }
+                    },
+                    trailingIcon = { if (selected) Icon(Icons.Outlined.Check, null) },
+                    onClick = { open = false; onSelect(relay.server) },
+                )
+            }
         }
     }
 }
