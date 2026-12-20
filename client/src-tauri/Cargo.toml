@@ -55,6 +55,7 @@ opus = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 semver = "1"
 sha2 = "0.10"
+ring = "0.17"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 # 与 Hybrid 保持同一版本。运行时按采集设备选择 D3D11 / NVENC 或软件后端。

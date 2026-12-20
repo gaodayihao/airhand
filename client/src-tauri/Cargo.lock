@@ -99,6 +99,7 @@ dependencies = [
  "quinn",
  "rand 0.9.5",
  "reis",
+ "ring",
  "riv-gpu",
  "riv-hybrid",
  "rustix",
