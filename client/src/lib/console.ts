@@ -167,7 +167,7 @@ export class ConsoleLink {
     this.worker = new ConsoleWorker();
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => this.onWorker(e.data);
     void rivBackend.then((backend) => {
-      if (!backend || this.disposed) return;
+      if (!backend) return;
       try { this.post({ t: "riv", backend }); }
       catch (error) { console.warn("can't share RIV decoder with Worker", error); }
     });

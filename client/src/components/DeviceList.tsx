@@ -144,7 +144,7 @@ export function DeviceList() {
                   if (existing.state === "closed") existing.reconnect();
                   return;
                 }
-                void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode: "desktop" });
+                if (codec) void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode: "desktop" });
               }}
               onForget={() => {
                 forgetDevice(d.code);

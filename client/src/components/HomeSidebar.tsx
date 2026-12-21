@@ -62,7 +62,8 @@ export function HomeSidebar({
 
   const quickConnect = (d: SavedDevice) => {
     if (draft.busy || !online || devicePresence[d.code] === false) return;
-    void openSession(d.code, d.quality ?? presetSettings(draft.preset, codec), { mode: "desktop" });
+    if (!d.quality && !codec) return;
+    void openSession(d.code, d.quality ?? presetSettings(draft.preset, codec!), { mode: "desktop" });
     onCloseMobile();
   };
 

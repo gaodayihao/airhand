@@ -101,7 +101,8 @@ export function DeviceDetailView({ device }: { device: SavedDevice }) {
       return;
     }
     if (disabled) return;
-    void openSession(device.code, device.quality ?? presetSettings(draft.preset, codec), { mode });
+    if (!device.quality && !codec) return;
+    void openSession(device.code, device.quality ?? presetSettings(draft.preset, codec!), { mode });
   };
 
   const commitRename = () => {
@@ -359,7 +360,7 @@ export function DeviceDetailView({ device }: { device: SavedDevice }) {
             <h2 className="detail-prefs-title">{t("devices.prefsTitle")}</h2>
             <p className="detail-prefs-hint">{t("devices.prefsHint", { name: title })}</p>
           </div>
-          <span className="codec-hint">{t("connect.prefer", { codec: CODEC_LABEL[codec] })}</span>
+          {codec && <span className="codec-hint">{t("connect.prefer", { codec: CODEC_LABEL[codec] })}</span>}
         </div>
 
         <div className="detail-presets-wrap">
@@ -372,7 +373,8 @@ export function DeviceDetailView({ device }: { device: SavedDevice }) {
                   type="button"
                   className={active ? "active" : ""}
                   aria-pressed={active}
-                  onClick={() => setDeviceQuality(device.code, presetSettings(id, codec))}
+                  disabled={!codec}
+                  onClick={() => codec && setDeviceQuality(device.code, presetSettings(id, codec))}
                 >
                   {presetName(id)}
                 </button>
