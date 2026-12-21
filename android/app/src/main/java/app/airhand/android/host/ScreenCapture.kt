@@ -464,7 +464,7 @@ class ScreenCapture(
 
         /** 手机能编码的格式（HEVC / AV1 只算硬件编码器） */
         val encodable: List<Codec> by lazy {
-            Codec.entries.filter { pickEncoder(it) != null }.ifEmpty { listOf(Codec.H264) }
+            Codec.ANDROID.filter { pickEncoder(it) != null }.ifEmpty { listOf(Codec.H264) }
         }
 
         /**

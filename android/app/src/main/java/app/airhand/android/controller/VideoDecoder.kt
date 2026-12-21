@@ -536,7 +536,8 @@ class VideoDecoder(
                     val ps = nals.filter { ((p.data[it.first].toInt() shr 1) and 0x3f) in 32..34 }
                     if (ps.size >= 3) listOf(ps.fold(ByteArray(0)) { acc, r -> acc + nal(r) }) else emptyList()
                 }
-                Codec.AV1 -> emptyList()
+                Codec.AV1, Codec.AV1_HIGH -> emptyList() // OBU，不是 Annex-B
+                Codec.RIV -> emptyList() // Android 不解码 RIV 混合帧
             }
         }
 
@@ -548,7 +549,7 @@ class VideoDecoder(
 
         /** 解码各种格式用的解码器：硬件优先，跳过只能用于加密 / 隧道播放的 */
         private val decoders: Map<Codec, Decoder?> by lazy {
-            Codec.entries.associateWith { c ->
+            Codec.ANDROID.associateWith { c ->
                 val all = infos.mapNotNull { i ->
                     if (i.isEncoder) return@mapNotNull null
                     val type = i.supportedTypes.firstOrNull { it.equals(c.mime, ignoreCase = true) } ?: return@mapNotNull null

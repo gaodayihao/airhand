@@ -81,8 +81,15 @@ class ProtocolTest {
             }
         }
         assertEquals(0, Media.kind(ByteArray(10)))
-        // 不认识的编码格式：不猜成 H.264
         val first = bytes(media.getJSONObject(0).getString("hex"))
+        // AV1 High 有独立的协议编号，不能当作普通 AV1。
+        first[2] = 3
+        assertEquals(Codec.AV1_HIGH, Media.video(first)?.codec)
+        assertEquals(Codec.AV1_HIGH, Codec.fromWire("av1High"))
+        first[2] = 4
+        assertEquals(Codec.RIV, Media.video(first)?.codec)
+        assertEquals(Codec.RIV, Codec.fromWire("riv"))
+        // 不认识的编码格式：不猜成 H.264
         first[2] = 9
         assertEquals(null, Media.video(first))
         assertEquals(media.getJSONObject(0).getInt("seq"), Media.seq(first))
