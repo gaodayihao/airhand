@@ -328,11 +328,10 @@ fn show_console_window(app: &AppHandle) {
             .title(console_title())
             // WebView 数据目录是临时的，建窗时注入当前语言、外观、缩略图风格和软件光标偏好。
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_SECURITY__ = {security_json}; window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound}; window.__AIRHAND_THUMB_STYLE__ = {:?}; window.__AIRHAND_RIV__ = {};",
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_SECURITY__ = {security_json}; window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound}; window.__AIRHAND_THUMB_STYLE__ = {:?};",
                 i18n::current().code(),
                 theme.code(),
-                thumb_style,
-                cfg!(feature = "riv")
+                thumb_style
             ))
             .inner_size(size.width, size.height)
             .min_inner_size(min.width, min.height)
