@@ -77,6 +77,7 @@ use airhand_proto::fs::{
     TransferDirection,
 };
 use airhand_proto::media::VideoHeader;
+use airhand_proto::session::Codec;
 use airhand_proto::signal::{PresenceTarget, ResumeToken};
 
 /// 控制台发来的单条消息上限（剪贴板文本最多 1 MiB，JSON 转义后可能变大）
@@ -165,6 +166,18 @@ pub struct Setup {
     pub local_fs: Option<Arc<dyn LocalFsHost>>,
     /// 桌面版可选的本机视频输出。每条控制台连接独立，不能跨服务器按 ch 找画面。
     pub video: Option<Arc<dyn NativeVideo>>,
+    /// 仍用 WebView 显示，但由本机解开特定格式。网页控制台不启用，避免原始像素上网。
+    pub local_decode: Option<LocalDecode>,
+}
+
+/// 每路一个解码器。只处理画面负载，保留原来的头和 Worker 的确认时机。
+/// 失败时不写入任何字节，Worker 仍确认该帧并走缺帧恢复。
+pub type DecodeFrame = Arc<dyn Fn(&VideoHeader, &[u8], &mut Vec<u8>) + Send + Sync>;
+
+#[derive(Clone, Copy)]
+pub struct LocalDecode {
+    pub codec: Codec,
+    pub open: fn() -> DecodeFrame,
 }
 
 /// 主窗口中第 0 路画面的位置，相对 WebView 左上角，按视口宽、高归一化。
@@ -481,7 +494,10 @@ where
         loop {
             let (msg, _permit) = tokio::select! {
                 m = rx.recv() => match m {
-                    Some(m) => (m.message, Some(m.permit)),
+                    Some(m) => match m.prepare().await {
+                        Ok((msg, permit)) => (msg, Some(permit)),
+                        Err(_) => return,
+                    },
                     None => return,
                 },
                 _ = ping.tick() => (WsMessage::Ping, None),
@@ -552,6 +568,7 @@ where
         on_transfer_progress: setup.on_transfer_progress,
         local_fs: setup.local_fs,
         video: setup.video,
+        local_decode: setup.local_decode,
         next_fs_job: AtomicU64::new(1_000_000),
         active_downloads: Arc::default(),
         tasks: JoinSet::new(),
@@ -597,6 +614,28 @@ where
 struct Queued {
     message: WsMessage,
     permit: OwnedSemaphorePermit,
+    decode: Option<(VideoHeader, DecodeFrame)>,
+}
+
+impl Queued {
+    /// 队列只存压缩包。轮到写本机 WebSocket 才展开一帧，不阻塞 QUIC 读循环，
+    /// 也不会有多个解码任务乱序写同一份参考图。
+    async fn prepare(self) -> Result<(WsMessage, OwnedSemaphorePermit), tokio::task::JoinError> {
+        let message = match (self.message, self.decode) {
+            (WsMessage::Binary(b), Some((header, decode))) => {
+                tokio::task::spawn_blocking(move || {
+                    // ch 后是已经通过 VideoHeader::decode 的媒体包，包括可选扩展。
+                    let split = 4 + airhand_proto::media::header_len(&b[4..]).unwrap();
+                    let mut out = b[..split].to_vec();
+                    decode(&header, &b[split..], &mut out);
+                    WsMessage::Binary(out.into())
+                })
+                .await?
+            }
+            (other, _) => other,
+        };
+        Ok((message, self.permit))
+    }
 }
 
 #[derive(Clone)]
@@ -609,6 +648,14 @@ struct Outbox {
 
 impl Outbox {
     fn push(&self, message: WsMessage) -> Result<(), UiClosed> {
+        self.enqueue(message, None)
+    }
+
+    fn enqueue(
+        &self,
+        message: WsMessage,
+        decode: Option<(VideoHeader, DecodeFrame)>,
+    ) -> Result<(), UiClosed> {
         let len = match &message {
             WsMessage::Text(t) => t.len(),
             WsMessage::Binary(b) => b.len(),
@@ -622,7 +669,11 @@ impl Outbox {
                 self.overflow.notify_one();
                 UiClosed
             })?;
-        match self.tx.try_send(Queued { message, permit }) {
+        match self.tx.try_send(Queued {
+            message,
+            permit,
+            decode,
+        }) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => {
                 self.overflow.notify_one();
@@ -656,6 +707,8 @@ struct ConsoleUi {
     on_transfer_progress: Option<TransferProgressCallback>,
     active_transfer: Mutex<Option<crate::files::TransferProgressEvent>>,
     video: Option<Arc<dyn NativeVideo>>,
+    local_decode: Option<LocalDecode>,
+    decoders: Mutex<[Option<DecodeFrame>; airhand_proto::MAX_STREAMS as usize]>,
     /// [`Setup::session`] 给的：会话（连接中的、连上了的）拿着界面，会话结束时界面和它一起放开
     _guard: Option<SessionGuard>,
 }
@@ -690,12 +743,24 @@ impl SessionUi for ConsoleUi {
     }
 
     fn packet(&self, mut packet: Vec<u8>) -> Result<(), UiClosed> {
+        let mut decode = None;
+        if let Some(local) = self.local_decode
+            && let Some(h) = VideoHeader::decode(&packet)
+            && let Some(slot) = self.decoders.lock().unwrap().get_mut(h.stream as usize)
+        {
+            if h.codec == local.codec {
+                decode = Some((h, slot.get_or_insert_with(local.open).clone()));
+            } else {
+                *slot = None;
+            }
+        }
         // 解密后原缓冲还留着标签和计数（24 字节）的容量，直接用它放通道号，避免再分配整包
         let len = packet.len();
         packet.resize(len + 4, 0);
         packet.copy_within(..len, 4);
         packet[..4].copy_from_slice(&self.ch.to_le_bytes());
-        self.out.push(WsMessage::Binary(Bytes::from(packet)))
+        self.out
+            .enqueue(WsMessage::Binary(Bytes::from(packet)), decode)
     }
 
     fn event(&self, event: SessionEvent) -> Result<(), UiClosed> {
@@ -750,6 +815,7 @@ struct Console {
     on_transfer_progress: Option<TransferProgressCallback>,
     local_fs: Option<Arc<dyn LocalFsHost>>,
     video: Option<Arc<dyn NativeVideo>>,
+    local_decode: Option<LocalDecode>,
     next_fs_job: AtomicU64,
     active_downloads: Arc<Mutex<HashMap<u64, watch::Sender<bool>>>>,
     /// 进行中的 `connect`；控制台关闭时一起中止
@@ -963,6 +1029,7 @@ impl Console {
                 let guard = self.session.map(|new| new());
                 let on_transfer_progress = self.on_transfer_progress.clone();
                 let video = self.video.clone();
+                let local_decode = self.local_decode;
                 self.tasks.spawn(async move {
                     let sid_cell = Arc::new(std::sync::atomic::AtomicU32::new(0));
                     let ui = Arc::new(ConsoleUi {
@@ -973,6 +1040,8 @@ impl Console {
                         on_transfer_progress,
                         active_transfer: Mutex::default(),
                         video,
+                        local_decode,
+                        decoders: Mutex::default(),
                         _guard: guard,
                     });
                     let r = svc.connect(&code, opts, ui, frontend).await;
@@ -2264,6 +2333,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_decode_keeps_the_envelope_order_and_per_stream_state() {
+        use airhand_proto::media::frame;
+        let (out, mut rx) = outbox(5, 1024);
+        let ui = ConsoleUi {
+            ch: 37,
+            out,
+            video: None,
+            local_decode: Some(LocalDecode {
+                codec: Codec::Riv,
+                open: || {
+                    let seen = std::sync::atomic::AtomicU8::new(0);
+                    Arc::new(move |h, bytes, out| {
+                        assert_eq!(bytes, &[h.seq as u8]);
+                        out.push(seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                    })
+                },
+            }),
+            decoders: Mutex::default(),
+            _guard: None,
+        };
+        for (seq, stream, codec, expected) in [
+            (1, 0, Codec::Riv, 0),
+            (1, 1, Codec::Riv, 0),
+            (2, 0, Codec::Riv, 1),
+            (3, 0, Codec::H264, 3),
+            (4, 0, Codec::Riv, 0),
+        ] {
+            let h = VideoHeader {
+                seq,
+                stream,
+                codec,
+                key: seq != 2,
+                reference: (seq == 2).then_some(1),
+                ..Default::default()
+            };
+            // 控制端已解密并去掉媒体包的四字节长度前缀。
+            ui.packet(frame(&h.encode(), &[&[seq as u8]])[4..].to_vec())
+                .unwrap();
+            let (WsMessage::Binary(b), _) = rx.recv().await.unwrap().prepare().await.unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(&b[..4], &37u32.to_le_bytes());
+            assert_eq!(&b[4..], &frame(&h.encode(), &[&[expected]])[4..]);
+        }
+    }
+
+    #[tokio::test]
     async fn media_envelope_reuses_the_decrypted_buffer() {
         let (out, mut rx) = outbox(1, 1024);
         let link = Arc::new(LinkConfig::new("127.0.0.1:9", "", "test", "test").unwrap());
@@ -2282,6 +2399,8 @@ mod tests {
             on_transfer_progress: None,
             active_transfer: Mutex::default(),
             video: None,
+            local_decode: None,
+            decoders: Mutex::default(),
             _guard: None,
         };
         let mut packet = Vec::with_capacity(3 + airhand_proto::handshake::SEAL_OVERHEAD);
@@ -2619,6 +2738,7 @@ mod tests {
             on_transfer_progress: None,
             local_fs: None,
             video: None,
+            local_decode: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         let mut next = async || match from_service.recv().await.unwrap() {
@@ -2705,6 +2825,7 @@ mod tests {
             on_transfer_progress: None,
             local_fs: None,
             video: None,
+            local_decode: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         to_service

@@ -27,7 +27,8 @@ function linkHarness() {
   let worker: any;
   const sandbox: any = {
     console, JSON, performance, setTimeout, clearTimeout,
-    setInterval: () => 0,
+    rivBackend: Promise.resolve(null),
+    setInterval: () => 0, clearInterval,
     ConsoleWorker: class {
       onmessage: ((e: { data: unknown }) => void) | null = null;
       constructor() { worker = this; }

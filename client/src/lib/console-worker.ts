@@ -17,11 +17,14 @@ import * as media from "./media";
 import { MicEncoder } from "./mic-encoder";
 import { VideoPlayer } from "./video";
 import type { ThumbStyle } from "./thumb-filter";
+import { installRiv } from "./riv";
+import type { RivBackend } from "./riv-module";
 
 declare const self: DedicatedWorkerGlobalScope;
 
 /** 主线程 → Worker */
 export type ToWorker =
+  | { t: "riv"; backend: RivBackend }
   /** 连接控制端服务（断了之后由主线程决定什么时候重连） */
   | { t: "open"; url: string }
   /** 断开（主线程等回复超时了）：之后和断线一样处理 */
@@ -333,6 +336,9 @@ function unbind(ch: number) {
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   switch (m.t) {
+    case "riv":
+      installRiv(m.backend);
+      return;
     case "open":
       open(m.url);
       return;

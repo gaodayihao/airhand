@@ -38,6 +38,7 @@ import type { FromWorker, ToWorker } from "./console-worker";
 import type { Area, EnhanceLevel } from "./enhance";
 import type { ThumbStyle } from "./thumb-filter";
 import ConsoleWorker from "./console-worker?worker";
+import { rivBackend } from "./riv-module";
 
 /** 仅桌面版主窗口，坐标相对 WebView 的宽高。 */
 export interface VideoRect { x: number; y: number; w: number; h: number }
@@ -163,6 +164,11 @@ export class ConsoleLink {
     this.url = url;
     this.worker = new ConsoleWorker();
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => this.onWorker(e.data);
+    void rivBackend.then((backend) => {
+      if (!backend || this.disposed) return;
+      try { this.post({ t: "riv", backend }); }
+      catch (error) { console.warn("can't share RIV decoder with Worker", error); }
+    });
     void this.open();
     setInterval(() => void this.ping(), PING_MS);
   }
