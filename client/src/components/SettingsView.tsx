@@ -220,6 +220,8 @@ function CopyButton({ text }: { text: string }) {
 function GeneralPage() {
   const t = useT();
   const app = useStore((s) => s.app);
+  const playRemoteSound = useStore((s) => s.playRemoteSound);
+  const soundSaveFailed = useStore((s) => s.soundSaveFailed);
   const web = api.kind === "web";
   return (
     <>
@@ -234,6 +236,19 @@ function GeneralPage() {
         <Row title={t("toolbar.position")} desc={t("toolbar.hint")}>
           <ToolbarPositionPicker />
         </Row>
+      </Group>
+      <Group>
+        <ToggleRow
+          title={t("settings.playRemoteSound")}
+          desc={
+            <>
+              <div>{t("settings.playRemoteSoundHint")}</div>
+              {soundSaveFailed && <div className="field-error">{t("settings.soundSaveFailed")}</div>}
+            </>
+          }
+          checked={playRemoteSound}
+          onChange={(on) => void store.setPlayRemoteSound(on)}
+        />
       </Group>
       <Group title={t("settings.language")}>
         <Row title="Language / 语言">

@@ -41,6 +41,7 @@ export function remember(
     mouse: seen.mouse ?? old?.mouse ?? null,
     swapCtrlCommand: seen.swapCtrlCommand ?? old?.swapCtrlCommand ?? false,
     // 只在用户更改时更新，连接和重连（包括终端、扩展屏）不覆盖。
+    autoPrivacy: old?.autoPrivacy ?? false,
     viewStyle: old?.viewStyle ?? null,
     virtualDisplay: old?.virtualDisplay ?? null,
     virtualLayout: old?.virtualLayout,
@@ -54,7 +55,7 @@ export function remember(
 export function patchDevice(
   list: SavedDevice[],
   code: string,
-  patch: Partial<Pick<SavedDevice, "alias" | "quality" | "mouse" | "swapCtrlCommand" | "viewStyle" | "virtualDisplay" | "virtualLayout">>,
+  patch: Partial<Pick<SavedDevice, "alias" | "quality" | "mouse" | "swapCtrlCommand" | "autoPrivacy" | "viewStyle" | "virtualDisplay" | "virtualLayout">>,
 ) {
   if (!list.some((d) => d.code === code)) return list;
   return list.map((d) => (d.code === code ? { ...d, ...patch } : d));

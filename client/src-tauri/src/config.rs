@@ -158,6 +158,8 @@ pub struct Settings {
     pub privacy_mode: bool,
     /// 控制端在远程画面上自行绘制光标，默认用系统指针。
     pub software_cursor: bool,
+    /// 新会话是否在控制端播放远程声音，与被控端扬声器静音无关。
+    pub play_remote_sound: bool,
     /// Windows 虚拟显示器的渲染显卡（DXGI 名称）。之后在设置 → 本机里改了以 `host::virtual_display::gpu` 为准
     #[cfg(windows)]
     pub virtual_display_gpu: Option<String>,
@@ -208,6 +210,7 @@ impl Default for Settings {
             theme: crate::theme::Theme::System,
             privacy_mode: true,
             software_cursor: false,
+            play_remote_sound: true,
             #[cfg(windows)]
             virtual_display_gpu: None,
             lock_on_end: false,
@@ -387,6 +390,9 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(on) = doc.get("software_cursor").and_then(Item::as_bool) {
         s.software_cursor = on;
+    }
+    if let Some(on) = doc.get("play_remote_sound").and_then(Item::as_bool) {
+        s.play_remote_sound = on;
     }
     #[cfg(target_os = "linux")]
     {
@@ -868,6 +874,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("software_cursor").and_then(Item::as_bool) {
         put_software_cursor(&mut doc, on);
     }
+    if let Some(on) = old.get("play_remote_sound").and_then(Item::as_bool) {
+        put_play_remote_sound(&mut doc, on);
+    }
     if let Some(on) = old.get("lock_on_end").and_then(Item::as_bool) {
         put_lock_on_end(&mut doc, on);
     }
@@ -1208,6 +1217,22 @@ fn put_software_cursor(doc: &mut DocumentMut, on: bool) {
         tr!(
             "# 控制端用软件光标代替系统指针（鼠标菜单，默认关闭）\n",
             "# Draw a software cursor instead of the system pointer on the controller (Mouse menu, off by default)\n"
+        )
+    });
+}
+
+pub fn save_play_remote_sound(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_play_remote_sound(doc, on);
+        Ok(())
+    })
+}
+
+fn put_play_remote_sound(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "play_remote_sound", toml_edit::value(on), || {
+        tr!(
+            "# 控制端连接时播放远程声音（默认开启）\n",
+            "# Play remote sound when connecting (on by default)\n"
         )
     });
 }
@@ -2337,6 +2362,7 @@ mod tests {
             quality: None,
             mouse: None,
             swap_ctrl_command: false,
+            auto_privacy: true,
             view_style: Some(crate::devices::ViewStyle::Native { percent: 75 }),
             virtual_layout: vec![],
             virtual_display: Some(airhand_proto::session::VirtualDisplaySettings {
@@ -2462,6 +2488,18 @@ mod tests {
         assert!(parse(&again.to_string()).unwrap().software_cursor);
         put_software_cursor(&mut again, false);
         assert!(!parse(&again.to_string()).unwrap().software_cursor);
+    }
+
+    #[test]
+    fn remote_sound_defaults_on_and_survives_regeneration() {
+        let mut doc = regenerate(None).unwrap();
+        assert!(parse(&doc.to_string()).unwrap().play_remote_sound);
+        assert!(parse("play_remote_sound = 0").unwrap().play_remote_sound);
+        put_play_remote_sound(&mut doc, false);
+        let mut again = regenerate(Some(&doc.to_string())).unwrap();
+        assert!(!parse(&again.to_string()).unwrap().play_remote_sound);
+        put_play_remote_sound(&mut again, true);
+        assert!(parse(&again.to_string()).unwrap().play_remote_sound);
     }
 
     /// 主窗口的外观：默认跟随系统；选过的写在设置里、再选只改值；文件被删掉重新生成时接着用；写错了就跟随系统

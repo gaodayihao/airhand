@@ -95,6 +95,8 @@ pub struct AppState {
     security_prefs: Mutex<config::ControllerSecurityPrefs>,
     /// 控制台关闭再打开时沿用上次的光标设置。
     software_cursor: AtomicBool,
+    /// 控制台新建会话时是否默认播放远程声音。
+    play_remote_sound: AtomicBool,
 }
 
 #[derive(Default)]
@@ -297,6 +299,7 @@ fn show_console_window(app: &AppHandle) {
     let security = state.security_prefs.lock().unwrap().clone();
     let security_json = serde_json::to_string(&security).unwrap_or_else(|_| "{}".into());
     let software_cursor = state.software_cursor.load(Ordering::Relaxed);
+    let play_remote_sound = state.play_remote_sound.load(Ordering::Relaxed);
     let thumb_style = thumbs::load_thumb_style();
     // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
@@ -323,7 +326,7 @@ fn show_console_window(app: &AppHandle) {
             .title(console_title())
             // WebView 数据目录是临时的，建窗时注入当前语言、外观、缩略图风格和软件光标偏好。
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_SECURITY__ = {security_json}; window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; window.__AIRHAND_THUMB_STYLE__ = {:?};",
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_SECURITY__ = {security_json}; window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound}; window.__AIRHAND_THUMB_STYLE__ = {:?};",
                 i18n::current().code(),
                 theme.code(),
                 thumb_style
@@ -1007,6 +1010,25 @@ async fn set_software_cursor(state: tauri::State<'_, AppState>, on: bool) -> Res
         .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
+#[tauri::command]
+async fn set_play_remote_sound(state: tauri::State<'_, AppState>, on: bool) -> Result<(), Problem> {
+    state.play_remote_sound.store(on, Ordering::Relaxed);
+    #[cfg(windows)]
+    if state.service_mode {
+        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+            link.send(winsvc::ipc::ToAgent::SetPlayRemoteSound { on });
+            return Ok(());
+        }
+        return Err(Problem::failed(
+            "the Airhand service isn't reachable from this session",
+        ));
+    }
+    tauri::async_runtime::spawn_blocking(move || config::save_play_remote_sound(on))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
 /// 只在打开设置 → 本机时列举显卡，不在主线程或每次刷新被控端状态时做。
 #[tauri::command]
 async fn virtual_display_gpus() -> Result<Vec<String>, Problem> {
@@ -1411,6 +1433,7 @@ pub fn run() {
             theme: Mutex::new(config::settings().theme),
             security_prefs: Mutex::new(config::controller_security_prefs()),
             software_cursor: AtomicBool::new(config::settings().software_cursor),
+            play_remote_sound: AtomicBool::new(config::settings().play_remote_sound),
         })
         // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
         // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）
@@ -1424,6 +1447,7 @@ pub fn run() {
             set_theme,
             save_security_prefs,
             set_software_cursor,
+            set_play_remote_sound,
             host_state,
             read_terminal,
             virtual_display_gpus,

@@ -13,10 +13,12 @@ class SavedDeviceTest {
     fun ctrlCommandSwapIsOffByDefaultAndRemembered() {
         val old = SavedDevice.parse(JSONObject().put("code", "482913").put("hostOs", "macOS"))
         assertFalse(old.swapCtrlCommand)
+        assertFalse(old.autoPrivacy)
         assertNull(old.remoteUploadDir)
         assertNull(old.extensionResolution)
         val on = old.copy(
             swapCtrlCommand = true,
+            autoPrivacy = true,
             remoteUploadDir = "D:\\Recv",
             extensionResolution = ExtensionResolution(1600, 1068),
         )

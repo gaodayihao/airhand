@@ -191,6 +191,8 @@ final class RemoteSession {
             guard let self, !self.viewOnly else { return }
             self.command { Commands.input($0, events) }
         }
+        // 只在新建会话时读偏好。重连沿用这次连接的实际开关。
+        privacyWanted = !viewOnly && extensionSize == nil && saved?.autoPrivacy == true
     }
 
     func start() {

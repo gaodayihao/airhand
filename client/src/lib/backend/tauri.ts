@@ -186,6 +186,13 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return save;
   }
 
+  private soundSave = Promise.resolve();
+  savePlayRemoteSound(on: boolean) {
+    const save = this.soundSave.then(() => invoke<void>("set_play_remote_sound", { on }));
+    this.soundSave = save.catch(() => {});
+    return save;
+  }
+
   onLangChanged(cb: (lang: Lang) => void) {
     return unlistenLater(listen<Lang>("lang-changed", (e) => cb(e.payload)));
   }

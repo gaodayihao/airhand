@@ -123,6 +123,9 @@ const en: Record<MsgKey, Msg> = {
   "toolbar.left": "Left",
   "toolbar.right": "Right",
   "settings.language": "Language",
+  "settings.playRemoteSound": "Play remote sound when connecting",
+  "settings.playRemoteSoundHint": "Applies to new sessions only. You can still toggle playback in the toolbar without changing the host's speakers.",
+  "settings.soundSaveFailed": "Couldn't save your sound preference. Check this switch before connecting next time you open the console.",
   "settings.name": "Device name",
   "settings.nameHint": "The name other computers see for this one (the computer name)",
   "settings.nameHintWeb": "The name remote computers see for this console (AIRHAND_NAME)",
@@ -319,6 +322,8 @@ const en: Record<MsgKey, Msg> = {
   "devices.open": "Open",
   "devices.known": "{name}",
   "devices.terminal": "Open a terminal (no screen)",
+  "devices.autoPrivacy": "Start privacy mode when connecting",
+  "devices.autoPrivacyHint": "Requests privacy mode on the next remote desktop connection, subject to the host’s settings. Check that it’s on before you start working.",
   "devices.files": "File transfer (no screen)",
 
   "preset.saver": "Data saver",

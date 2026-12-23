@@ -129,6 +129,9 @@ export default {
   "toolbar.left": "左侧",
   "toolbar.right": "右侧",
   "settings.language": "语言",
+  "settings.playRemoteSound": "连接时播放远程声音",
+  "settings.playRemoteSoundHint": "仅影响新连接。可在工具栏单独开关本次播放，不改变对方的扬声器设置。",
+  "settings.soundSaveFailed": "未能保存声音设置。重新打开控制台后，请在连接前检查此开关。",
   "settings.name": "本机名称",
   "settings.nameHint": "对方电脑上显示的这台设备的名字（计算机名）",
   "settings.nameHintWeb": "对方电脑上显示的控制端名称（AIRHAND_NAME）",
@@ -327,6 +330,8 @@ export default {
   "devices.open": "已打开",
   "devices.known": "{name}",
   "devices.terminal": "打开终端（不传画面）",
+  "devices.autoPrivacy": "连接时自动开启防窥模式",
+  "devices.autoPrivacyHint": "下次远程控制时按对方设置尝试开启。请确认防窥已开启后再操作。",
   "devices.files": "文件传输（不传画面）",
 
   // 画质预设

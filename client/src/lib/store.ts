@@ -92,6 +92,7 @@ interface State {
   devices: SavedDevice[];
   /** 我的设备能不能保存（桌面版：config.toml）；网页版只在本页面的内存里 */
   devicesSaved: boolean;
+  devicesSaveFailed: boolean;
   confirm: Confirm;
   server: ServerState;
   /**
@@ -121,6 +122,9 @@ interface State {
   localCursor: boolean;
   /** 在本机用图片代替系统指针，不改变发给对方的坐标或画质设置。 */
   softwareCursor: boolean;
+  /** 只在新建会话时读取，断线重连沿用会话内的选择。 */
+  playRemoteSound: boolean;
+  soundSaveFailed: boolean;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
   /** Windows 桌面端：是否在远程画面聚焦时接管 Win / Alt+Tab 等系统快捷键（默认开启） */
@@ -145,6 +149,7 @@ const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SOFTWARE_CURSOR_KEY = "airhand.softwareCursor";
+const PLAY_REMOTE_SOUND_KEY = "airhand.playRemoteSound";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const CAPTURE_SYSTEM_KEYS_KEY = "airhand.captureSystemKeys";
 const PRIVACY_MODE_KEY = "airhand.privacyMode";
@@ -238,13 +243,14 @@ export function loadLocalCursor(): boolean {
 }
 
 /** 桌面版的 WebView 是临时的，和外观一样从配置文件注入；网页版才读浏览器存储。 */
-function loadSoftwareCursor(): boolean {
-  const saved = (globalThis as { __AIRHAND_SOFTWARE_CURSOR__?: boolean }).__AIRHAND_SOFTWARE_CURSOR__;
+const injected = globalThis as { __AIRHAND_SOFTWARE_CURSOR__?: boolean; __AIRHAND_PLAY_REMOTE_SOUND__?: boolean };
+function loadToggle(key: string, saved: boolean | undefined, fallback: boolean): boolean {
   if (typeof saved === "boolean") return saved;
   try {
-    return globalThis.localStorage?.getItem(SOFTWARE_CURSOR_KEY) === "1";
+    const value = globalThis.localStorage?.getItem(key);
+    return value === "1" ? true : value === "0" ? false : fallback;
   } catch {
-    return false;
+    return fallback;
   }
 }
 
@@ -268,11 +274,13 @@ export function loadCaptureSystemKeys(): boolean {
 }
 
 /** 记下这台电脑的显示偏好 */
-function saveLocal(key: string, value: string) {
+function saveLocal(key: string, value: string): boolean {
   try {
     globalThis.localStorage?.setItem(key, value);
+    return true;
   } catch {
     // 存不了（例如浏览器禁用了存储）：只在这次有效
+    return false;
   }
 }
 
@@ -318,6 +326,7 @@ let state: State = {
   recent: [],
   devices: [],
   devicesSaved: false,
+  devicesSaveFailed: false,
   confirm: null,
   server: { state: "connecting" },
   serverProblem: null,
@@ -330,7 +339,9 @@ let state: State = {
   toolbarEdge: loadToolbarEdge(),
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
-  softwareCursor: loadSoftwareCursor(),
+  softwareCursor: loadToggle(SOFTWARE_CURSOR_KEY, injected.__AIRHAND_SOFTWARE_CURSOR__, false),
+  playRemoteSound: loadToggle(PLAY_REMOTE_SOUND_KEY, injected.__AIRHAND_PLAY_REMOTE_SOUND__, true),
+  soundSaveFailed: false,
   scrollStyle: loadScrollStyle(),
   captureSystemKeys: loadCaptureSystemKeys(),
   privacyMode: loadPrivacyMode(),
@@ -476,6 +487,14 @@ export const store = {
     else saveLocal(SOFTWARE_CURSOR_KEY, softwareCursor ? "1" : "0");
     set({ softwareCursor });
     for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
+  },
+  setPlayRemoteSound: async (playRemoteSound: boolean) => {
+    if (playRemoteSound === state.playRemoteSound) return;
+    set({ playRemoteSound, soundSaveFailed: false });
+    const soundSaveFailed = api.savePlayRemoteSound
+      ? await api.savePlayRemoteSound(playRemoteSound).then(() => false, () => true)
+      : !saveLocal(PLAY_REMOTE_SOUND_KEY, playRemoteSound ? "1" : "0");
+    if (state.playRemoteSound === playRemoteSound && state.soundSaveFailed !== soundSaveFailed) set({ soundSaveFailed });
   },
   /** 滚屏方式：记下来，下一次移动指针时生效 */
   setScrollStyle: (scrollStyle: ScrollStyle) => {

@@ -193,6 +193,7 @@ class RemoteSession(
     private var privacyWanted: PrivacyMode? = null
     @Volatile
     private var privacySeenActive = false
+    private val autoPrivacy = initialMode == Mode.CONTROL && saved?.autoPrivacy == true
 
     /**
      * 对方能不能接这里的手柄（Hello 之后对方会说，见 [Gamepads]）。对方不能接（手机、旧版本）、还没说、重连的间隙里为 null：
@@ -386,7 +387,15 @@ class RemoteSession(
                 sentAudio = withAudio
                 // 防窥模式、静音、结束后锁屏也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
                 val sec = app.settings.value
-                val wantedMode = if (viewOnly || extension != null) PrivacyMode.OFF else (privacyWanted ?: if (sec.autoPrivacy) sec.privacyMode else PrivacyMode.OFF)
+                val wantedMode = if (viewOnly || extension != null) {
+                    PrivacyMode.OFF
+                } else {
+                    privacyWanted ?: if (autoPrivacy || sec.autoPrivacy) {
+                        if (sec.privacyMode != PrivacyMode.OFF) sec.privacyMode else PrivacyMode.OVERLAY
+                    } else {
+                        PrivacyMode.OFF
+                    }
+                }
                 val cmd = Commands.connect(
                     code,
                     resume,

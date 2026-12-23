@@ -248,6 +248,8 @@ export class RemoteSession implements GamepadTarget {
   displayOffSupported = false;
   /** 这个会话里防窥开着过：之后对方说“关着”才是真的被关掉了（握手里的第一条状态是开启之前的） */
   private privacySeenActive = false;
+  /** 新建桌面会话时读一次设备级自动防窥偏好。 */
+  private readonly autoPrivacy: boolean;
   /** 被控端现在静音着吗（对方说的）；做不到静音的原因（英文技术信息） */
   hostMuted = false;
   securityDetail: string | null = null;
@@ -413,7 +415,8 @@ export class RemoteSession implements GamepadTarget {
       this.extension = extension;
     }
     this.initialMode = this.mode = mode;
-    if (this.application) this.audioEnabled = false;
+    this.audioEnabled = !this.application && (store.get().playRemoteSound ?? true);
+    this.autoPrivacy = mode === "desktop" && saved?.autoPrivacy === true;
     if (mode !== "desktop") this.clipboardSync = this.gamepadEnabled = false;
     this.code = code;
     this.codeNum = Number(code.replace(/\D/g, ""));
@@ -650,7 +653,9 @@ export class RemoteSession implements GamepadTarget {
           audio,
           view,
           // 重连时沿用这个会话现在的模式（对方的屏幕不会在重连的间隙里露出来）；新连接按设置
-          privacyMode: (this.viewOnly || this.extension) ? "off" : (this.privacyWanted ?? (sec.autoPrivacy ? sec.privacyMode : "off")),
+          privacyMode: (this.viewOnly || this.extension || this.application)
+            ? "off"
+            : (this.privacyWanted ?? ((this.autoPrivacy || sec.autoPrivacy) ? (sec.privacyMode !== "off" ? sec.privacyMode : "overlay") : "off")),
           privacyPreset: (this.viewOnly || this.extension) ? "" : sec.privacyPreset,
           hostMute: !this.viewOnly && !this.extension && sec.hostMute,
           restoreAudioOnEnd: sec.restoreAudioOnEnd,

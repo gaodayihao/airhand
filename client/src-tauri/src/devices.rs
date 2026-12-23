@@ -79,6 +79,9 @@ pub struct Device {
     pub mouse: Option<String>,
     #[serde(default)]
     pub swap_ctrl_command: bool,
+    /// 新建远程桌面时请求防窥，不保存会话中临时切换的状态。
+    #[serde(default)]
+    pub auto_privacy: bool,
     #[serde(default)]
     pub view_style: Option<ViewStyle>,
     /// 普通桌面的虚拟屏请求。Windows 读回的实际值、扩展屏的握手尺寸都不保存在这里。
@@ -217,6 +220,7 @@ fn from_table(t: &Table) -> Option<Device> {
             .and_then(mouse_mode)
             .map(Into::into),
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
+        auto_privacy: t.get("auto_privacy").and_then(Item::as_bool) == Some(true),
         view_style: t.get("view_style").and_then(view_style_from),
         virtual_display: t.get("virtual_display").and_then(virtual_display_from),
         virtual_layout: t
@@ -371,6 +375,9 @@ pub fn to_table(d: &Device) -> Option<Table> {
     if d.swap_ctrl_command {
         t["swap_ctrl_command"] = toml_edit::value(true);
     }
+    if d.auto_privacy {
+        t["auto_privacy"] = toml_edit::value(true);
+    }
     if let Some(style) = d.view_style.filter(ViewStyle::valid) {
         let mut it = InlineTable::new();
         match style {
@@ -506,6 +513,7 @@ mod tests {
             }),
             mouse: Some("game".into()),
             swap_ctrl_command: true,
+            auto_privacy: true,
             view_style: Some(ViewStyle::Native { percent: 150 }),
             virtual_layout: vec![],
             virtual_display: Some(VirtualDisplaySettings {
@@ -585,6 +593,7 @@ mod tests {
             quality: None,
             mouse: None,
             swap_ctrl_command: false,
+            auto_privacy: false,
             view_style: None,
             virtual_display: None,
             last_used: 0,
@@ -593,6 +602,7 @@ mod tests {
         };
         let bare_table = to_table(&bare).unwrap();
         assert!(!bare_table.contains_key("swap_ctrl_command"));
+        assert!(!bare_table.contains_key("auto_privacy"));
         assert_eq!(from_table(&bare_table), Some(bare));
         assert!(t.to_string().contains("mouse = \"game\""));
         // 自动（默认）和不认识的鼠标模式不写进文件，读回来是自动
