@@ -141,7 +141,7 @@ body,
   place-content: center;
   height: 100%;
   color: var(--primary);
-  font-size: var(--type-title);
+  font-size: var(--type-title, 20px);
   font-weight: 600;
 }
 button {
