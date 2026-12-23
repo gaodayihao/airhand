@@ -7,13 +7,14 @@ import org.junit.Test
 
 /** 外接键盘的哪些按键在输入法之前发：Ctrl / ⌘ 的组合键，抬起跟着按下走 */
 class ImeBypassTest {
-    private val b = ImeBypass()
+    private val b = ShortcutKeys()
 
     /** 模拟 RemoteView.onKeyPreIme：要提前的就当作已经发了 */
-    private fun down(keyCode: Int, shortcut: Boolean, repeatCount: Int = 0): Boolean =
-        b.early(keyCode, true, shortcut).also { if (it) b.sent(keyCode, repeatCount) }
+    private fun down(keyCode: Int, shortcut: Boolean, repeatCount: Int = 0): Boolean = b.handle(
+        1, keyCode, KeyEvent.ACTION_DOWN, repeatCount, if (shortcut) KeyEvent.META_CTRL_ON else 0, system = false,
+    ) { true }
 
-    private fun up(keyCode: Int): Boolean = b.early(keyCode, false, false)
+    private fun up(keyCode: Int): Boolean = b.handle(1, keyCode, KeyEvent.ACTION_UP, 0, 0, system = false) { true }
 
     /** 先松开 Ctrl：C 的抬起已经不带 Ctrl，也要在输入法之前发 */
     @Test
@@ -51,14 +52,17 @@ class ImeBypassTest {
     /** 软键盘关闭时（!keyboardWanted）所有普通键都在输入法之前发，切换开关时抬起依然跟着按下走 */
     @Test
     fun releaseFollowsDownAcrossKeyboardWantedToggle() {
+        fun downWithBypass(keyCode: Int, bypassAll: Boolean): Boolean = b.handle(
+            1, keyCode, KeyEvent.ACTION_DOWN, 0, 0, system = false, bypassAll = bypassAll,
+        ) { true }
         // 软键盘关着时按下普通键和空格：在输入法之前发；即使抬起前打开了软键盘，抬起也继续提前发
-        assertTrue(down(KeyEvent.KEYCODE_K, true))
-        assertTrue(down(KeyEvent.KEYCODE_SPACE, true))
+        assertTrue(downWithBypass(KeyEvent.KEYCODE_K, bypassAll = true))
+        assertTrue(downWithBypass(KeyEvent.KEYCODE_SPACE, bypassAll = true))
         assertTrue(up(KeyEvent.KEYCODE_K))
         assertTrue(up(KeyEvent.KEYCODE_SPACE))
 
         // 软键盘开着时按下普通键给了输入法，即使抬起前关掉了软键盘，抬起依然交给输入法
-        assertFalse(down(KeyEvent.KEYCODE_K, false))
+        assertFalse(downWithBypass(KeyEvent.KEYCODE_K, bypassAll = false))
         assertFalse(up(KeyEvent.KEYCODE_K))
     }
 }

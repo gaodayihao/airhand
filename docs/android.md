@@ -43,9 +43,14 @@ The menu shows the device name, connection details and safety code. Keyboard, so
   - Forwarding is off by default and unavailable in view-only mode. The microphone icon above the remote screen turns green when sending. Tap it to stop. Leaving the app, switching to view only or losing the connection turns forwarding off. Turn it back on manually when you return.
 - **Mouse & touch**: mouse lock, local cursor, wheel and two-finger scrolling
 - **Clipboard**: send to the remote clipboard or type the text
-- **Keyboard & input**: double-tap the menu button for the keyboard, shortcuts (system actions when controlling a phone)
+- **Keyboard & input**: double-tap the menu button for the keyboard, send or capture shortcuts (system actions when controlling a phone)
 - **Game controls**: game keys and gamepads for computers; **On-screen keys** for phones
 - **Gestures**
+
+**System shortcuts on a physical keyboard**: when controlling a computer, turn on **Input → Keyboard → Capture system shortcuts** and close the menu to send `Win`, `Win+R`, `Alt+Tab` and similar shortcuts directly. This is off by default and applies only to the current session. Opening the menu or notification shade, switching away or losing the connection releases held keys and returns shortcuts to Android. Switching to view only turns capture off.
+
+- Android API 36.1 and later use window keyboard capture. On older versions, follow the prompt to enable **Airhand shortcuts** in Accessibility settings, then return to the session. You don’t need to enable “Airhand remote control” or share this device’s screen.
+- This service requests key filtering only while capture is on and the remote screen has focus. It doesn’t log keys or read the screen. Back, Home, volume and power stay local. If Android reserves a combination, use the shortcut list or add a custom shortcut instead.
 
 **Typing in VMware Workstation**: click inside the VM to give it keyboard focus. When the Windows host recognizes the guest console, it automatically converts text from the phone keyboard and **Type it in** to keystrokes. For text that requires an input method, such as Chinese, copy it on the phone, choose **Input → Clipboard → Send to the remote clipboard**, then paste inside the VM (usually `Ctrl+Shift+V` in GNOME Terminal). This requires [VMware clipboard sharing](limitations.md#windows).
 

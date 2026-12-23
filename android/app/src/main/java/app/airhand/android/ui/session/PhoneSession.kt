@@ -470,6 +470,10 @@ fun PhoneSession(
         val showControls = controlComputer && live && !covered && !inputBar && editor == null
         val showGame = showControls && gameOn
         val showGameTips = showGame && GAME_TIPS !in settings.tipsSeen
+        if (hasShortcuts && controlComputer && live && !covered && !menu && !filesOpen && !confirmExit &&
+            !unlockDialogOpen && editor == null && !showTips && !showGameTips) {
+            CaptureSystemShortcuts(session, view)
+        }
         val shownMouse = mouse.takeIf { showControls && it.enabled }
         LaunchedEffect(showGame, gameLayout, shownMouse) { view.setGame(if (showGame) gameLayout else null, shownMouse) }
         // 画面上的手柄：只是收起时放回原位、不拔掉（游戏不会以为手柄断开了）；关掉游戏按键、换成没有手柄的方案时拔掉
@@ -1162,6 +1166,7 @@ private fun SessionDrawerOverlay(
                                 if (actions.isNotEmpty()) {
                                     SystemActions(actions, onSendAction)
                                 } else {
+                                    if (ShortcutDefaults.supports(os)) ShortcutCaptureRow(session)
                                     if (os == OsKind.MAC) SwapCtrlCommand(session)
                                     Shortcuts(os, onSendCombo)
                                 }
@@ -2153,6 +2158,7 @@ private fun PeripheralsCategoryPage(
         desc = stringResource(R.string.right_alt_as_win_desc),
         checked = settings.rightAltAsWin,
     ) { v -> onUpdate { it.copy(rightAltAsWin = v) } }
+    if (ShortcutDefaults.supports(os)) ShortcutCaptureRow(session)
     if (os == OsKind.MAC) SwapCtrlCommand(session)
 
     HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
@@ -2283,7 +2289,7 @@ private fun PercentSliderRow(label: String, value: Int, min: Int, max: Int, step
 }
 
 @Composable
-private fun ToggleRow(
+internal fun ToggleRow(
     title: String,
     desc: String,
     checked: Boolean,
