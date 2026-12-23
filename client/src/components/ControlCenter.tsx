@@ -417,7 +417,7 @@ function SubPanel({
       return <DisplaysPanel s={s} onClose={onClose} onToast={onToast} />;
     case "virtualDisplay":
       return (s.virtualDisplay || s.virtualLayout)
-        ? <VirtualDisplayPanel s={s} status={s.virtualDisplay} layout={s.virtualLayout} key={JSON.stringify([s.virtualDisplay?.settings, s.virtualLayout?.monitors])} />
+        ? <VirtualDisplayPanel s={s} key={JSON.stringify([s.virtualDisplay?.settings, s.virtualLayout?.monitors])} />
         : null;
     case "quality":
       return <QualityPanel s={s} onClose={onClose} embedded />;

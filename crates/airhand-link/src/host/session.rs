@@ -230,6 +230,11 @@ impl std::fmt::Debug for Request {
             Self::Keyframe(k) => f.debug_tuple("Keyframe").field(k).finish(),
             Self::View(v) => f.debug_tuple("View").field(v).finish(),
             Self::Application(id) => f.debug_tuple("Application").field(id).finish(),
+            Self::ResizeApplication { id, size } => f
+                .debug_struct("ResizeApplication")
+                .field("id", id)
+                .field("size", size)
+                .finish(),
             Self::Clipboard(t) => f.debug_tuple("Clipboard").field(t).finish(),
             Self::ClipboardFiles(o) => f.debug_tuple("ClipboardFiles").field(o).finish(),
             Self::Audio(b) => f.debug_tuple("Audio").field(b).finish(),
@@ -244,8 +249,12 @@ impl std::fmt::Debug for Request {
             Self::OrientExtension(landscape) => {
                 f.debug_tuple("OrientExtension").field(landscape).finish()
             }
+            Self::PositionExtension(pos) => f.debug_tuple("PositionExtension").field(pos).finish(),
             Self::VirtualDisplay(settings) => {
                 f.debug_tuple("VirtualDisplay").field(settings).finish()
+            }
+            Self::VirtualLayout(monitors) => {
+                f.debug_tuple("VirtualLayout").field(monitors).finish()
             }
             Self::Terminal(t) => f.debug_tuple("Terminal").field(t).finish(),
             Self::Unlock(_) => f.debug_tuple("Unlock").field(&"<redacted>").finish(),

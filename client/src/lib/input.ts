@@ -325,7 +325,6 @@ export class RemoteInput {
   dispose() { this.reset(); this.abort.abort(); this.ime?.field.remove(); }
   releaseAll() {
     this.ime?.reset();
-    if (this.captionPress) this.waitForPress = true;
     this.captionPress = null;
     this.cancelEscHold();
     this.pressed.clear();

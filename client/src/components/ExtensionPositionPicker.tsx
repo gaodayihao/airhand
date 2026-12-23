@@ -1,7 +1,6 @@
 import { useId } from "react";
 import { EXTENSION_POSITIONS, type ExtensionPosition } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { LiquidChoices } from "./LiquidGlass";
 
 export function ExtensionPositionPicker({ value = "right", disabled, onChange }: {
   value?: ExtensionPosition; disabled: boolean; onChange: (position: ExtensionPosition) => void;
@@ -11,16 +10,15 @@ export function ExtensionPositionPicker({ value = "right", disabled, onChange }:
   return (
     <div className="field extension-position">
       <span className="field-label" id={id}>{t("extension.position")}</span>
-      <LiquidChoices count={EXTENSION_POSITIONS.length} index={EXTENSION_POSITIONS.indexOf(value)}
-        aria-labelledby={id} disabled={disabled}>
+      <div className="choices" role="radiogroup" aria-labelledby={id}>
         {EXTENSION_POSITIONS.map((position) => (
-          <label key={position} htmlFor={`${id}-${position}`}>
+          <label key={position} htmlFor={`${id}-${position}`} className={value === position ? "active" : undefined}>
             <input type="radio" name={id} id={`${id}-${position}`} value={position}
-              checked={value === position} onChange={() => onChange(position)} />
+              disabled={disabled} checked={value === position} onChange={() => onChange(position)} />
             <span>{t(`extension.${position}`)}</span>
           </label>
         ))}
-      </LiquidChoices>
+      </div>
     </div>
   );
 }

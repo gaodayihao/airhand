@@ -396,10 +396,11 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("streams", streams)
                 .finish(),
-            Self::Application { sid, window } => f
+            Self::Application { sid, window, size } => f
                 .debug_struct("Application")
                 .field("sid", sid)
                 .field("window", window)
+                .field("size", size)
                 .finish(),
             Self::Audio { sid, enabled } => f
                 .debug_struct("Audio")

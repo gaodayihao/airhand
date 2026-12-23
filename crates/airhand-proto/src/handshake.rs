@@ -502,6 +502,7 @@ mod tests {
             lock_on_end: false,
             file_transfer: true,
             path_mode: crate::session::PathMode::Direct,
+            extension_position: None,
         };
         let bytes = minicbor::to_vec(&intro).unwrap();
         let back: ControllerIntro = minicbor::decode(&bytes).unwrap();
