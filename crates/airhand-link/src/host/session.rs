@@ -202,6 +202,7 @@ pub enum Request {
     OrientExtension(bool),
     PositionExtension(airhand_proto::handshake::ExtensionPosition),
     VirtualDisplay(airhand_proto::session::VirtualDisplaySettings),
+    VirtualLayout(Vec<airhand_proto::session::VirtualMonitor>),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
     /// 锁屏一键登录（明文仅在安全桌面上注入并立即擦除，禁止落日志）
@@ -1090,6 +1091,7 @@ mod tests {
             ControllerMsg::OrientExtension { landscape: false },
             ControllerMsg::PositionExtension(airhand_proto::handshake::ExtensionPosition::Left),
             ControllerMsg::VirtualDisplay(Default::default()),
+            ControllerMsg::VirtualLayout(vec![]),
             ControllerMsg::Mic { enabled: true },
             ControllerMsg::Application { id: Some(7) },
             ControllerMsg::SelectDisplay { index: 1 },

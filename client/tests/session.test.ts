@@ -4,7 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
-import { extensionResolution, oriented } from "../src/lib/connection-form.ts";
+import { extensionResolution, oriented, validVirtualLayout } from "../src/lib/connection-form.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
@@ -63,18 +63,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   let resolve: (value: any) => void = () => {};
   const calls: any[] = [];
   const timers: (() => void)[] = [];
-  const storeState: any = {
-    enhance: "off",
-    decoders: ["h264"],
-    softwareCursor: false,
-    privacyMode: "overlay",
-    privacyPreset: "black",
-    autoPrivacy: true,
-    hostMute: true,
-    restoreAudioOnEnd: true,
-    lockOnEnd: true,
-  };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, oriented, extensionResolution,
+import { extensionResolution, oriented, validVirtualLayout } from "../src/lib/connection-form.ts";
     watchLocalScreen(cb: typeof screenChanged) {
       screenChanged = cb;
       return () => { screenChanged = undefined; };
@@ -103,6 +92,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
       command: async (c: any) => {
         calls.push(
           c.cmd === "settings" || c.cmd === "virtualDisplay" ? [c.cmd, c.sid, c.settings]
+          : c.cmd === "virtualLayout" ? [c.cmd, c.sid, plain(c.monitors)]
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "privacy" ? [c.cmd, c.sid, c.mode, c.preset]
           : c.cmd === "securityConfig" ? [c.cmd, c.sid, c.hostMute, c.restoreAudioOnEnd, c.lockOnEnd]
@@ -1465,6 +1455,78 @@ const primary = { width: 0, height: 0, scale: 0, follow: false };
 const custom = { width: 2560, height: 1440, scale: 150, follow: false };
 const displayReport = (state: string, settings = primary) => ({
   type: "virtualDisplay", status: { settings, state, width: 1920, height: 1080, scale: 125 },
+});
+
+const twoDisplays = [
+  { position: "left", settings: custom },
+  { position: "right", settings: { ...custom, width: 1080, height: 1920, scale: 100 } },
+];
+const layoutReport = (state: string, monitors: typeof twoDisplays = []) => ({
+  type: "virtualLayout", status: { monitors, state, actual: [] },
+});
+
+test("虚拟屏布局需要独占普通桌面，早到的能力只恢复一次，不重放旧单屏设置", async () => {
+  const h = sessionHarness();
+  const s = h.create("desktop", undefined, { virtualDisplay: custom, virtualLayout: twoDisplays });
+  const sent = () => h.calls.filter(c => c[0] === "virtualLayout" || c[0] === "virtualDisplay");
+  const opening = s.start();
+  h.event(windowsHello);
+  h.event(layoutReport("shared"));
+  h.event(displayReport("shared"));
+  h.resolve();
+  await opening;
+  s.configureVirtualLayout([]);
+  assert.deepEqual(sent(), []);
+  h.event(layoutReport("prepared"));
+  h.event(displayReport("prepared"));
+  h.event(layoutReport("applying", twoDisplays));
+  h.event({ type: "virtualDisplay", status: null });
+  h.event(layoutReport("ready", twoDisplays));
+  h.event(layoutReport("scaleFailed", twoDisplays));
+  assert.deepEqual(sent(), [["virtualLayout", 7, twoDisplays]]);
+  h.event({ type: "closed", retry: true, reason: { kind: "serverLost" } });
+  assert.equal(s.virtualLayout, null);
+  const reconnect = s.start();
+  h.event(layoutReport("ready", twoDisplays));
+  h.resolve();
+  await reconnect;
+  h.event(windowsHello);
+  assert.equal(sent().length, 1);
+  const patches: object[] = [];
+  s.onDisplaySettingsChange = (p: object) => patches.push(plain(p));
+  s.configureVirtualLayout([]);
+  assert.deepEqual(patches, [{ virtualLayout: [] }]);
+  h.event(layoutReport("prepared"));
+  h.event(displayReport("prepared"));
+  assert.deepEqual(sent().slice(1), [["virtualLayout", 7, []], ["virtualDisplay", 7, custom]]);
+});
+
+test("旧端、仅观看、错误的布局和已撤回的能力都不能主动建屏，单屏跟随不打断多屏", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.create("desktop", undefined, { virtualDisplay: { ...custom, follow: true } });
+  s.setForeground(true);
+  await s.start();
+  h.event(windowsHello);
+  h.event(displayReport("prepared"));
+  s.configureVirtualLayout(twoDisplays);
+  h.event(layoutReport("prepared"));
+  const old = h.screenChanged!;
+  s.configureVirtualLayout([...twoDisplays, ...twoDisplays, ...twoDisplays]);
+  s.configureVirtualLayout([{ ...twoDisplays[0], settings: { ...custom, follow: true } }]);
+  s.configureVirtualLayout([{ ...twoDisplays[0], settings: primary }]);
+  s.configureVirtualLayout([{ ...twoDisplays[0], settings: { ...custom, width: 8192, height: 4320 } }, twoDisplays[1]]);
+  assert.equal(h.calls.some(c => c[0] === "virtualLayout"), false);
+  s.configureVirtualLayout(twoDisplays);
+  old(custom);
+  h.event(layoutReport("ready", twoDisplays));
+  h.event({ type: "virtualLayout", status: null });
+  s.configureVirtualLayout([]);
+  h.event({ type: "viewOnly", on: true, locked: true });
+  h.event(layoutReport("prepared"));
+  s.configureVirtualLayout(twoDisplays);
+  assert.equal(s.virtualLayout, null);
+  assert.deepEqual(h.calls.filter(c => c[0] === "virtualLayout" || c[0] === "virtualDisplay"),
+    [["virtualLayout", 7, twoDisplays]]);
 });
 
 test("只记住用户应用的虚拟屏请求，重连等能力和独占权限，恢复一次，不用读回值覆盖", async () => {

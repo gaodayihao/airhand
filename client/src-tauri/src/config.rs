@@ -2338,6 +2338,7 @@ mod tests {
             mouse: None,
             swap_ctrl_command: false,
             view_style: Some(crate::devices::ViewStyle::Native { percent: 75 }),
+            virtual_layout: vec![],
             virtual_display: Some(airhand_proto::session::VirtualDisplaySettings {
                 scale: 125,
                 ..Default::default()

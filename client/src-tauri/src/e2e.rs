@@ -464,6 +464,7 @@ async fn e2e_roundtrip() {
             HostMsg::Privacy { state, detail, .. } => println!("防窥模式: {state:?} {detail:?}"),
             HostMsg::Extension { state, .. } => println!("无线扩展屏: {state:?}"),
             HostMsg::VirtualDisplay(status) => println!("虚拟屏: {status:?}"),
+            HostMsg::VirtualLayout(status) => println!("虚拟屏布局: {status:?}"),
             HostMsg::Gamepad { state, detail } => {
                 println!("手柄: {state:?} {detail:?}");
                 rep.gamepad = Some(state);

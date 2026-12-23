@@ -99,7 +99,8 @@ use airhand_proto::handshake::{
 use airhand_proto::media;
 use airhand_proto::session::{
     ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT, PathMode,
-    PrivacyMode, QualitySettings, StreamView, VirtualDisplaySettings, sanitize_privacy_preset,
+    PrivacyMode, QualitySettings, StreamView, VirtualDisplaySettings, VirtualMonitor,
+    sanitize_privacy_preset,
 };
 use airhand_proto::signal::{
     ClientMsg, PresenceTarget, PresenceUpdate, ResumeToken, ServerMsg, SessionGrant,
@@ -281,6 +282,10 @@ pub enum Command {
     VirtualDisplay {
         sid: u32,
         settings: VirtualDisplaySettings,
+    },
+    VirtualLayout {
+        sid: u32,
+        monitors: Vec<VirtualMonitor>,
     },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
@@ -547,6 +552,7 @@ impl Command {
             | Command::OrientExtension { sid, .. }
             | Command::PositionExtension { sid, .. }
             | Command::VirtualDisplay { sid, .. }
+            | Command::VirtualLayout { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -1124,6 +1130,12 @@ impl ControllerService {
             }
             Command::VirtualDisplay { sid, settings } => {
                 (sid, ControllerMsg::VirtualDisplay(settings))
+            }
+            Command::VirtualLayout { sid, monitors } => {
+                if !airhand_proto::session::valid_virtual_layout(&monitors) {
+                    return Ok(());
+                }
+                (sid, ControllerMsg::VirtualLayout(monitors))
             }
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();

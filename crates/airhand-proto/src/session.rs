@@ -362,6 +362,9 @@ pub enum HostMsg {
         #[n(1)]
         detail: Option<String>,
     },
+    /// 普通桌面可主动创建一组虚拟屏。旧控制端跳过此消息，仍可使用原来的单屏设置。
+    #[n(28)]
+    VirtualLayout(#[n(0)] Option<VirtualLayoutStatus>),
     /// 独立文件管理器事件（见 [`crate::fs`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(102)]
     FileManager(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<FsEvent>),
@@ -418,6 +421,39 @@ pub struct VirtualDisplayStatus {
     pub height: u32,
     #[n(4)]
     pub scale: u16,
+}
+
+/// 显式创建的屏幕按列表顺序向外排列。没有本机屏时，第一块为主屏。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualMonitor {
+    #[n(0)]
+    pub settings: VirtualDisplaySettings,
+    #[n(1)]
+    pub position: crate::handshake::ExtensionPosition,
+}
+
+/// 空列表恢复自动补屏。限制整组的像素数，不能把单块 8K 的预算乘以屏幕数量。
+pub fn valid_virtual_layout(monitors: &[VirtualMonitor]) -> bool {
+    monitors.len() <= crate::MAX_STREAMS as usize
+        && monitors
+            .iter()
+            .all(|m| m.settings.valid() && m.settings.width != 0 && !m.settings.follow)
+        && monitors
+            .iter()
+            .map(|m| m.settings.width * m.settings.height)
+            .sum::<u32>()
+            <= 8192 * 4320
+}
+
+#[derive(Encode, Decode, Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct VirtualLayoutStatus {
+    #[n(0)]
+    pub monitors: Vec<VirtualMonitor>,
+    #[n(1)]
+    pub state: VirtualDisplayState,
+    /// 与请求同序。尚未应用、无法确认独立输出时留空。
+    #[n(2)]
+    pub actual: Vec<VirtualDisplayStatus>,
 }
 
 open_enum! {
@@ -702,6 +738,7 @@ impl HostMsg {
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::VirtualDisplay(_)
+            | HostMsg::VirtualLayout(_)
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
@@ -1155,6 +1192,9 @@ pub enum ControllerMsg {
     /// 只在独占的独立扩展屏报告了位置后发送。不会移动物理屏。
     #[n(23)]
     PositionExtension(#[n(0)] crate::handshake::ExtensionPosition),
+    /// 只在收到 VirtualLayout 能力后发。整体替换本轮布局，不改变防窥开关。
+    #[n(24)]
+    VirtualLayout(#[n(0)] Vec<VirtualMonitor>),
 }
 
 impl std::fmt::Debug for ControllerMsg {
@@ -1195,6 +1235,9 @@ impl std::fmt::Debug for ControllerMsg {
             Self::PositionExtension(pos) => f.debug_tuple("PositionExtension").field(pos).finish(),
             Self::VirtualDisplay(settings) => {
                 f.debug_tuple("VirtualDisplay").field(settings).finish()
+            }
+            Self::VirtualLayout(monitors) => {
+                f.debug_tuple("VirtualLayout").field(monitors).finish()
             }
             Self::ViewOnly { on } => f.debug_struct("ViewOnly").field("on", on).finish(),
             Self::Application { id } => f.debug_struct("Application").field("id", id).finish(),
@@ -1241,6 +1284,7 @@ impl ControllerMsg {
             | Self::OrientExtension { .. }
             | Self::PositionExtension(_)
             | Self::VirtualDisplay(_)
+            | Self::VirtualLayout(_)
             | Self::Terminal(_)
             | Self::Unlock { .. }
             | Self::SecurityConfig { .. }

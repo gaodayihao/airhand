@@ -368,6 +368,7 @@ export interface SavedDevice {
   viewStyle?: { mode: "localFit" } | { mode: "native"; percent: number } | null;
   /** 用户在普通桌面应用的虚拟屏设置，不是 Windows 读回的实际值。 */
   virtualDisplay?: VirtualDisplaySettings | null;
+  virtualLayout?: VirtualMonitor[];
   /** 对方的端到端加密公钥（64 位十六进制，第一次连上时记下）：之后只认它 */
   hostKey: string | null;
 }
@@ -416,6 +417,16 @@ export interface VirtualDisplayStatus extends ExtensionResolution {
   scale: number;
 }
 
+export interface VirtualMonitor {
+  settings: VirtualDisplaySettings;
+  position: ExtensionPosition;
+}
+
+export interface VirtualLayoutStatus {
+  monitors: VirtualMonitor[];
+  state: VirtualDisplayStatus["state"];
+  actual: VirtualDisplayStatus[];
+}
 /**
  * 怎样连这台电脑（除了控制码），开始时的画质和声音。与 Rust 的 airhand_link::controller::ConnectOptions 对应，
  * 三种界面的 connect 都是这些字段加上控制码
@@ -741,6 +752,7 @@ export type SessionEvent =
   /** 被控端能不能接本机的麦克风：会话开始时一次，之后有变化再来；对方的版本旧时没有。detail：出错时的技术信息 */
   | { type: "mic"; state: MicState; detail: string | null }
   | { type: "virtualDisplay"; status: VirtualDisplayStatus | null }
+  | { type: "virtualLayout"; status: VirtualLayoutStatus | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
   | {
       type: "privacy";
@@ -841,6 +853,7 @@ export type Command =
   | { cmd: "orientExtension"; sid: number; landscape: boolean }
   | { cmd: "positionExtension"; sid: number; position: ExtensionPosition }
   | { cmd: "virtualDisplay"; sid: number; settings: VirtualDisplaySettings }
+  | { cmd: "virtualLayout"; sid: number; monitors: VirtualMonitor[] }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }
   /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏、键盘鼠标不起作用） */

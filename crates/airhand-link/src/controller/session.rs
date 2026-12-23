@@ -21,7 +21,7 @@ use airhand_proto::session::{
     AppWindow, ApplicationState, ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer,
     DisplayInfo, ExtensionState, GamepadSupport, HostMsg, MAX_GAMEPADS, MicState, Notice, Platform,
     PrivacyMode, PrivacyState, REPORT_EVERY, SystemAction, VideoReport, VirtualDisplayStatus,
-    sanitize_privacy_preset,
+    VirtualLayoutStatus, sanitize_privacy_preset, valid_virtual_layout,
 };
 use airhand_proto::terminal::{TermError, TermEvent};
 use airhand_proto::{MAX_STREAMS, datagram};
@@ -332,6 +332,9 @@ pub enum SessionEvent {
     ViewOnly { on: bool, locked: bool },
     VirtualDisplay {
         status: Option<VirtualDisplayStatus>,
+    },
+    VirtualLayout {
+        status: Option<VirtualLayoutStatus>,
     },
     /// 被控端是否支持无线扩展屏、本会话是否正在使用它
     Extension {
@@ -1049,6 +1052,17 @@ pub(super) async fn run(
                 HostMsg::VirtualDisplay(status) => {
                     let status = status.filter(|s| s.state.is_known() && s.settings.valid());
                     let _ = out.event(SessionEvent::VirtualDisplay { status });
+                }
+                HostMsg::VirtualLayout(status) => {
+                    let status = status.filter(|s| {
+                        s.state.is_known()
+                            && valid_virtual_layout(&s.monitors)
+                            && (s.actual.is_empty() || s.actual.len() == s.monitors.len())
+                            && s.actual
+                                .iter()
+                                .all(|d| d.state.is_known() && d.settings.valid())
+                    });
+                    let _ = out.event(SessionEvent::VirtualLayout { status });
                 }
                 HostMsg::Privacy {
                     state,

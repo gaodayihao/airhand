@@ -248,7 +248,7 @@ export function ControlCenter({
       label: s.extension ? t("extension.orientation") : t("cc.displays"),
     });
   }
-  if (!s.application && s.virtualDisplay) {
+  if (!s.application && (s.virtualDisplay || s.virtualLayout)) {
     rows.push({
       key: "virtualDisplay",
       icon: <IconMonitor size={16} />,
@@ -416,7 +416,9 @@ function SubPanel({
     case "displays":
       return <DisplaysPanel s={s} onClose={onClose} onToast={onToast} />;
     case "virtualDisplay":
-      return s.virtualDisplay ? <VirtualDisplayPanel s={s} status={s.virtualDisplay} key={JSON.stringify(s.virtualDisplay.settings)} /> : null;
+      return (s.virtualDisplay || s.virtualLayout)
+        ? <VirtualDisplayPanel s={s} status={s.virtualDisplay} layout={s.virtualLayout} key={JSON.stringify([s.virtualDisplay?.settings, s.virtualLayout?.monitors])} />
+        : null;
     case "quality":
       return <QualityPanel s={s} onClose={onClose} embedded />;
     case "window":

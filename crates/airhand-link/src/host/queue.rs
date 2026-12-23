@@ -87,6 +87,7 @@ impl Place {
             // 麦克风、手柄的状态很少变，跟在 Hello 后面按顺序发
             | HostMsg::Mic { .. }
             | HostMsg::VirtualDisplay(_)
+            | HostMsg::VirtualLayout(_)
             | HostMsg::Extension { .. }
             | HostMsg::Applications { .. }
             | HostMsg::Gamepad { .. }
