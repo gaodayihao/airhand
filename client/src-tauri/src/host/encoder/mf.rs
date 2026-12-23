@@ -154,7 +154,7 @@ fn probe_encoders(
     let frame = source
         .map(|src| GpuFrame::new(src, w, h, Rotation::None))
         .transpose()?;
-    MfEncoder::open_first(encoders, codec, w, h, 30, 3000, frame.as_ref()).map(drop)
+    MfEncoder::open_first(encoders, codec, w, h, 30, 3000, frame.as_ref(), false).map(drop)
 }
 
 pub fn has_hardware(codec: Codec) -> bool {

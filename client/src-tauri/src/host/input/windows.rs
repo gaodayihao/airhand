@@ -810,7 +810,15 @@ mod tests {
         let mut b = WinInjector::default();
         a.prepare();
         b.prepare();
-        let device = a.shared.as_ref().unwrap().lock().unwrap().device.clone();
+        let device = a
+            .shared
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .device()
+            .unwrap()
+            .clone();
         assert!(Arc::ptr_eq(
             a.shared.as_ref().unwrap(),
             b.shared.as_ref().unwrap()
@@ -940,7 +948,11 @@ mod tests {
         assert_eq!(read(&out), None);
         assert!(out.change(&mut own, key, true, true).is_none());
         assert_eq!(read(&out).unwrap()[0], 1);
-        out.device.device().device().on_link(LinkEvent::Reset);
+        out.device()
+            .unwrap()
+            .device()
+            .device()
+            .on_link(LinkEvent::Reset);
         assert_eq!(read(&out), None);
         assert!(out.change(&mut own, key, false, true).is_some());
         assert!(out.held.is_empty());

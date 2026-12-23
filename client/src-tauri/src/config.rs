@@ -991,7 +991,6 @@ fn edit_at(path: &Path, f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Resul
 /// 先写临时文件再改名，避免用写到一半的文件覆盖原件。
 /// 调用方串行写同一文件；macOS / Linux 上新目录为 700，文件为 600。
 pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
-    use std::io::Write;
     if let Some(dir) = path.parent() {
         #[cfg(unix)]
         {
