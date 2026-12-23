@@ -141,6 +141,8 @@ export class RemoteInput {
   /** 无边框应用：标题栏的单击、双击仍交给对方，拖动才交给本机窗口管理器。 */
   windowDrag: { hit(x: number, y: number, alt: boolean): boolean; start(): void } | null = null;
   private captionPress: PointerEvent | null = null;
+  /** 暂停输入前后不能用仍按着的 buttons 补出点击。 */
+  private waitForPress = false;
   /** 拦下来的快捷键：抬起时也不发 */
   private swallowed = new Set<string>();
   private abort = new AbortController();
@@ -229,6 +231,7 @@ export class RemoteInput {
     }
     if (!v) {
       this.captionPress = null;
+      this.waitForPress = true;
       this.cursor.leave();
       this.cancelEscHold();
       this.unlock();
@@ -325,6 +328,7 @@ export class RemoteInput {
   dispose() { this.reset(); this.abort.abort(); this.ime?.field.remove(); }
   releaseAll() {
     this.ime?.reset();
+    if (this.captionPress) this.waitForPress = true;
     this.captionPress = null;
     this.cancelEscHold();
     this.pressed.clear();
@@ -669,6 +673,10 @@ export class RemoteInput {
   private pointer(e: PointerEvent, urgent: boolean, move = false, edge?: "down" | "up") {
     // 游戏模式没锁定：什么也不发（不发绝对坐标，对方的光标留在原处）；点画面重新锁定的那一下也不发
     if (this.gamePaused || this.swallowing) return;
+    if (this.waitForPress) {
+      if (edge !== "down" && (edge === "up" || e.buttons)) return;
+      this.waitForPress = false;
+    }
     const buttons = this.buttonEvents(this.buttonsAfter(e, move, edge));
     if (this.relative) {
       this.moveBy(e);
@@ -742,7 +750,8 @@ export class RemoteInput {
         else if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= 4) {
           this.captionPress = null;
           // 系统拖动可能接管后续的松开。不能在重新进入画面时用 buttons 补出远端点击。
-            if (this.pressed.size) this.releaseAll();
+          this.waitForPress = true;
+          if (this.pressed.size) this.releaseAll();
           this.windowDrag?.start();
         }
         return;
@@ -794,6 +803,7 @@ export class RemoteInput {
     on("lostpointercapture", e => {
       if (this.captionPress && this.captionPress.pointerId === e.pointerId) {
         this.captionPress = null;
+        this.waitForPress = true;
       }
     });
     on("contextmenu", e => e.preventDefault());

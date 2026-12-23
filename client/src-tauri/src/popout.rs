@@ -98,7 +98,6 @@ pub fn on_new_window(
         .strip_prefix(PREFIX)
         .is_some_and(|r| r.starts_with(AT_CURSOR));
     let application = label.starts_with(APP_PREFIX);
-    let size = features.size().filter(|_| application);
     let (min_w, min_h) = if application {
         (64., 40.)
     } else {

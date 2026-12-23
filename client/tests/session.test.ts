@@ -76,6 +76,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     lockOnEnd: true,
   };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, oriented, extensionResolution, validVirtualLayout,
+    t: (key: string) => key,
     watchLocalScreen(cb: typeof screenChanged) {
       screenChanged = cb;
       return () => { screenChanged = undefined; };
@@ -149,7 +150,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     sandbox.api.view = () => session.view;
     return new sandbox.RemoteSession("123456", {}, saved, null, mode, extension);
   };
-  return { session, create, calls, timers, store: storeState, get screenChanged() { return screenChanged; },
+  return { session, create, calls, timers, store: storeState, api: sandbox.api, get screenChanged() { return screenChanged; },
     event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
 }
 
@@ -466,9 +467,9 @@ test("应用会话：不选屏，弹窗被拦截时在标签内接收，关闭�
 
 test("桌面应用按窗口而非编码分辨率显示，双向调整、最小化和还原只作用于当前窗口", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const { session: s, calls } = sessionHarness();
+  const { session: s, calls, api } = sessionHarness();
   const local: any[] = [];
-  s.link.popouts = { app: async (_label: string, action: any) => local.push(plain(action)) };
+  api.popouts = { app: async (_label: string, action: any) => local.push(plain(action)) };
   Object.assign(s, {
     mode: "application", state: "live", sid: 7, appState: "choose", applyCursor() {},
     input: { mode: "desktop", reset() {}, releaseAll() {} },
@@ -1525,11 +1526,11 @@ test("扩展屏位置独立于横竖屏，只在独占且被控端支持时调�
 test("桌面和仅观看恢复本地显示方式，固定倍率与 Windows 缩放互不覆盖", () => {
   const h = sessionHarness();
   const saved = { virtualDisplay: { width: 0, height: 0, scale: 125, follow: false } };
-  const s = h.create("desktop", undefined, saved);
+  const s = h.create("desktop", saved);
   s.onDisplaySettingsChange = (patch: object) => Object.assign(saved, plain(patch));
   for (const [mode, zoom] of [["native", 1.5], ["native", 1], ["localFit", 1], ["fit", 1]] as const) {
     s.setScaleMode(mode, zoom);
-    const next = h.create("viewOnly", undefined, saved);
+    const next = h.create("viewOnly", saved);
     assert.deepEqual([next.scaleMode, next.zoom], [mode, zoom]);
   }
   assert.deepEqual(saved, { virtualDisplay: { width: 0, height: 0, scale: 125, follow: false }, viewStyle: null });
@@ -1554,7 +1555,7 @@ const layoutReport = (state: string, monitors: typeof twoDisplays = []) => ({
 
 test("虚拟屏布局需要独占普通桌面，早到的能力只恢复一次，不重放旧单屏设置", async () => {
   const h = sessionHarness();
-  const s = h.create("desktop", undefined, { virtualDisplay: custom, virtualLayout: twoDisplays });
+  const s = h.create("desktop", { virtualDisplay: custom, virtualLayout: twoDisplays });
   const sent = () => h.calls.filter(c => c[0] === "virtualLayout" || c[0] === "virtualDisplay");
   const opening = s.start();
   h.event(windowsHello);
@@ -1590,7 +1591,7 @@ test("虚拟屏布局需要独占普通桌面，早到的能力只恢复一次�
 
 test("旧端、仅观看、错误的布局和已撤回的能力都不能主动建屏，单屏跟随不打断多屏", async () => {
   const h = sessionHarness(async () => granted);
-  const s = h.create("desktop", undefined, { virtualDisplay: { ...custom, follow: true } });
+  const s = h.create("desktop", { virtualDisplay: { ...custom, follow: true } });
   s.setForeground(true);
   await s.start();
   h.event(windowsHello);
@@ -1655,7 +1656,7 @@ test("只记住用户应用的虚拟屏请求，重连等能力和独占权限�
 test("从我的设备打开：虚拟屏能力早于 sid 或 Hello 也能恢复，断线重连已沿用选择则不重发", async () => {
   for (const early of ["status", "sid"]) {
     const h = sessionHarness();
-    const s = h.create("desktop", undefined, { virtualDisplay: custom });
+    const s = h.create("desktop", { virtualDisplay: custom });
     const sent = () => h.calls.filter(c => c[0] === "virtualDisplay");
     const opening = s.start();
     if (early === "status") h.event(windowsHello);
@@ -1678,7 +1679,7 @@ test("从我的设备打开：虚拟屏能力早于 sid 或 Hello 也能恢复�
 test("跟随本机用当前屏幕恢复，旋转不改保存值，权限撤回或用户改选后丢弃在途读数", async () => {
   const h = sessionHarness(async () => granted);
   const saved = { virtualDisplay: { ...custom, follow: true } };
-  const s = h.create("desktop", undefined, saved);
+  const s = h.create("desktop", saved);
   const changes: object[] = [];
   s.onDisplaySettingsChange = (patch: object) => changes.push(plain(patch));
   const sent = () => h.calls.filter(c => c[0] === "virtualDisplay").map(c => plain(c[2]));
@@ -1712,7 +1713,7 @@ test("仅观看、扩展屏和远程应用不下发桌面虚拟屏偏好，扩�
   for (const mode of ["viewOnly", "extension", "application"]) {
     const h = sessionHarness(async () => granted);
     const ext = mode === "extension" ? { width: 1080, height: 1920 } : undefined;
-    const s = h.create(mode, undefined, { virtualDisplay: custom, viewStyle: { mode: "localFit" } }, ext);
+    const s = h.create(mode, { virtualDisplay: custom, viewStyle: { mode: "localFit" } }, ext);
     s.onDisplaySettingsChange = () => assert.fail("不覆盖普通桌面的选择");
     await s.start();
     h.event(windowsHello);

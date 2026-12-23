@@ -6,6 +6,7 @@
 
 use std::time::{Duration, Instant};
 
+use airhand_proto::handshake::ExtensionResolution;
 use airhand_proto::session::{
     VirtualDisplaySettings as Settings, VirtualDisplayState as State,
     VirtualDisplayStatus as Status, VirtualLayoutStatus, VirtualMonitor,
@@ -446,7 +447,7 @@ fn run() {
             Step::Disable => {
                 if !stopping {
                     let w = HUB.wants.lock().unwrap();
-                    if (w.privacy(Instant::now()) && !w.active_saver) || w.controls.layout != manual
+                    if w.privacy(Instant::now()) || w.controls.layout != manual
                     {
                         continue;
                     }
@@ -633,7 +634,7 @@ fn layout_timed_out(since: &mut Option<Instant>, now: Instant) -> bool {
 
 fn layout_is_current(layout: &Option<VirtualLayoutStatus>) -> bool {
     let w = HUB.wants.lock().unwrap();
-    !w.stopping && &w.controls.layout == layout && !w.wants_saver(Instant::now())
+    !w.stopping && &w.controls.layout == layout && !w.privacy(Instant::now())
 }
 
 fn finish_layout(request: &VirtualLayoutStatus, state: State, actual: Vec<Status>) {

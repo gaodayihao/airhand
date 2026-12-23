@@ -1145,6 +1145,7 @@ fn popout_close(app: AppHandle, label: String) -> Result<(), Problem> {
 #[tauri::command]
 fn popout_app(app: AppHandle, label: String, action: popout::AppAction) -> Result<(), Problem> {
     popout::app_action(&app, &label, action).map_err(Problem::failed)
+}
 
 /// 最小化弹出窗口
 #[tauri::command]
