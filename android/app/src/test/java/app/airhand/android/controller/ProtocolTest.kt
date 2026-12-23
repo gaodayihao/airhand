@@ -156,6 +156,8 @@ class ProtocolTest {
         assertSame(want["keyframe"], Commands.keyframe(3))
         assertSame(want["display"], Commands.display(3, 1))
         assertSame(want["audio"], Commands.audio(3, true))
+        assertSame(want["mic"], Commands.mic(3, true))
+        assertFalse(Commands.mic(3, false).getBoolean("enabled"))
         assertSame(want["viewOnly"], Commands.viewOnly(3, true))
         assertSame(want["clipboard"], Commands.clipboard(3, "hi"))
         assertSame(want["privacy"], Commands.privacy(3, PrivacyMode.OVERLAY, "black"))
@@ -179,12 +181,12 @@ class ProtocolTest {
         assertEquals(37, local.getInt("term"))
         assertEquals(1L shl 42, local.getLong("screen"))
         assertEquals(1L shl 39, local.getJSONObject("resume").getLong("offset"))
-        // Android 不用的：画面确认走 Native.ctlAck，剪贴板由自己同步，还不能把手机的麦克风交给对方，
+        // Android 不用的：画面确认走 Native.ctlAck，剪贴板由自己同步，
         // 只看对方的一个显示器（同时看几个是 view），手机的剪贴板换成文字时不用撤回分享的文件（分享不是复制）
         assertEquals(
-            setOf("ack", "annotate", "application", "camera", "clipboardSync", "clipboardCleared", "mic", "view"),
+            setOf("ack", "annotate", "application", "camera", "clipboardSync", "clipboardCleared", "view"),
             want.keys - setOf(
-                "input", "settings", "keyframe", "display", "audio", "viewOnly", "clipboard", "privacy", "securityConfig", "unlock", "extend", "orientExtension", "positionExtension", "virtualDisplay", "disconnect",
+                "input", "settings", "keyframe", "display", "audio", "mic", "viewOnly", "clipboard", "privacy", "securityConfig", "unlock", "extend", "orientExtension", "positionExtension", "virtualDisplay", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )

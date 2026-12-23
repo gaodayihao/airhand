@@ -39,6 +39,8 @@ The menu shows the device name, connection details and safety code. Keyboard, so
 - **Quality**: choose a preset or tap a value to edit the resolution (short side 64–65535 px, 0 for native), frame rate (1–120 fps) or bitrate (0.1–100 Mbps). Also includes adaptive bitrate, codec preference, stats overlay and auto-rotate. Manual quality changes become the default. Actual output depends on the source, connection and decoder.
 - Auto picks the first mutually supported format in order: AV1, HEVC, H.264. Decoder errors, missing output or persistent suspected black AV1 output after a refresh trigger a fallback for this session only. You can also pick H.264 manually.
 - **Displays**: switch monitors
+- **Microphone**: toggle **Send this device’s microphone** from the drawer main card or **Peripherals & input**, allow recording, and choose **Airhand Microphone** in the meeting or voice typing app on the computer. Remote sound can stay off. The phone needs an Opus encoder (standard since Android 10). See [Microphone](usage.md#microphone) for host requirements.
+  - Forwarding is off by default and unavailable in view-only mode. The microphone icon above the remote screen turns green when sending. Tap it to stop. Leaving the app, switching to view only or losing the connection turns forwarding off. Turn it back on manually when you return.
 - **Mouse & touch**: mouse lock, local cursor, wheel and two-finger scrolling
 - **Clipboard**: send to the remote clipboard or type the text
 - **Keyboard & input**: double-tap the menu button for the keyboard, shortcuts (system actions when controlling a phone)
@@ -116,7 +118,7 @@ Gamepads connected to the phone (Bluetooth, USB, the built-in controls of a hand
 
 ## Phone: Share screen (be controlled)
 
-On the "Share screen" tab, tap **Start sharing screen**: Airhand asks for notification and audio-recording permission (recording is only used to share **what the phone is playing**, never the microphone; the screen is shared even if you decline), then the system asks to confirm screen recording. Once sharing:
+On the "Share screen" tab, tap **Start sharing screen**: Airhand asks for notification and audio-recording permission (screen sharing captures **what the phone is playing**, never the microphone; the screen is shared even if you decline), then the system asks to confirm screen recording. Once sharing:
 
 - The **control code** is shown in large digits, with copy and share. Like the Windows installation it is **fixed** (saved in the app's own data directory, and the server keeps it for this phone) until you tap "Change control code"
 - The **pairing code**, the same as on computers: the control code alone never gets anyone in (the relay server knows every control code), so a device connecting for the first time also has to enter this 6-digit code. It never goes through the server. Once paired, the phone remembers that device (by its public key from the end-to-end handshake, which the relay server can't fake) and the control code is enough from then on, even after sharing stops and starts again. Share sends both codes. After 5 wrong pairing codes pairing is paused until you pick a new one (**New pairing code**). **Forget paired devices** (here or in Settings) makes them enter the pairing code again; **Change control code** also changes the pairing code and forgets them all. "Disconnect all" only disconnects: paired devices can come back

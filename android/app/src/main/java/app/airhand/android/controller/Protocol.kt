@@ -231,6 +231,7 @@ object Commands {
         cmd("virtualDisplay", sid).put("settings", JSONObject()
             .put("width", size.width).put("height", size.height).put("follow", size.follow).put("scale", scale))
     fun audio(sid: Int, enabled: Boolean): JSONObject = cmd("audio", sid).put("enabled", enabled)
+    fun mic(sid: Int, enabled: Boolean): JSONObject = cmd("mic", sid).put("enabled", enabled)
 
     /** 切换被控端防窥模式与隐私屏保预设（对方说过它的状态之后才有用，见 [RemoteSession.setPrivacy]） */
     fun privacy(sid: Int, mode: PrivacyMode, preset: String): JSONObject =
