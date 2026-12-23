@@ -197,7 +197,7 @@ data class Settings(
     /** 连接路径偏好（自动 / 优先锁定直连 / 强制中继） */
     val pathMode: PathMode = PathMode.AUTO,
 ) {
-    fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
+    fun quality(effective: Codec = Codec.fromWire(codec)?.takeIf { it in Codec.ANDROID } ?: Codec.H264) =
         Quality(fps, kbps, maxShort, adaptive, effective)
 
     /** 只存用户设置，不把协商结果、自动回退或屏幕缩放写成偏好。 */
@@ -295,7 +295,7 @@ data class Settings(
                 touchMode = TouchMode.of(o.optStringOrNull("touchMode")),
                 audio = o.optBoolean("audio", d.audio),
                 avSync = o.optBoolean("avSync", d.avSync),
-                codec = o.optString("codec", d.codec),
+                codec = Codec.fromWire(o.optString("codec", d.codec))?.takeIf { it in Codec.ANDROID }?.wire ?: "",
                 tvScale = ScaleMode.of(o.optStringOrNull("tvScale")),
                 navKeys = o.optBoolean("navKeys", d.navKeys),
                 showStats = o.optBoolean("showStats", d.showStats),
