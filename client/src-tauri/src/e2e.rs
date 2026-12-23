@@ -784,7 +784,7 @@ async fn e2e_camera() {
     use airhand_link::controller::{
         Command, ConnectOptions, ControllerService, Frontend, SessionEvent, SessionUi, UiClosed,
     };
-    use airhand_proto::{handshake::RoutePolicy, session::CameraState};
+    use airhand_proto::session::{CameraState, PathMode};
     use tokio::process::Command as Process;
 
     struct Ui(tokio::sync::mpsc::UnboundedSender<(u32, CameraState)>);
@@ -832,7 +832,7 @@ async fn e2e_camera() {
         let sid = loop {
             let opts = ConnectOptions {
                 pairing: pairing.clone(),
-                route: RoutePolicy::RelayOnly,
+                path_mode: PathMode::Relay,
                 settings: QualitySettings {
                     video_paused: true,
                     ..Default::default()
