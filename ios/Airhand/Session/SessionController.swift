@@ -184,6 +184,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var lockSuspended = false
     private var mice: [GCMouse] = []
     private var menuMouseButtons: Set<String> = []
+    private var remoteMouseButtons: Set<String> = []
     private var mouseButtonDown: String?
     private var orientationPortrait: Bool?
     private var manualOrientation = false
@@ -1140,9 +1141,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
                         return
                     }
                     self.menuMouseButtons.remove(name)
+                    self.remoteMouseButtons.insert(name)
                     self.lockSuspended = false
                     self.setNeedsUpdateOfPrefersPointerLocked()
-                } else if self.menuMouseButtons.remove(name) != nil { return }
+                } else if self.menuMouseButtons.remove(name) != nil {
+                    return
+                } else {
+                    self.remoteMouseButtons.remove(name)
+                }
                 if !self.relative, let p = self.hoverPoint, let r = self.toRemote(p) { self.session.input([Input.move(r.x, r.y)]) }
                 self.session.input([Input.button(name, down)])
             }

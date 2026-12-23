@@ -356,7 +356,7 @@ struct ConnectView: View {
         return Button {
             if busy {
                 if terminal {
-                    if let t = app.terminals.first(where: { $0.code == app.connectingTerminalCode }) { app.closeTerminal(t) }
+                    if let t = app.terminal(onSelectedServer: digits), t.phase == .connecting { app.closeTerminal(t) }
                 } else { app.closeSession() }
                 return
             }
