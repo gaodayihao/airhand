@@ -46,11 +46,7 @@ mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
 mod update;
-<<<<<<< HEAD
-=======
-mod wallpaper;
 mod window_size;
->>>>>>> dbc65ca (fix(client): remember the main window size across reopens and restarts (#318))
 #[cfg(windows)]
 mod winsvc;
 

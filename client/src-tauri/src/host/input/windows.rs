@@ -582,23 +582,6 @@ fn send(device: Option<&KeyboardMouse>, batch: &[INPUT]) -> usize {
     })
 }
 
-<<<<<<< HEAD
-=======
-fn wait_usb(device: Option<&KeyboardMouse>) {
-    // 不让文字等软件事件抢在还排着的 USB 按键之前。
-    if let Some(device) = device {
-        device.wait_idle(Duration::from_millis(20));
-    }
-}
-
-fn send(device: Option<&KeyboardMouse>, batch: &[INPUT]) -> usize {
-    wait_usb(device);
-    crate::host::dpi_aware(|| unsafe {
-        SendInput(batch, std::mem::size_of::<INPUT>() as i32) as usize
-    })
-}
-
->>>>>>> 6682690 (fix(windows,input): send scan codes to focused VMware consoles (#343))
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
