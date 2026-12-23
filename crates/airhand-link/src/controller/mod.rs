@@ -433,10 +433,20 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("landscape", landscape)
                 .finish(),
+            Self::PositionExtension { sid, position } => f
+                .debug_struct("PositionExtension")
+                .field("sid", sid)
+                .field("position", position)
+                .finish(),
             Self::VirtualDisplay { sid, settings } => f
                 .debug_struct("VirtualDisplay")
                 .field("sid", sid)
                 .field("settings", settings)
+                .finish(),
+            Self::VirtualLayout { sid, monitors } => f
+                .debug_struct("VirtualLayout")
+                .field("sid", sid)
+                .field("monitors", monitors)
                 .finish(),
             Self::Clipboard { sid, text } => f
                 .debug_struct("Clipboard")

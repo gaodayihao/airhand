@@ -4,6 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
+import { ApplicationWindow } from "../src/lib/application-window.ts";
 import { extensionResolution, oriented, validVirtualLayout } from "../src/lib/connection-form.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
@@ -63,7 +64,18 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   let resolve: (value: any) => void = () => {};
   const calls: any[] = [];
   const timers: (() => void)[] = [];
-import { extensionResolution, oriented, validVirtualLayout } from "../src/lib/connection-form.ts";
+  const storeState: any = {
+    enhance: "off",
+    decoders: ["h264"],
+    softwareCursor: false,
+    privacyMode: "overlay",
+    privacyPreset: "black",
+    autoPrivacy: true,
+    hostMute: true,
+    restoreAudioOnEnd: true,
+    lockOnEnd: true,
+  };
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, oriented, extensionResolution, validVirtualLayout,
     watchLocalScreen(cb: typeof screenChanged) {
       screenChanged = cb;
       return () => { screenChanged = undefined; };

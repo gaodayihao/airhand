@@ -887,7 +887,10 @@ export class RemoteInput {
       events.push({ type: "key", code: this.outgoingCode(code), down: false });
       this.enqueue(events, true);
     });
-    on("focus", () => { this.syncKeyLocks(); });
+    on("focus", () => {
+      if (this.ime) this.ime.field.focus({ preventScroll: true });
+      this.syncKeyLocks();
+    });
     on("blur", e => {
       if (this.ime && (e.relatedTarget === c || e.relatedTarget === this.ime.field)) return;
       this.cancelEscHold(); this.lastCaps = null; this.lastNum = null; this.releaseAll();
