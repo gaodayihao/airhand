@@ -257,19 +257,14 @@ jobs:
             target: aarch64-apple-darwin
           - arch: x64
             target: x86_64-apple-darwin
-    # Xcode 27 只有 Apple 芯片的机器：Intel 版在上面交叉编译。Xcode 27 的 SDK 仍然能编 x86_64（部署目标低于
-    # macOS 27 即可，这里是 13）；C 依赖由 cc / cmake 按 --target 编（cmake-rs 会设 CMAKE_OSX_ARCHITECTURES）
-    runs-on: xcode-27
+    # macOS 桌面端不依赖 Xcode 27 独有接口，用资源充足的 macos-15（Xcode 16.4 / macOS 15.5 SDK）即可，
+    # 避免和 iOS 一起抢 xcode-27 机器池。Intel 版在 Apple 芯片上交叉编译（C 依赖按 --target 编）。
+    runs-on: macos-15
     timeout-minutes: 90
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v6
-
-      - name: Select Xcode
-        run: |
-          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
-          xcodebuild -version
 
       - uses: actions/setup-node@v6
         with:
