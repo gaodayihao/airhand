@@ -250,6 +250,10 @@ export class RemoteSession implements GamepadTarget {
   private privacySeenActive = false;
   /** 新建桌面会话时读一次设备级自动防窥偏好。 */
   private readonly autoPrivacy: boolean;
+  /** 新建桌面会话时读一次设备级自动静音偏好。 */
+  private readonly autoHostMute: boolean;
+  /** 会话内手动改过静音后，重连沿用本次选择。 */
+  hostMuteWanted: boolean | null = null;
   /** 被控端现在静音着吗（对方说的）；做不到静音的原因（英文技术信息） */
   hostMuted = false;
   securityDetail: string | null = null;
@@ -417,6 +421,7 @@ export class RemoteSession implements GamepadTarget {
     this.initialMode = this.mode = mode;
     this.audioEnabled = !this.application && (store.get().playRemoteSound ?? true);
     this.autoPrivacy = mode === "desktop" && saved?.autoPrivacy === true;
+    this.autoHostMute = mode === "desktop" && saved?.autoHostMute === true;
     if (mode !== "desktop") this.clipboardSync = this.gamepadEnabled = false;
     this.code = code;
     this.codeNum = Number(code.replace(/\D/g, ""));
@@ -657,7 +662,7 @@ export class RemoteSession implements GamepadTarget {
             ? "off"
             : (this.privacyWanted ?? ((this.autoPrivacy || sec.autoPrivacy) ? (sec.privacyMode !== "off" ? sec.privacyMode : "overlay") : "off")),
           privacyPreset: (this.viewOnly || this.extension) ? "" : sec.privacyPreset,
-          hostMute: !this.viewOnly && !this.extension && sec.hostMute,
+          hostMute: !this.viewOnly && !this.extension && !this.application && (this.hostMuteWanted ?? (this.autoHostMute || sec.hostMute)),
           restoreAudioOnEnd: sec.restoreAudioOnEnd,
           lockOnEnd: sec.lockOnEnd,
           pathMode: this.pathMode,
@@ -1937,6 +1942,7 @@ export class RemoteSession implements GamepadTarget {
   sendSecurityConfig() {
     if (this.sid === null) return;
     const s = store.get();
+    this.hostMuteWanted = s.hostMute;
     this.command({
       cmd: "securityConfig",
       sid: this.sid,

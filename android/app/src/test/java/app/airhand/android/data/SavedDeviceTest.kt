@@ -14,11 +14,13 @@ class SavedDeviceTest {
         val old = SavedDevice.parse(JSONObject().put("code", "482913").put("hostOs", "macOS"))
         assertFalse(old.swapCtrlCommand)
         assertFalse(old.autoPrivacy)
+        assertFalse(old.autoHostMute)
         assertNull(old.remoteUploadDir)
         assertNull(old.extensionResolution)
         val on = old.copy(
             swapCtrlCommand = true,
             autoPrivacy = true,
+            autoHostMute = true,
             remoteUploadDir = "D:\\Recv",
             extensionResolution = ExtensionResolution(1600, 1068),
         )

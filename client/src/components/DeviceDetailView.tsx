@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { cancelConnect, fmtCode, forgetDevice, openFiles, openSession, openTerminal, renameDevice, restoreDevice, setAutoPrivacy, setDeviceQuality } from "../lib/actions";
+import { cancelConnect, fmtCode, forgetDevice, openFiles, openSession, openTerminal, renameDevice, restoreDevice, setAutoHostMute, setAutoPrivacy, setDeviceQuality } from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import { requestsPairing } from "../lib/connection-form";
@@ -395,6 +395,17 @@ export function DeviceDetailView({ device }: { device: SavedDevice }) {
                 className="switch"
                 checked={device.autoPrivacy === true}
                 onChange={(e) => setAutoPrivacy(device.code, e.currentTarget.checked)}
+              />
+            </label>
+          )}
+          {osKind !== "android" && osKind !== "ios" && (
+            <label className="detail-toggle" title={t("devices.autoHostMuteHint")}>
+              <span>{t("devices.autoHostMute")}</span>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={device.autoHostMute === true}
+                onChange={(e) => setAutoHostMute(device.code, e.currentTarget.checked)}
               />
             </label>
           )}

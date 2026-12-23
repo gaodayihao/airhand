@@ -2077,3 +2077,31 @@ test("新建会话默认声音开关与按设备自动防窥（#295 适配 fork 
     assert.equal(optsList.at(-1).privacyMode, "off");
   }
 });
+
+test("按设备自动静音被控端（#310 适配 fork hostMute / SecurityState）", async () => {
+  const optsList: any[] = [];
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    optsList.push(plain(opts));
+    return { sid: 7, resume: [], hostName: "PC", hostOs: "Windows" };
+  });
+  h.store.hostMute = false;
+  const s = h.create("desktop", { autoHostMute: true });
+  await s.start();
+  assert.equal(optsList.at(-1).hostMute, true);
+  // 会话内手动取消静音后，重连沿用本次选择
+  s.sid = 7;
+  s.sendSecurityConfig();
+  await s.start();
+  assert.equal(optsList.at(-1).hostMute, false);
+  // 仅观看和扩展屏不带自动静音
+  for (const m of ["viewOnly", "extension"]) {
+    const h2 = sessionHarness(async (_code, _resume, opts) => {
+      optsList.push(plain(opts));
+      return { sid: 8, resume: [], hostName: "PC", hostOs: "Windows" };
+    });
+    h2.store.hostMute = false;
+    const s2 = h2.create(m, { autoHostMute: true }, m === "extension" ? { width: 1280, height: 720 } : undefined);
+    await s2.start();
+    assert.equal(optsList.at(-1).hostMute, false);
+  }
+});

@@ -17,8 +17,9 @@ struct SavedDevice: Codable, Equatable, Identifiable {
     var resume: String = ""
     /// 对方的端到端加密公钥（64 位十六进制）：之后只认它
     var hostKey: String? = nil
-    /// 旧版设备记录没有这一项，和关闭一样。只用于新建的远程桌面。
+    /// 旧版设备记录没有这两项，和关闭一样。只用于新建的远程桌面。
     var autoPrivacy: Bool? = nil
+    var autoHostMute: Bool? = nil
 
     /// 只有旧记录没有服务器；读取时一次性归到升级前的主服务器。
     var server: String?
@@ -65,6 +66,12 @@ final class DeviceStore {
     func setAutoPrivacy(_ id: String, on: Bool) {
         guard let i = list.firstIndex(where: { $0.id == id }) else { return }
         list[i].autoPrivacy = on
+        save()
+    }
+
+    func setAutoHostMute(_ id: String, on: Bool) {
+        guard let i = list.firstIndex(where: { $0.id == id }) else { return }
+        list[i].autoHostMute = on
         save()
     }
 

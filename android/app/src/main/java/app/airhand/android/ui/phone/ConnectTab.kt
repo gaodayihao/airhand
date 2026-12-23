@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -773,6 +774,30 @@ fun ConnectTab(
                                 val next = !d.autoPrivacy
                                 app.devices.setAutoPrivacy(d.id, next)
                                 sheetDevice = d.copy(autoPrivacy = next)
+                            }
+                            .padding(horizontal = 4.dp),
+                    )
+                }
+                if (os != OsKind.ANDROID && os != OsKind.IOS) {
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.device_auto_host_mute)) },
+                        leadingContent = { Icon(Icons.Outlined.VolumeOff, null) },
+                        trailingContent = {
+                            Switch(
+                                checked = d.autoHostMute,
+                                onCheckedChange = { on ->
+                                    app.devices.setAutoHostMute(d.id, on)
+                                    sheetDevice = d.copy(autoHostMute = on)
+                                },
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val next = !d.autoHostMute
+                                app.devices.setAutoHostMute(d.id, next)
+                                sheetDevice = d.copy(autoHostMute = next)
                             }
                             .padding(horizontal = 4.dp),
                     )

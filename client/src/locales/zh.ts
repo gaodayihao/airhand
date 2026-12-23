@@ -332,6 +332,8 @@ export default {
   "devices.terminal": "打开终端（不传画面）",
   "devices.autoPrivacy": "连接时自动开启防窥模式",
   "devices.autoPrivacyHint": "下次远程控制时按对方设置尝试开启。请确认防窥已开启后再操作。",
+  "devices.autoHostMute": "连接时自动静音被控端",
+  "devices.autoHostMuteHint": "下次远程控制时尝试静音对方的默认输出，不影响本机播放。",
   "devices.files": "文件传输（不传画面）",
 
   // 画质预设

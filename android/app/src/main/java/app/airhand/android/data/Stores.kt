@@ -419,6 +419,8 @@ data class SavedDevice(
     val extensionResolution: ExtensionResolution? = null,
     /** 只在新建远程控制会话时请求防窥。 */
     val autoPrivacy: Boolean = false,
+    /** 新建远程控制会话时请求静音对方的默认输出。 */
+    val autoHostMute: Boolean = false,
     val server: String = "",
 ) {
     val id get() = deviceKey(server, code)
@@ -436,6 +438,7 @@ data class SavedDevice(
         .put("hostKey", hostKey ?: JSONObject.NULL)
         .put("swapCtrlCommand", swapCtrlCommand)
         .put("autoPrivacy", autoPrivacy)
+        .put("autoHostMute", autoHostMute)
         .put("remoteUploadDir", remoteUploadDir ?: JSONObject.NULL)
         .put(
             "extensionResolution",
@@ -456,6 +459,7 @@ data class SavedDevice(
             hostKey = o.optStringOrNull("hostKey"),
             swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
             autoPrivacy = o.opt("autoPrivacy") == true,
+            autoHostMute = o.opt("autoHostMute") == true,
             remoteUploadDir = o.optStringOrNull("remoteUploadDir"),
             extensionResolution = o.optJSONObject("extensionResolution")?.let { r ->
                 ExtensionResolution(r.optInt("width"), r.optInt("height")).takeIf { it.valid }
@@ -528,6 +532,11 @@ class DeviceStore internal constructor(primary: String, text: String?, private v
     @Synchronized
     fun setAutoPrivacy(id: String, on: Boolean) {
         set(_flow.value.map { if (it.id == id) it.copy(autoPrivacy = on) else it })
+    }
+
+    @Synchronized
+    fun setAutoHostMute(id: String, on: Boolean) {
+        set(_flow.value.map { if (it.id == id) it.copy(autoHostMute = on) else it })
     }
 
     @Synchronized

@@ -140,8 +140,11 @@ test("多久以前", () => {
 test("设备自动防窥默认关闭，重连或终端连接不会覆盖", () => {
   let list = remember([], seen("482913", "Desk"), 1);
   assert.equal(list[0].autoPrivacy, false);
-  list = patchDevice(list, "482913", { autoPrivacy: true });
+  assert.equal(list[0].autoHostMute, false);
+  list = patchDevice(list, "482913", { autoPrivacy: true, autoHostMute: true });
   assert.equal(list[0].autoPrivacy, true);
+  assert.equal(list[0].autoHostMute, true);
   list = remember(list, seen("482913", "Desk"), 2);
   assert.equal(list[0].autoPrivacy, true);
+  assert.equal(list[0].autoHostMute, true);
 });

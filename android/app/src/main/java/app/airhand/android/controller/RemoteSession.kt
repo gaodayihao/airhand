@@ -194,6 +194,9 @@ class RemoteSession(
     @Volatile
     private var privacySeenActive = false
     private val autoPrivacy = initialMode == Mode.CONTROL && saved?.autoPrivacy == true
+    private val autoHostMute = initialMode == Mode.CONTROL && saved?.autoHostMute == true
+    @Volatile
+    private var hostMuteWanted: Boolean? = null
 
     /**
      * 对方能不能接这里的手柄（Hello 之后对方会说，见 [Gamepads]）。对方不能接（手机、旧版本）、还没说、重连的间隙里为 null：
@@ -405,7 +408,7 @@ class RemoteSession(
                     withAudio,
                     wantedMode,
                     if (viewOnly || extension != null) "" else sec.privacyPreset,
-                    if (viewOnly || extension != null) false else sec.hostMute,
+                    if (viewOnly || extension != null) false else (hostMuteWanted ?: (autoHostMute || sec.hostMute)),
                     sec.restoreAudioOnEnd,
                     sec.lockOnEnd,
                     viewOnly = viewOnly,
@@ -1098,6 +1101,7 @@ class RemoteSession(
 
     /** 更新被控端静音 / 恢复音量 / 结束锁屏配置，已连上时立即下发 */
     fun setSecurityConfig(hostMute: Boolean, restoreAudioOnEnd: Boolean, lockOnEnd: Boolean) {
+        hostMuteWanted = hostMute
         app.updateSettings {
             it.copy(
                 hostMute = hostMute,

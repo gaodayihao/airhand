@@ -2363,6 +2363,7 @@ mod tests {
             mouse: None,
             swap_ctrl_command: false,
             auto_privacy: true,
+            auto_host_mute: true,
             view_style: Some(crate::devices::ViewStyle::Native { percent: 75 }),
             virtual_layout: vec![],
             virtual_display: Some(airhand_proto::session::VirtualDisplaySettings {
