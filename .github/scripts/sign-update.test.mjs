@@ -29,6 +29,16 @@ test("release metadata and every installer are covered by the signature", () => 
   assert.ok(!valid(payload.replace("true", "false")));
   assert.ok(!valid(payload.replace("ba78", "ffff")));
   assert.throws(() => manifest(repo, "1.2.3", privateKey, () => Buffer.alloc(0)));
+  assert.throws(() => manifest(repo, "1.2.3", privateKey, () => null));
+  const partial = manifest(repo, "1.2.3", privateKey, (name) => (name.includes("macos-") ? null : asset()));
+  const partialAssets = Object.keys(JSON.parse(partial.payload).assets);
+  assert.deepEqual(partialAssets, [
+    "Airhand_1.2.3_windows-x64-setup.exe",
+    "Airhand_1.2.3_linux-x64.deb",
+    "Airhand_1.2.3_linux-arm64.deb",
+    "Airhand_1.2.3_android.apk",
+  ]);
+  assert.ok(verify("sha256", Buffer.from(partial.payload), publicKey, Buffer.from(partial.signature, "base64")));
 });
 
 test("release CLI: unsigned builds, mismatched keys and signing with a new key", (t) => {

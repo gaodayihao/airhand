@@ -1,7 +1,7 @@
 // The clients verify the UTF-8 bytes of payload, never a re-serialization of the JSON.
 // Only the publish step needs the private key. Never use the Android signing key here.
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -25,9 +25,11 @@ export function manifest(repo, version, privateKey, readAsset) {
   for (const platform of platforms) {
     const name = `Airhand_${version}_${platform}`;
     const file = readAsset(name);
+    if (file == null) continue;
     if (!file.length || file.length > 512 * 1024 * 1024) throw new Error(`Invalid size: ${name}`);
     assets[name] = { size: file.length, sha256: createHash("sha256").update(file).digest("hex") };
   }
+  if (!Object.keys(assets).length) throw new Error("No release installers found");
   const payload = JSON.stringify({
     format: "airhand-update-v1", repo, version, prerelease: version.includes("-"), assets,
   });
@@ -60,7 +62,10 @@ function main() {
   if (!pub || !pem) throw new Error("Set both AIRHAND_UPDATE_PUBLIC_KEY and AIRHAND_UPDATE_PRIVATE_KEY");
   const key = createPrivateKey(pem);
   if (publicKey(createPublicKey(key)) !== pub) throw new Error("Update signing keys do not match");
-  const signed = manifest(repo, VERSION, key, (name) => readFileSync(join(path, name)));
+  const signed = manifest(repo, VERSION, key, (name) => {
+    const file = join(path, name);
+    return existsSync(file) ? readFileSync(file) : null;
+  });
   writeFileSync(join(path, "Airhand-update.json"), JSON.stringify(signed) + "\n", { flag: "wx" });
 }
 
