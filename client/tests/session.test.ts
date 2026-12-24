@@ -2379,61 +2379,34 @@ test("按需流控 5：关闭或拖回 Popout 后 view 立即退回 1 路", () =
   assert.deepEqual(views().at(-1), [{ display: 0, maxShort: 0 }]);
 });
 
-test("新建会话默认声音开关与按设备自动防窥（#295 适配 fork SecurityPrefs）", async () => {
+test("新建会话默认声音开关与全局 SecurityPrefs（#295 playRemoteSound）", async () => {
   const optsList: any[] = [];
   const h = sessionHarness(async (_code, _resume, opts) => {
     optsList.push(plain(opts));
     return { sid: 7, resume: [], hostName: "PC", hostOs: "Windows" };
   });
   h.store.playRemoteSound = false;
-  h.store.autoPrivacy = false;
+  h.store.autoPrivacy = true;
   h.store.privacyMode = "overlay";
-  const s = h.create("desktop", { autoPrivacy: true });
+  h.store.hostMute = true;
+  const s = h.create("desktop");
   assert.equal(s.audioEnabled, false);
   await s.start();
   assert.equal(optsList.at(-1).audio, false);
   assert.equal(optsList.at(-1).privacyMode, "overlay");
-  // 会话内手动关闭防窥后，重连保持关闭
-  s.privacyWanted = "off";
-  await s.start();
-  assert.equal(optsList.at(-1).privacyMode, "off");
-  // 仅观看和扩展屏不带设备级自动防窥
-  for (const m of ["viewOnly", "extension"]) {
+  assert.equal(optsList.at(-1).hostMute, true);
+  // 仅观看、扩展屏和远程应用不带防窥和静音
+  for (const m of ["viewOnly", "extension", "application"]) {
     const h2 = sessionHarness(async (_code, _resume, opts) => {
       optsList.push(plain(opts));
       return { sid: 8, resume: [], hostName: "PC", hostOs: "Windows" };
     });
-    h2.store.autoPrivacy = false;
-    const s2 = h2.create(m, { autoPrivacy: true }, m === "extension" ? { width: 1280, height: 720 } : undefined);
+    h2.store.autoPrivacy = true;
+    h2.store.privacyMode = "overlay";
+    h2.store.hostMute = true;
+    const s2 = h2.create(m, undefined, m === "extension" ? { width: 1280, height: 720 } : undefined);
     await s2.start();
     assert.equal(optsList.at(-1).privacyMode, "off");
-  }
-});
-
-test("按设备自动静音被控端（#310 适配 fork hostMute / SecurityState）", async () => {
-  const optsList: any[] = [];
-  const h = sessionHarness(async (_code, _resume, opts) => {
-    optsList.push(plain(opts));
-    return { sid: 7, resume: [], hostName: "PC", hostOs: "Windows" };
-  });
-  h.store.hostMute = false;
-  const s = h.create("desktop", { autoHostMute: true });
-  await s.start();
-  assert.equal(optsList.at(-1).hostMute, true);
-  // 会话内手动取消静音后，重连沿用本次选择
-  s.sid = 7;
-  s.sendSecurityConfig();
-  await s.start();
-  assert.equal(optsList.at(-1).hostMute, false);
-  // 仅观看和扩展屏不带自动静音
-  for (const m of ["viewOnly", "extension"]) {
-    const h2 = sessionHarness(async (_code, _resume, opts) => {
-      optsList.push(plain(opts));
-      return { sid: 8, resume: [], hostName: "PC", hostOs: "Windows" };
-    });
-    h2.store.hostMute = false;
-    const s2 = h2.create(m, { autoHostMute: true }, m === "extension" ? { width: 1280, height: 720 } : undefined);
-    await s2.start();
     assert.equal(optsList.at(-1).hostMute, false);
   }
 });

@@ -292,10 +292,6 @@ export const renameDevice = (code: string, name: string) =>
   setDevices(devices.renameDevice(store.get().devices, code, name));
 export const setDeviceQuality = (code: string, quality: QualitySettings) =>
   setDevices(devices.patchDevice(store.get().devices, code, { quality }));
-export const setAutoPrivacy = (code: string, autoPrivacy: boolean) =>
-  setDevices(devices.patchDevice(store.get().devices, code, { autoPrivacy }));
-export const setAutoHostMute = (code: string, autoHostMute: boolean) =>
-  setDevices(devices.patchDevice(store.get().devices, code, { autoHostMute }));
 export const forgetDevice = (code: string) => {
   setDevices(devices.forgetDevice(store.get().devices, code));
   store.removeDeviceThumb(code);

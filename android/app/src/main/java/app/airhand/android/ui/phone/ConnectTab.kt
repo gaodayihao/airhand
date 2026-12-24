@@ -47,10 +47,8 @@ import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.RestartAlt
-import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -72,7 +70,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -749,55 +746,6 @@ fun ConnectTab(
                             .clickable(enabled = !isOffline) {
                                 sheetDevice = null
                                 bridge.go(d.code, Mode.EXTENSION, extension = activeExt)
-                            }
-                            .padding(horizontal = 4.dp),
-                    )
-                }
-
-                if (os == OsKind.WINDOWS || os == OsKind.MAC) {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.device_auto_privacy)) },
-                        leadingContent = { Icon(Icons.Outlined.Security, null) },
-                        trailingContent = {
-                            Switch(
-                                checked = d.autoPrivacy,
-                                onCheckedChange = { on ->
-                                    app.devices.setAutoPrivacy(d.id, on)
-                                    sheetDevice = d.copy(autoPrivacy = on)
-                                },
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                val next = !d.autoPrivacy
-                                app.devices.setAutoPrivacy(d.id, next)
-                                sheetDevice = d.copy(autoPrivacy = next)
-                            }
-                            .padding(horizontal = 4.dp),
-                    )
-                }
-                if (os != OsKind.ANDROID && os != OsKind.IOS) {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.device_auto_host_mute)) },
-                        leadingContent = { Icon(Icons.Outlined.VolumeOff, null) },
-                        trailingContent = {
-                            Switch(
-                                checked = d.autoHostMute,
-                                onCheckedChange = { on ->
-                                    app.devices.setAutoHostMute(d.id, on)
-                                    sheetDevice = d.copy(autoHostMute = on)
-                                },
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                val next = !d.autoHostMute
-                                app.devices.setAutoHostMute(d.id, next)
-                                sheetDevice = d.copy(autoHostMute = next)
                             }
                             .padding(horizontal = 4.dp),
                     )
