@@ -197,18 +197,17 @@ private fun rememberConnectBridge(
     val settings by app.settings.flow.collectAsState()
     val client = app.controller
     val address = client.address
-    val server by key(client) { client.server.collectAsState() }
-    val session by app.session.collectAsState()
-    val phase = key(session) { session?.phase?.collectAsState()?.value }
-    val terminals by app.terminals.collectAsState()
-    val phases = terminals.associateWith { t -> key(t) { t.phase.collectAsState().value } }
-    val files by app.files.collectAsState()
-    val filesPhase = files?.phase?.collectAsState()?.value
-
+    val server by client.server.collectAsState()
     var error by remember(client) { mutableStateOf<String?>(null) }
     var errorCode by remember(client) { mutableStateOf<String?>(null) }
     var askUser by remember(client) { mutableStateOf<PairingPrompt?>(null) }
     var replacingFiles by remember(client) { mutableStateOf<String?>(null) }
+    val session by app.session.collectAsState()
+    val phase = session?.phase?.collectAsState()?.value
+    val terminals by app.terminals.collectAsState()
+    val phases = terminals.associateWith { t -> key(t) { t.phase.collectAsState().value } }
+    val files by app.files.collectAsState()
+    val filesPhase = files?.phase?.collectAsState()?.value
 
     LaunchedEffect(session, phase) {
         val s = session ?: return@LaunchedEffect
@@ -436,16 +435,16 @@ fun ConnectTab(
     val settings by app.settings.flow.collectAsState()
     val client = app.controller
     val address = client.address
-    val server by key(client) { client.server.collectAsState() }
-    val presence by key(client) { client.presence.collectAsState() }
-    val pendingActions by key(client) { client.pendingActions.collectAsState() }
+    val server by client.server.collectAsState()
+    val presence by client.presence.collectAsState()
+    val pendingActions by client.pendingActions.collectAsState()
     val devices = app.devices.flow.collectAsState().value.filter { it.server.equals(address, true) }
     val session by app.session.collectAsState()
-    val phase = key(session) { session?.phase?.collectAsState()?.value }
+    val phase = session?.phase?.collectAsState()?.value
     val terminals by app.terminals.collectAsState()
     val phases = terminals.associateWith { t -> key(t) { t.phase.collectAsState().value } }
     val files by app.files.collectAsState()
-    val filesPhase = key(files) { files?.phase?.collectAsState()?.value }
+    val filesPhase = files?.phase?.collectAsState()?.value
 
     fun cardName(name: String, server: String): String =
         if (settings.relays.isEmpty()) name else "$name · ${settings.relay(server)?.label ?: server}"
