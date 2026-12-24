@@ -13,6 +13,7 @@ import app.airhand.android.core.Quality
 import app.airhand.android.core.SafBridge
 import app.airhand.android.core.ServerState
 import app.airhand.android.core.optStringOrNull
+import app.airhand.android.data.deviceKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -141,6 +142,7 @@ class FileManagerController(
     downloadProgress: SharedFlow<JSONObject>,
     val isEmbedded: Boolean,
     defaultRateLimit: FsRateLimit = if (isEmbedded) FsRateLimit.AUTO else FsRateLimit.UNLIMITED,
+    private val deviceId: String = deviceKey(app.controller.address, deviceCode),
 ) {
     private sealed interface ResumeSpec {
         data class Upload(
@@ -175,7 +177,7 @@ class FileManagerController(
     @Volatile
     private var activeDirAppend = false
 
-    private val initialSavedDir = app.devices.get(deviceCode)?.remoteUploadDir?.trim().orEmpty()
+    private val initialSavedDir = app.devices.get(deviceId)?.remoteUploadDir?.trim().orEmpty()
 
     @Volatile
     private var userPinnedUploadDir = initialSavedDir.isNotEmpty()
@@ -816,13 +818,14 @@ class FileSession(
 ) {
     private val client = app.controller
     val server: String = client.address
+    val deviceId: String = deviceKey(server, code)
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val _phase = MutableStateFlow<RemoteSession.Phase>(RemoteSession.Phase.Connecting)
     val phase: StateFlow<RemoteSession.Phase> = _phase.asStateFlow()
 
-    private val saved = app.devices.get(code)
+    private val saved = app.devices.get(deviceId)
     val hostName = MutableStateFlow(saved?.title() ?: "")
     val hostOs = MutableStateFlow(saved?.hostOs ?: "")
     val platform = MutableStateFlow(OsKind.UNKNOWN)
@@ -862,6 +865,7 @@ class FileSession(
         downloadProgress = client.fsDownloadProgress,
         isEmbedded = false,
         defaultRateLimit = FsRateLimit.UNLIMITED,
+        deviceId = deviceId,
     )
 
     fun start() {

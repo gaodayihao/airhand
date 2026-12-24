@@ -432,6 +432,17 @@ fun ConnectTab(
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    var serverDetails by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<SavedDevice?>(null) }
+    var confirming by remember { mutableStateOf<Pair<SavedDevice, DeviceAction>?>(null) }
+    var deleting by remember { mutableStateOf<SavedDevice?>(null) }
+    var editingExtension by remember { mutableStateOf<SavedDevice?>(null) }
+    var sheetDevice by remember { mutableStateOf<SavedDevice?>(null) }
+    var closingTerminal by remember { mutableStateOf<TerminalSession?>(null) }
+    var closingFiles by remember { mutableStateOf(false) }
+    var onlineExpanded by rememberSaveable { mutableStateOf(true) }
+    var offlineExpanded by rememberSaveable { mutableStateOf(true) }
+
     val settings by app.settings.flow.collectAsState()
     val client = app.controller
     val address = client.address
@@ -454,17 +465,6 @@ fun ConnectTab(
             client.watchPresence(devices)
         }
     }
-
-    var serverDetails by remember { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf<SavedDevice?>(null) }
-    var confirming by remember { mutableStateOf<Pair<SavedDevice, DeviceAction>?>(null) }
-    var deleting by remember { mutableStateOf<SavedDevice?>(null) }
-    var editingExtension by remember { mutableStateOf<SavedDevice?>(null) }
-    var sheetDevice by remember { mutableStateOf<SavedDevice?>(null) }
-    var closingTerminal by remember { mutableStateOf<TerminalSession?>(null) }
-    var closingFiles by remember { mutableStateOf(false) }
-    var onlineExpanded by rememberSaveable { mutableStateOf(true) }
-    var offlineExpanded by rememberSaveable { mutableStateOf(true) }
 
     val screen = screenResolution()
     val bridge = rememberConnectBridge(
@@ -826,20 +826,24 @@ fun ConnectTab(
     }
     if (closingFiles) {
         val cur = files
-        ConfirmDialog(
-            title = stringResource(R.string.files_close_title),
-            text = stringResource(
-                R.string.files_close_text,
-                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: Code.format(cur?.code ?: ""),
-            ),
-            confirm = stringResource(R.string.files_close),
-            destructive = true,
-            onDismiss = { closingFiles = false },
-            onConfirm = {
-                closingFiles = false
-                app.endFiles(cur)
-            },
-        )
+        if (cur == null) {
+            closingFiles = false
+        } else {
+            ConfirmDialog(
+                title = stringResource(R.string.files_close_title),
+                text = stringResource(
+                    R.string.files_close_text,
+                    cur.hostName.collectAsState().value.ifBlank { null } ?: Code.format(cur.code),
+                ),
+                confirm = stringResource(R.string.files_close),
+                destructive = true,
+                onDismiss = { closingFiles = false },
+                onConfirm = {
+                    closingFiles = false
+                    app.endFiles(cur)
+                },
+            )
+        }
     }
     renaming?.let { d ->
         EditTextDialog(
