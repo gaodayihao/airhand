@@ -1,0 +1,301 @@
+# 手动构建 Apple 平台安装包（macOS arm64 / macOS x64 / iOS unsigned IPA）并补传到已有的 GitHub Release。
+#
+# 由于 GitHub 托管 macOS runner（尤其是 xcode-27）排队时间长，主发布流程（release.yml）只发
+# Windows / Linux / Android / Server / Docker；需要补发 Apple 平台时，在 GitHub Actions 页面
+# 手动触发 "Release Apple"，填入已发布的 tag（如 v0.5.8）即可。
+#
+# 完成后会自动：
+#   1. 把新编出的 Apple 安装包上传到对应 Release（--clobber 覆盖同名旧文件）；
+#   2. 若配置了 AIRHAND_UPDATE_PUBLIC_KEY / AIRHAND_UPDATE_PRIVATE_KEY，重新生成并上传包含新安装包的 Airhand-update.json；
+#   3. 重新生成并上传 SHA256SUMS.txt。
+name: Release Apple
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Target release tag, e.g. v0.5.8"
+        required: true
+        type: string
+      macos_arm64:
+        description: "Build macOS Apple Silicon (.dmg)"
+        required: false
+        default: true
+        type: boolean
+      macos_x64:
+        description: "Build macOS Intel (.dmg)"
+        required: false
+        default: true
+        type: boolean
+      ios:
+        description: "Build iOS unsigned (.ipa)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-apple-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
+  AIRHAND_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
+  AIRHAND_UPDATE_REPO: ${{ github.repository }}
+  AIRHAND_UPDATE_PUBLIC_KEY: ${{ vars.AIRHAND_UPDATE_PUBLIC_KEY }}
+  CARGO_TERM_COLOR: always
+  # iOS 用的 Xcode（xcode-27 机器上装着的版本之一），和开发时用的一致
+  XCODE_VERSION: "27.2"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Check update public key
+        run: |
+          node .github/scripts/sign-update.mjs check
+          node --test .github/scripts/sign-update.test.mjs
+
+      - name: Validate tag, selection, and existing release
+        id: meta
+        env:
+          TAG: ${{ inputs.tag }}
+          BUILD_MACOS_ARM64: ${{ inputs.macos_arm64 }}
+          BUILD_MACOS_X64: ${{ inputs.macos_x64 }}
+          BUILD_IOS: ${{ inputs.ios }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ "$BUILD_MACOS_ARM64" != "true" ] && [ "$BUILD_MACOS_X64" != "true" ] && [ "$BUILD_IOS" != "true" ]; then
+            echo "::error::Select at least one Apple platform to build"
+            exit 1
+          fi
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::Tag $TAG is not vX.Y.Z or vX.Y.Z-rc.N (e.g. v0.5.8, v0.5.8-rc.1)"
+            exit 1
+          fi
+          version="${TAG#v}"
+
+          if [ -z "$AIRHAND_SERVER" ]; then
+            echo "::error::Repository variable AIRHAND_SERVER is not set (Settings → Secrets and variables → Actions → Variables)"
+            exit 1
+          fi
+          fp_digits="$(printf '%s' "$AIRHAND_SERVER_FP" | tr -d ' :\t\r\n')"
+          if [[ ! "$fp_digits" =~ ^[0-9A-Fa-f]{64}$ ]]; then
+            echo "::error::Repository variable AIRHAND_SERVER_FP must be the server certificate's SHA-256 fingerprint (64 hex digits)"
+            exit 1
+          fi
+
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::GitHub Release $TAG does not exist yet. Run the main Release workflow first."
+            exit 1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Target release: $TAG (version $version)"
+
+  macos-arm64:
+    name: macOS arm64
+    needs: prepare
+    if: inputs.macos_arm64
+    # macOS 桌面端不依赖 Xcode 27 独有接口，用资源充足的 macos-15 即可
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      - name: Build
+        working-directory: client
+        run: |
+          npm ci --no-audit --no-fund
+          npx tauri build --target aarch64-apple-darwin
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp client/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-arm64.dmg"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          path: dist/*
+          if-no-files-found: error
+
+  macos-x64:
+    name: macOS x64
+    needs: prepare
+    if: inputs.macos_x64
+    # Intel 版在 Apple 芯片 macos-15 上交叉编译（C 依赖按 --target 编）
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      - name: Build
+        working-directory: client
+        run: |
+          npm ci --no-audit --no-fund
+          npx tauri build --target x86_64-apple-darwin
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp client/src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-x64.dmg"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-x64
+          path: dist/*
+          if-no-files-found: error
+
+  ios:
+    name: iOS
+    needs: prepare
+    if: inputs.ios
+    # 代码用到了新 SDK 的接口（如 allowBluetoothHFP），macos-15 默认的 Xcode 16.4 编不过；和开发时一样用 Xcode 27
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          xcodebuild -version
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      # 不设 TEAM_ID：ad-hoc 签名、带 App Group 权限的 IPA，安装前要重新签名（见 docs/ios.md）
+      - name: Build
+        run: ios/scripts/build-ipa.sh
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp ios/build/Airhand.ipa "dist/Airhand_${VERSION}_ios-unsigned.ipa"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios
+          path: dist/*
+          if-no-files-found: error
+
+  attach:
+    name: Attach to Release
+    needs: [prepare, macos-arm64, macos-x64, ios]
+    if: ${{ !failure() && !cancelled() && (needs.macos-arm64.result == 'success' || needs.macos-x64.result == 'success' || needs.ios.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: new_assets
+          merge-multiple: true
+
+      - name: Download existing release assets
+        run: |
+          mkdir -p dist
+          gh release download "$TAG" --dir dist --clobber || true
+          rm -f dist/SHA256SUMS.txt dist/Airhand-update.json
+          cp -f new_assets/* dist/
+          ls -l dist
+
+      - name: Refresh update manifest
+        env:
+          AIRHAND_UPDATE_PRIVATE_KEY: ${{ secrets.AIRHAND_UPDATE_PRIVATE_KEY }}
+        run: node .github/scripts/sign-update.mjs sign dist
+
+      - name: Refresh checksums
+        working-directory: dist
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload to Release
+        run: |
+          uploads=(new_assets/* dist/SHA256SUMS.txt)
+          [ -f dist/Airhand-update.json ] && uploads+=(dist/Airhand-update.json)
+          gh release upload "$TAG" "${uploads[@]}" --clobber

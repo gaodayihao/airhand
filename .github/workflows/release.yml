@@ -67,8 +67,6 @@ env:
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
   AIRHAND_UPDATE_PUBLIC_KEY: ${{ vars.AIRHAND_UPDATE_PUBLIC_KEY }}
   CARGO_TERM_COLOR: always
-  # macOS / iOS 用的 Xcode（xcode-27 机器上装着的版本之一），和开发时用的一致
-  XCODE_VERSION: "27.2"
 
 defaults:
   run:
@@ -246,59 +244,7 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  macos:
-    # 暂不发布 Apple 平台：GitHub 托管 macOS runner 排队时间过长
-    if: false
-    name: macOS ${{ matrix.arch }}
-    needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: x64
-            target: x86_64-apple-darwin
-    # macOS 桌面端不依赖 Xcode 27 独有接口，用资源充足的 macos-15（Xcode 16.4 / macOS 15.5 SDK）即可，
-    # 避免和 iOS 一起抢 xcode-27 机器池。Intel 版在 Apple 芯片上交叉编译（C 依赖按 --target 编）。
-    runs-on: macos-15
-    timeout-minutes: 90
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: client/package-lock.json
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Set version
-        run: node .github/scripts/set-version.mjs "$VERSION"
-
-      # CI=true 时 Tauri 打 dmg 跳过 Finder 排版（CI 里没有图形会话）
-      - name: Build
-        working-directory: client
-        run: |
-          npm ci --no-audit --no-fund
-          npx tauri build --target ${{ matrix.target }}
-
-      - name: Collect
-        run: |
-          mkdir -p dist
-          cp client/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-${{ matrix.arch }}.dmg"
-          ls -l dist
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: macos-${{ matrix.arch }}
-          path: dist/*
-          if-no-files-found: error
+  # macOS 和 iOS 构建已移至手动触发工作流 .github/workflows/release-apple.yml（按 tag 补传到已有 Release）
 
   # ───────────── 手机 ─────────────
 
@@ -392,56 +338,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: android
-          path: dist/*
-          if-no-files-found: error
-
-  ios:
-    # 暂不发布 Apple 平台：GitHub 托管 macOS/xcode-27 runner 排队时间过长
-    if: false
-    name: iOS
-    needs: prepare
-    # 代码用到了新 SDK 的接口（如 allowBluetoothHFP），macos-15 默认的 Xcode 16.4 编不过；和开发时一样用 Xcode 27
-    runs-on: xcode-27
-    timeout-minutes: 60
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Select Xcode
-        run: |
-          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
-          xcodebuild -version
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: client/package-lock.json
-
-      - name: Set version
-        run: node .github/scripts/set-version.mjs "$VERSION"
-
-      # 不设 TEAM_ID：ad-hoc 签名、带 App Group 权限的 IPA，安装前要重新签名（见 docs/ios.md）
-      - name: Build
-        run: ios/scripts/build-ipa.sh
-
-      - name: Collect
-        run: |
-          mkdir -p dist
-          cp ios/build/Airhand.ipa "dist/Airhand_${VERSION}_ios-unsigned.ipa"
-          ls -l dist
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ios
           path: dist/*
           if-no-files-found: error
 
