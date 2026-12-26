@@ -745,6 +745,7 @@ function PeripheralsPanel({ s, onClose }: { s: RemoteSession; onClose: () => voi
 
 /** 工具：快捷键组合（手机是系统操作）、Mac Ctrl/Command 互换、Windows 捕获系统键、剪贴板同步与键入 */
 function ToolsPanel({ s, onClose, onToast }: { s: RemoteSession; onClose: () => void; onToast: (text: string) => void }) {
+  const swapId = useId();
   const captureSystemKeys = useStore((st) => st.captureSystemKeys);
   const typeClipboard = async () => {
     try {
@@ -790,18 +791,23 @@ function ToolsPanel({ s, onClose, onToast }: { s: RemoteSession; onClose: () => 
               {t(c.label)}
             </button>
           ))}
-      {s.hostPlatform === "mac" && (
+      {s.canSwapCtrlCommand && (
         <>
           <div className="dd-sep" />
-          <label className="dd-item toggle">
+          <label className="dd-item toggle" htmlFor={swapId}>
             <span>{t("session.swapCtrlCommand")}</span>
             <input
+              id={swapId}
+              aria-describedby={s.hostPlatform === "windows" ? `${swapId}-hint` : undefined}
               type="checkbox"
               className="switch"
               checked={s.swapCtrlCommand}
               onChange={(e) => s.setSwapCtrlCommand(e.target.checked)}
             />
           </label>
+          {s.hostPlatform === "windows" && (
+            <div id={`${swapId}-hint`} className="dd-foot muted small">{t("session.swapCtrlCommandWindowsHint")}</div>
+          )}
         </>
       )}
       {api.kind === "desktop" && OS === "win" && (

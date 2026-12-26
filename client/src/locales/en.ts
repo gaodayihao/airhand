@@ -423,6 +423,7 @@ const en: Record<MsgKey, Msg> = {
   "annotation.unavailable": "The host can't display annotations right now. Remote control resumed.",
   "session.shortcuts": "Send shortcut",
   "session.swapCtrlCommand": "Swap Ctrl and ⌘ Command",
+  "session.swapCtrlCommandWindowsHint": "When on, ⌘C sends Ctrl+C and Control acts as the Win key.",
   "session.captureSystemKeys": "Capture system shortcuts",
   "session.captureSystemKeysHint": "Forward Win, Alt+Tab, etc. when focused · Ctrl+Alt+Shift+K to pause",
   "session.hookSuspended": "System shortcut capture paused (Ctrl+Alt+Shift+K or refocus canvas to resume)",

@@ -435,6 +435,7 @@ export default {
   "annotation.unavailable": "对方暂时无法显示标注，已恢复远程控制。",
   "session.shortcuts": "发送快捷键",
   "session.swapCtrlCommand": "互换 Ctrl 和 ⌘ Command",
+  "session.swapCtrlCommandWindowsHint": "开启后，⌘C 发送 Ctrl+C，Control 键当 Win 键用。",
   "session.captureSystemKeys": "接管系统快捷键",
   "session.captureSystemKeysHint": "窗口与全屏聚焦时转发 Win、Alt+Tab 等 · Ctrl+Alt+Shift+K 临时暂停",
   "session.hookSuspended": "系统快捷键拦截已暂停（Ctrl+Alt+Shift+K 或切回画面恢复）",

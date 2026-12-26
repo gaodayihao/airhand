@@ -78,7 +78,8 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     lockOnEnd: true,
     playRemoteSound: true,
   };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, oriented, extensionResolution, validVirtualLayout,
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, oriented, extensionResolution,
+    validVirtualLayout, OS: "win",
     t: (key: string) => key,
     watchLocalScreen(cb: typeof screenChanged) {
       screenChanged = cb;
@@ -1030,6 +1031,63 @@ test("路径诊断信息随 stats 更新并在重连后清空", async () => {
   assert.equal(s.stats.route, undefined);
   s.dispose();
 });
+
+test("Mac 控制 Windows：开启互换后 ⌘C 发成 Ctrl+C，松开 ⌘ 时补齐漏报的 C 抬起", async (t) => {
+  const h = sessionHarness(async () => granted);
+  h.sandbox.OS = "mac";
+  t.mock.getter(globalThis, "navigator", () => ({ platform: "MacIntel" } as Navigator));
+  h.sandbox.RemoteInput = (await import(new URL("../src/lib/input.ts?mac-windows", import.meta.url).href)).RemoteInput;
+  const s = h.create("desktop");
+  await s.start();
+  h.event(windowsHello);
+  s.setInteractive(true);
+  assert.equal(s.canSwapCtrlCommand, true);
+  assert.equal(s.swapCtrlCommand, false);
+  const sent: string[] = [];
+  h.sandbox.api.command = async (c: any) => {
+    if (c.cmd === "input") for (const e of c.events) sent.push(`${e.code}${e.down ? "+" : "-"}`);
+  };
+  const key = (type: string, code: string) => s.screen.dispatchEvent(Object.assign(new Event(type), { code }));
+  const copy = async () => {
+    key("keydown", "MetaLeft");
+    key("keydown", "KeyC");
+    key("keyup", "MetaLeft");
+    await Promise.resolve();
+    return sent.splice(0);
+  };
+  s.setSwapCtrlCommand(true);
+  assert.deepEqual(await copy(), ["ControlLeft+", "KeyC+", "KeyC-", "ControlLeft-"]);
+  key("keydown", "ControlLeft");
+  key("keyup", "ControlLeft");
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), ["MetaLeft+", "MetaLeft-"]);
+  s.setSwapCtrlCommand(false);
+  assert.deepEqual(await copy(), ["MetaLeft+", "KeyC+", "KeyC-", "MetaLeft-"]);
+  s.dispose();
+});
+
+test("Ctrl / Command 互换按实际平台生效，不能把保存的偏好套给其他平台", () => {
+  const h = sessionHarness();
+  const s = h.create("desktop", { swapCtrlCommand: true });
+  assert.equal(s.input.shouldSwapCtrlCommand(), false, "还没收到 hello");
+  s.hostPlatform = "windows";
+  s.setSwapCtrlCommand(false);
+  assert.equal(s.swapCtrlCommand, true, "Windows 控制 Windows 不提供开关");
+  assert.equal(s.input.shouldSwapCtrlCommand(), false);
+  s.hostPlatform = "mac";
+  assert.equal(s.input.shouldSwapCtrlCommand(), true, "原有的 Windows 控制 Mac");
+  h.sandbox.OS = "mac";
+  s.hostPlatform = "windows";
+  assert.equal(s.input.shouldSwapCtrlCommand(), true);
+  const app = h.create("application", { swapCtrlCommand: true });
+  app.hostPlatform = "windows";
+  assert.equal(app.input.shouldSwapCtrlCommand(), false, "远程应用保留 Control");
+  for (const platform of ["linux", "android", "ios"]) {
+    s.hostPlatform = platform;
+    assert.equal(s.input.shouldSwapCtrlCommand(), false);
+  }
+});
+
 test("标注必须等被控端允许，暂停输入，不跨显示器布局或仅观看权限", async () => {
   const h = sessionHarness(async () => granted);
   const s = h.create("desktop");
