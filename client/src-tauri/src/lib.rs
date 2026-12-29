@@ -134,7 +134,7 @@ impl Hosting {
             Hosting::Service(link) => link.send(match cmd {
                 HostCmd::KickAll => winsvc::ipc::ToAgent::KickAll,
                 HostCmd::NewCode => winsvc::ipc::ToAgent::NewCode,
-                HostCmd::EmergencyExit => winsvc::ipc::ToAgent::KickAll,
+                HostCmd::EmergencyExit | HostCmd::Stop => winsvc::ipc::ToAgent::KickAll,
             }),
         }
     }
