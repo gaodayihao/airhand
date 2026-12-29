@@ -270,10 +270,68 @@ function Codes({ host }: { host: HostState }) {
           </div>
         </div>
       )}
+      <ExtraRelaysHostSection host={host} />
       <LanSharingSection host={host} />
       <span role="status" className={copied === "failed" ? "field-error" : "visually-hidden"}>
         {copied && t(copied === "failed" ? "common.copyFailed" : "common.copied")}
       </span>
+    </div>
+  );
+}
+
+function ExtraRelaysHostSection({ host }: { host: HostState }) {
+  const t = useT();
+  const list = host.extraRelays ?? [];
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (!copiedKey) return;
+    const timer = window.setTimeout(() => setCopiedKey(null), 1800);
+    return () => clearTimeout(timer);
+  }, [copiedKey]);
+  if (list.length === 0) return null;
+
+  return (
+    <div className="pairing-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
+      <div className="code-label">
+        <span>{t("host.extraRelaysTitle")}</span>
+      </div>
+      {list.map((r) => {
+        const tone = r.state.state === "connected" ? "good" : r.state.state === "connecting" ? "warn" : "bad";
+        const code = r.state.state === "connected" && r.code ? r.code : null;
+        return (
+          <div
+            key={r.server}
+            style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+              <span className={`dot ${tone}`} />
+              <span className="ellipsis" title={r.server}>{r.name || r.server}</span>
+            </div>
+            {code ? (
+              <button
+                type="button"
+                className="ghost-btn small"
+                style={{ display: "flex", alignItems: "center", gap: 6, fontFamily: "var(--mono)" }}
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(fmtCode(code));
+                    setCopiedKey(r.server);
+                  } catch {
+                    // ignore
+                  }
+                }}
+              >
+                <span>{fmtCode(code)}</span>
+                {copiedKey === r.server ? <IconCheck size={14} /> : <IconCopy size={14} />}
+              </button>
+            ) : (
+              <span className="field-hint">
+                {t(r.state.state === "disconnected" ? "server.short.offline" : `server.short.${r.state.state}`)}
+              </span>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

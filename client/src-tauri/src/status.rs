@@ -79,6 +79,20 @@ pub struct HostStatus {
     /// 当前绑定的局域网直连地址（`IP:port`）
     #[serde(default)]
     pub lan_addresses: Vec<String>,
+    /// 同时托管的额外中继服务器状态
+    #[serde(default)]
+    pub extra_relays: Vec<ExtraRelayStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraRelayStatus {
+    pub server: String,
+    #[serde(default)]
+    pub name: String,
+    pub state: ServerState,
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 fn default_lan_port() -> u16 {
@@ -103,6 +117,7 @@ impl Default for HostStatus {
             lan_enabled: false,
             lan_port: airhand_link::lan::DEFAULT_PORT,
             lan_addresses: Vec::new(),
+            extra_relays: Vec::new(),
         }
     }
 }
@@ -190,6 +205,8 @@ pub struct HostView {
     pub lan_port: u16,
     /// 当前绑定的局域网直连地址（`IP:port`）
     pub lan_addresses: Vec<String>,
+    /// 同时托管的额外中继服务器状态
+    pub extra_relays: Vec<ExtraRelayStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -295,6 +312,7 @@ impl HostView {
             lan_enabled: h.lan_enabled,
             lan_port: h.lan_port,
             lan_addresses: h.lan_addresses.clone(),
+            extra_relays: h.extra_relays.clone(),
         }
     }
 }

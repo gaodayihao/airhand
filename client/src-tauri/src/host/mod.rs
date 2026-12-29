@@ -300,6 +300,14 @@ async fn run(
     });
     let lan_task = tokio::spawn(run_lan(events.hub.clone(), gate.clone(), lan_rx));
     let _lan_guard = LanTaskGuard(lan_task);
+    let (extra_cmd_tx, extra_cmd_rx) = tokio::sync::broadcast::channel::<HostCmd>(16);
+    let extra_task = tokio::spawn(run_extra_relays(
+        events.hub.clone(),
+        gate.clone(),
+        config::watch_extra_relays(),
+        extra_cmd_rx,
+    ));
+    let _extra_guard = LanTaskGuard(extra_task);
     let host_terms = terminal::host();
     let mut terminals = host_terms.subscribe();
     loop {
@@ -339,6 +347,9 @@ async fn run(
                         });
                     }
                     Some(cmd) = cmds.recv() => {
+                        if matches!(cmd, HostCmd::KickAll | HostCmd::EmergencyExit) {
+                            let _ = extra_cmd_tx.send(cmd);
+                        }
                         let _ = tx.send(cmd);
                     }
                     // 控制台里换了服务器设置（见 config::set_server）
@@ -392,6 +403,184 @@ impl HostEvents for LanStatus {
 
     fn offline(&self) {
         self.hub.send_modify(|s| s.host.lan_addresses.clear());
+    }
+}
+
+struct ExtraRelayStatusSink {
+    server: String,
+    name: String,
+    hub: StatusHub,
+}
+
+impl ExtraRelayStatusSink {
+    fn update(&self, f: impl FnOnce(&mut crate::status::ExtraRelayStatus)) {
+        self.hub.send_modify(|s| {
+            if let Some(entry) = s
+                .host
+                .extra_relays
+                .iter_mut()
+                .find(|e| e.server.eq_ignore_ascii_case(&self.server))
+            {
+                f(entry);
+            } else {
+                let mut entry = crate::status::ExtraRelayStatus {
+                    server: self.server.clone(),
+                    name: self.name.clone(),
+                    state: ServerState::Connecting,
+                    code: None,
+                };
+                f(&mut entry);
+                s.host.extra_relays.push(entry);
+            }
+        });
+    }
+}
+
+impl HostEvents for ExtraRelayStatusSink {
+    fn server(&self, state: ServerState) {
+        self.update(|e| e.state = state);
+    }
+
+    async fn registered(&self, code: Reclaim, changed: bool) {
+        self.update(|e| e.code = Some(format!("{:06}", code.code)));
+        if changed {
+            let server = self.server.clone();
+            let r = tokio::task::spawn_blocking(move || {
+                config::save_extra_relay_code(&server, Some(code))
+            })
+            .await;
+            if let Ok(Err(e)) = r {
+                warn!("can't save extra relay control code for {}: {e:#}", self.server);
+            }
+        }
+    }
+
+    async fn released(&self) {
+        self.update(|e| e.code = None);
+        let server = self.server.clone();
+        let r =
+            tokio::task::spawn_blocking(move || config::save_extra_relay_code(&server, None)).await;
+        if let Ok(Err(e)) = r {
+            warn!("can't clear extra relay control code for {}: {e:#}", self.server);
+        }
+    }
+
+    fn ended(&self, session_id: u64) {
+        self.hub
+            .send_modify(|s| s.host.controllers.retain(|c| c.session_id != session_id));
+    }
+
+    fn offline(&self) {
+        self.update(|e| e.code = None);
+    }
+}
+
+struct ExtraRelayTask {
+    relay: config::ExtraRelay,
+    cmd: mpsc::UnboundedSender<HostCmd>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ExtraRelayTask {
+    fn drop(&mut self) {
+        let _ = self.cmd.send(HostCmd::Stop);
+        self.task.abort();
+    }
+}
+
+async fn run_extra_relays(
+    hub: StatusHub,
+    gate: Arc<DesktopGate>,
+    mut relays_rx: tokio::sync::watch::Receiver<Vec<config::ExtraRelay>>,
+    mut cmd_rx: tokio::sync::broadcast::Receiver<HostCmd>,
+) {
+    let mut active: Vec<ExtraRelayTask> = Vec::new();
+    let reconcile = |active: &mut Vec<ExtraRelayTask>, desired: Vec<config::ExtraRelay>| {
+        let shared: Vec<config::ExtraRelay> = desired.into_iter().filter(|r| r.share).collect();
+        active.retain(|t| shared.iter().any(|r| r == &t.relay));
+        for relay in &shared {
+            if active.iter().any(|t| t.relay == *relay) {
+                continue;
+            }
+            let Ok(link) = config::new_extra_link(relay) else {
+                warn!("can't build extra relay link for {}", relay.server);
+                continue;
+            };
+            let reclaim = config::extra_relay_code(&relay.server);
+            let (tx, rx) = mpsc::unbounded_channel();
+            let sink = Arc::new(ExtraRelayStatusSink {
+                server: relay.server.clone(),
+                name: relay.name.clone(),
+                hub: hub.clone(),
+            });
+            let g = gate.clone();
+            let task = tokio::spawn(airhand_link::host::run(
+                link,
+                config::persistent(),
+                reclaim,
+                sink,
+                move |inc| {
+                    let g = g.clone();
+                    async move {
+                        let _ = session::run(inc, g).await;
+                    }
+                },
+                rx,
+            ));
+            active.push(ExtraRelayTask {
+                relay: relay.clone(),
+                cmd: tx,
+                task,
+            });
+        }
+        hub.send_modify(|s| {
+            let mut next = Vec::with_capacity(shared.len());
+            for r in &shared {
+                if let Some(mut existing) = s
+                    .host
+                    .extra_relays
+                    .iter()
+                    .find(|e| e.server.eq_ignore_ascii_case(&r.server))
+                    .cloned()
+                {
+                    existing.name = r.name.clone();
+                    next.push(existing);
+                } else {
+                    next.push(crate::status::ExtraRelayStatus {
+                        server: r.server.clone(),
+                        name: r.name.clone(),
+                        state: ServerState::Connecting,
+                        code: None,
+                    });
+                }
+            }
+            s.host.extra_relays = next;
+        });
+    };
+
+    let initial = relays_rx.borrow_and_update().clone();
+    reconcile(&mut active, initial);
+    loop {
+        tokio::select! {
+            changed = relays_rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let desired = relays_rx.borrow_and_update().clone();
+                reconcile(&mut active, desired);
+            }
+            cmd = cmd_rx.recv() => {
+                match cmd {
+                    Ok(c) => {
+                        for t in &active {
+                            let _ = t.cmd.send(c);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
     }
 }
 

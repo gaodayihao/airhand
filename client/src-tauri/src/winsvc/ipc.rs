@@ -159,6 +159,10 @@ pub enum ToAgent {
         enabled: bool,
         port: u16,
     },
+    /// 额外中继同时托管列表
+    SetExtraRelays {
+        relays: Vec<crate::config::ExtraRelay>,
+    },
     /// 控制端安全与隐私偏好（防窥模式、隐私屏保预设等）：写进 config.toml
     SaveSecurityPrefs {
         prefs: crate::config::ControllerSecurityPrefs,
@@ -473,6 +477,13 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
             let r = tokio::task::spawn_blocking(move || crate::config::set_lan(enabled, port)).await;
             if let Ok(Err(e)) = r {
                 warn!("can't save LAN settings: {e:#}");
+            }
+        }
+        ToAgent::SetExtraRelays { relays } => {
+            let r =
+                tokio::task::spawn_blocking(move || crate::config::set_extra_relays(relays)).await;
+            if let Ok(Err(e)) = r {
+                warn!("can't save extra relays: {e:#}");
             }
         }
         ToAgent::SetServer {

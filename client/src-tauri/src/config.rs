@@ -177,6 +177,8 @@ pub struct Settings {
     pub lan_enabled: bool,
     /// 局域网直连监听的 UDP 端口（默认 4434）
     pub lan_port: u16,
+    /// 同时注册并托管的额外中继服务器（`[[extra_relays]]`）
+    pub extra_relays: Vec<ExtraRelay>,
     /// 远程终端里跑什么 shell（`terminal_shell`，模板里没有它）：Windows 是一整条命令行（例如
     /// `"C:\Program Files\Git\bin\bash.exe" --login -i`），macOS / Linux 是 shell 的路径。没写：用登录的用户平时用的
     pub terminal_shell: Option<String>,
@@ -225,6 +227,7 @@ impl Default for Settings {
             file_transfer: true,
             lan_enabled: false,
             lan_port: airhand_link::lan::DEFAULT_PORT,
+            extra_relays: Vec::new(),
             terminal_shell: None,
             prevent_sleep: false,
             pause_awdl: false,
@@ -442,7 +445,229 @@ fn parse(text: &str) -> Result<Settings> {
             s.saved_code = Some((code, secret.to_string()));
         }
     }
+    if let Some(arr) = doc.get("extra_relays").and_then(Item::as_array_of_tables) {
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(s.server.trim().to_ascii_lowercase());
+        for t in arr.iter() {
+            let Some(server) = t.get("server").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let fingerprint = t
+                .get("fingerprint")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let name = t.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+            let share = t.get("share").and_then(|v| v.as_bool()).unwrap_or(true);
+            let Ok(r) = (ExtraRelay {
+                server: server.to_string(),
+                fingerprint: fingerprint.to_string(),
+                name: name.to_string(),
+                share,
+            })
+            .normalize() else {
+                warn!("config.toml: ignoring invalid extra_relays entry {server:?}");
+                continue;
+            };
+            if seen.insert(r.server.to_ascii_lowercase()) && s.extra_relays.len() < MAX_EXTRA_RELAYS
+            {
+                s.extra_relays.push(r);
+            }
+        }
+    }
     Ok(s)
+}
+
+pub const MAX_EXTRA_RELAYS: usize = 16;
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraRelay {
+    pub server: String,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub share: bool,
+}
+
+impl ExtraRelay {
+    pub fn normalize(self) -> Result<Self> {
+        let choice = ServerChoice::new(&self.server, &self.fingerprint)?;
+        anyhow::ensure!(
+            !choice
+                .server
+                .split_once(':')
+                .is_some_and(|(h, _)| h.eq_ignore_ascii_case(airhand_link::lan::NAMESPACE))
+                && !choice.server.eq_ignore_ascii_case(airhand_link::lan::NAMESPACE),
+            "reserved LAN namespace cannot be used as a relay"
+        );
+        let name: String = self
+            .name
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(60)
+            .collect();
+        Ok(Self {
+            server: choice.server,
+            fingerprint: choice.fingerprint,
+            name,
+            share: self.share,
+        })
+    }
+}
+
+static EXTRA_RELAYS: LazyLock<watch::Sender<Vec<ExtraRelay>>> =
+    LazyLock::new(|| watch::Sender::new(settings().extra_relays.clone()));
+
+pub fn extra_relays() -> Vec<ExtraRelay> {
+    EXTRA_RELAYS.borrow().clone()
+}
+
+pub fn watch_extra_relays() -> watch::Receiver<Vec<ExtraRelay>> {
+    EXTRA_RELAYS.subscribe()
+}
+
+pub fn set_extra_relays(relays: Vec<ExtraRelay>) -> Result<Vec<ExtraRelay>> {
+    let primary = link().server.to_ascii_lowercase();
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(primary);
+    let mut normalized = Vec::new();
+    for relay in relays {
+        let r = relay.normalize()?;
+        let key = r.server.to_ascii_lowercase();
+        if !seen.insert(key) {
+            bail!("duplicate relay server {:?}", r.server);
+        }
+        normalized.push(r);
+        if normalized.len() > MAX_EXTRA_RELAYS {
+            bail!("too many extra relays (max {MAX_EXTRA_RELAYS})");
+        }
+    }
+    let to_save = normalized.clone();
+    edit(|doc| {
+        if to_save.is_empty() {
+            doc.remove("extra_relays");
+        } else {
+            let mut arr = toml_edit::ArrayOfTables::new();
+            for r in &to_save {
+                let mut t = toml_edit::Table::new();
+                t["server"] = toml_edit::value(r.server.clone());
+                t["fingerprint"] = toml_edit::value(r.fingerprint.clone());
+                if !r.name.is_empty() {
+                    t["name"] = toml_edit::value(r.name.clone());
+                }
+                t["share"] = toml_edit::value(r.share);
+                arr.push(t);
+            }
+            doc["extra_relays"] = Item::ArrayOfTables(arr);
+        }
+        Ok(())
+    })?;
+    let _ = EXTRA_RELAYS.send(normalized.clone());
+    Ok(normalized)
+}
+
+#[derive(Default)]
+struct ExtraFileTrust(MemoryTrust);
+
+impl TrustStore for ExtraFileTrust {
+    fn load(&self, server: &str) -> Option<[u8; 32]> {
+        let key = server.trim().to_ascii_lowercase();
+        let fp = read_text()
+            .as_deref()
+            .and_then(|t| {
+                let doc: DocumentMut = t.parse().ok()?;
+                let fp = doc
+                    .get("extra_relay_trust")?
+                    .as_table_like()?
+                    .get(&key)?
+                    .as_str()?;
+                parse_fingerprint(fp).ok()?
+            })
+            .or_else(|| self.0.load(server))?;
+        self.0.save(server, fp);
+        Some(fp)
+    }
+
+    fn save(&self, server: &str, fp: [u8; 32]) {
+        let key = server.trim().to_ascii_lowercase();
+        self.0.save(server, fp);
+        if let Err(e) = edit(|doc| {
+            let item = doc
+                .entry("extra_relay_trust")
+                .or_insert_with(|| Item::Table(toml_edit::Table::new()));
+            if !item.is_table() {
+                *item = Item::Table(toml_edit::Table::new());
+            }
+            let tbl = item.as_table_mut().unwrap();
+            tbl.insert(&key, toml_edit::value(format_fingerprint(&fp)));
+            Ok(())
+        }) {
+            info!("can't save extra relay certificate fingerprint ({e:#}), keeping it in memory");
+        }
+    }
+}
+
+pub fn new_extra_link(relay: &ExtraRelay) -> Result<Arc<LinkConfig>> {
+    let (name, os) = crate::sysinfo::host_identity();
+    Ok(Arc::new(
+        LinkConfig::new(&relay.server, &relay.fingerprint, name, os)?
+            .with_store(Arc::new(ExtraFileTrust::default())),
+    ))
+}
+
+pub fn extra_relay_code(server: &str) -> Option<Reclaim> {
+    let key = server.trim().to_ascii_lowercase();
+    let doc: DocumentMut = read_text()?.parse().ok()?;
+    let t = doc
+        .get("extra_relay_codes")?
+        .as_table_like()?
+        .get(&key)?
+        .as_table_like()?;
+    let code = t.get("code")?.as_integer()?;
+    let sec = t.get("secret")?.as_str()?;
+    match (u32::try_from(code), secret::open(sec)) {
+        (Ok(code), Ok(secret)) => Some(Reclaim { code, secret }),
+        (_, Err(e)) => {
+            warn!("can't use saved control code for {server} ({e:#}), getting a new one");
+            None
+        }
+        _ => None,
+    }
+}
+
+pub fn save_extra_relay_code(server: &str, code: Option<Reclaim>) -> Result<()> {
+    let key = server.trim().to_ascii_lowercase();
+    edit(|doc| {
+        match code {
+            Some(r) => {
+                let root = doc
+                    .entry("extra_relay_codes")
+                    .or_insert_with(|| Item::Table(toml_edit::Table::new()))
+                    .as_table_mut()
+                    .ok_or_else(|| anyhow::anyhow!("`extra_relay_codes` must be a table"))?;
+                let mut t = toml_edit::Table::new();
+                t["code"] = toml_edit::value(i64::from(r.code));
+                t["secret"] = toml_edit::value(secret::seal(&r.secret)?);
+                root.insert(&key, Item::Table(t));
+            }
+            None => {
+                if let Some(root) = doc
+                    .get_mut("extra_relay_codes")
+                    .and_then(Item::as_table_mut)
+                {
+                    root.remove(&key);
+                }
+            }
+        }
+        Ok(())
+    })
 }
 
 static LAN: LazyLock<watch::Sender<(bool, u16)>> = LazyLock::new(|| {

@@ -9,6 +9,8 @@ import { currentMonitor, getCurrentWindow, Window as TauriWindow } from "@tauri-
 import type {
   Backend,
   DockRect,
+  ExtraRelay,
+  ExtraRelaySettings,
   GlobalPointerResult,
   HostState,
   KeyboardHook,
@@ -99,6 +101,11 @@ const serverSettings: ServerSettings = {
   set: (server, fingerprint) => invoke<ServerConfig>("set_server_config", { server, fingerprint }),
 };
 
+const extraRelays: ExtraRelaySettings = {
+  get: () => invoke<ExtraRelay[]>("extra_relays"),
+  set: (relays) => invoke<ExtraRelay[]>("set_extra_relays", { relays }),
+};
+
 const keyboardHook: KeyboardHook = {
   setEnabled: (enabled) =>
     invoke<void>("set_keyboard_hook_enabled", { enabled }).catch((e) =>
@@ -128,6 +135,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly popouts = popoutFrames;
   readonly updates = updates;
   readonly serverSettings = serverSettings;
+  readonly extraRelays = extraRelays;
   readonly keyboardHook = keyboardHook;
   readonly host = host;
 

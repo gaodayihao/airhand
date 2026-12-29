@@ -969,6 +969,46 @@ async fn set_lan_sharing(
         .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
+#[tauri::command]
+fn extra_relays() -> Vec<config::ExtraRelay> {
+    config::extra_relays()
+}
+
+#[tauri::command]
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn set_extra_relays(
+    state: tauri::State<'_, AppState>,
+    relays: Vec<config::ExtraRelay>,
+) -> Result<Vec<config::ExtraRelay>, Problem> {
+    let normalized = relays
+        .into_iter()
+        .map(|r| r.normalize())
+        .collect::<anyhow::Result<Vec<_>>>()
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    #[cfg(windows)]
+    if state.service_mode {
+        let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+        let sv = state.services.lock().unwrap();
+        match &sv.host {
+            Some(Hosting::Service(link)) if connected => {
+                link.send(winsvc::ipc::ToAgent::SetExtraRelays {
+                    relays: normalized.clone(),
+                });
+                return Ok(normalized);
+            }
+            _ => {
+                return Err(Problem::failed(
+                    "the Airhand service isn't reachable from this session",
+                ));
+            }
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || config::set_extra_relays(normalized))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
 /// 主窗口切换界面语言
 #[tauri::command]
 fn set_language(app: AppHandle, lang: Lang) {
@@ -1538,6 +1578,8 @@ pub fn run() {
             server_config,
             set_server_config,
             set_lan_sharing,
+            extra_relays,
+            set_extra_relays,
             update_status,
             update_check,
             update_install,

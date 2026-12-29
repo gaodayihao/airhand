@@ -7,7 +7,7 @@
 // * 更新（桌面版，有更新源的构建才有）；
 // * 关于：版本、配置文件、快捷键、卸载（macOS）、退出 Airhand。
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { api, toProblem, type HostState, type PathMode, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
+import { api, toProblem, type ExtraRelay, type HostState, type PathMode, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { hostAction } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang, type MsgKey } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
@@ -831,7 +831,173 @@ function ServerPage() {
           </div>
         </Row>
       </Group>
+      {api.extraRelays && <ExtraRelaysSection primaryServer={app?.server ?? ""} />}
     </>
+  );
+}
+
+function ExtraRelaysSection({ primaryServer }: { primaryServer: string }) {
+  const t = useT();
+  const extraApi = api.extraRelays!;
+  const [relays, setRelays] = useState<ExtraRelay[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [serverDraft, setServerDraft] = useState("");
+  const [fpDraft, setFpDraft] = useState("");
+  const [nameDraft, setNameDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void extraApi.get().then((list) => {
+      if (alive) setRelays(list);
+    }).catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [extraApi]);
+
+  const persist = async (next: ExtraRelay[]) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await extraApi.set(next);
+      setRelays(saved);
+      return true;
+    } catch (e) {
+      setError(problemText(toProblem(e)));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const add = async () => {
+    const trimmed = serverDraft.trim();
+    const fp = normalizeFingerprint(fpDraft);
+    if (!validServer(trimmed)) {
+      setError(t("server.invalidAddress"));
+      return;
+    }
+    if (fp === null) {
+      setError(t("server.invalidFingerprint"));
+      return;
+    }
+    const lower = trimmed.toLowerCase();
+    if (
+      lower === primaryServer.trim().toLowerCase() ||
+      relays.some((r) => r.server.toLowerCase() === lower)
+    ) {
+      setError(t("server.extraDuplicate"));
+      return;
+    }
+    const ok = await persist([
+      ...relays,
+      { server: trimmed, fingerprint: fp, name: nameDraft.trim().slice(0, 60), share: true },
+    ]);
+    if (ok) {
+      setServerDraft("");
+      setFpDraft("");
+      setNameDraft("");
+      setAdding(false);
+    }
+  };
+
+  return (
+    <Group title={t("server.extraTitle")} foot={t("server.extraHint")}>
+      {relays.length === 0 && !adding && (
+        <Row title={t("server.extraEmpty")}>
+          <button className="ghost-btn small" onClick={() => setAdding(true)}>
+            {t("server.extraAdd")}
+          </button>
+        </Row>
+      )}
+      {relays.map((r) => (
+        <ToggleRow
+          key={r.server}
+          title={r.name || r.server}
+          desc={
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+              {r.name && <span className="mono">{r.server}</span>}
+              <button
+                type="button"
+                className="ghost-btn small"
+                disabled={busy}
+                aria-label={t("server.extraRemove")}
+                onClick={() => void persist(relays.filter((x) => x.server !== r.server))}
+              >
+                <IconTrash size={14} />
+                <span>{t("server.extraRemove")}</span>
+              </button>
+            </span>
+          }
+          checked={r.share}
+          disabled={busy}
+          onChange={(on) =>
+            void persist(relays.map((x) => (x.server === r.server ? { ...x, share: on } : x)))
+          }
+        />
+      ))}
+      {relays.length > 0 && !adding && (
+        <div className="row">
+          <button className="ghost-btn small" disabled={busy} onClick={() => setAdding(true)}>
+            {t("server.extraAdd")}
+          </button>
+        </div>
+      )}
+      {adding && (
+        <div className="row stack" style={{ gap: 8 }}>
+          <input
+            type="text"
+            placeholder={t("server.extraName")}
+            value={nameDraft}
+            onChange={(e) => setNameDraft(e.target.value)}
+            disabled={busy}
+          />
+          <input
+            type="text"
+            placeholder="relay.example.com:4433"
+            value={serverDraft}
+            onChange={(e) => {
+              setServerDraft(e.target.value);
+              setError(null);
+            }}
+            disabled={busy}
+          />
+          <input
+            type="text"
+            placeholder={t("server.fingerprint")}
+            value={fpDraft}
+            onChange={(e) => {
+              setFpDraft(e.target.value);
+              setError(null);
+            }}
+            disabled={busy}
+          />
+          <div style={{ display: "flex", gap: 8 }}>
+            <button type="button" className="primary-btn small" disabled={busy} onClick={() => void add()}>
+              {t("server.save")}
+            </button>
+            <button
+              type="button"
+              className="ghost-btn small"
+              disabled={busy}
+              onClick={() => {
+                setAdding(false);
+                setError(null);
+              }}
+            >
+              {t("confirm.cancel")}
+            </button>
+          </div>
+        </div>
+      )}
+      {error && (
+        <div className="row">
+          <span className="field-error">{error}</span>
+        </div>
+      )}
+    </Group>
   );
 }
 

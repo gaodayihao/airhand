@@ -264,6 +264,27 @@ export interface HostState {
   lanEnabled?: boolean;
   lanPort?: number;
   lanAddresses?: string[];
+  /** 同时托管的额外中继服务器状态 */
+  extraRelays?: ExtraRelayStatus[];
+}
+
+export interface ExtraRelay {
+  server: string;
+  fingerprint: string;
+  name: string;
+  share: boolean;
+}
+
+export interface ExtraRelayStatus {
+  server: string;
+  name: string;
+  state: ServerState;
+  code: string | null;
+}
+
+export interface ExtraRelaySettings {
+  get(): Promise<ExtraRelay[]>;
+  set(relays: ExtraRelay[]): Promise<ExtraRelay[]>;
 }
 
 /** 主窗口里对本机和 Airhand 本身的操作（与 Rust 的 Action 对应，以 cmd 区分） */
@@ -1101,6 +1122,8 @@ export interface Backend {
   readonly serverSettings?: ServerSettings;
   /** 切换局域网直连监听与端口（只有桌面版） */
   readonly setLanSharing?: (enabled: boolean, port: number) => Promise<void>;
+  /** 桌面版：额外中继同时托管列表 */
+  readonly extraRelays?: ExtraRelaySettings;
   /** 跨窗口（主窗 + Popout）物理鼠标命中查询（只有 Windows 桌面版） */
   readonly locateGlobalPointer?: (
     targets: WindowCanvasTargets[],
