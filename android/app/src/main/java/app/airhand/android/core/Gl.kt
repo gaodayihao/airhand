@@ -1,4 +1,4 @@
-package app.airhand.android.host
+package app.airhand.android.core
 
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -13,8 +13,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 
-/** 最小的 EGL 环境：一个 GLES2 上下文，可以往编码器的输入 Surface 上画 */
-class Egl {
+/** 采集和播放各自在自己的线程上使用独立上下文。 */
+class Egl(recordable: Boolean = true) {
     private val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private val config: EGLConfig
     private val context: EGLContext
@@ -27,7 +27,7 @@ class Egl {
         val attribs = intArrayOf(
             EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            EGL_RECORDABLE_ANDROID, 1,
+            if (recordable) EGL_RECORDABLE_ANDROID else EGL14.EGL_NONE, 1,
             EGL14.EGL_NONE,
         )
         val configs = arrayOfNulls<EGLConfig>(1)
@@ -49,15 +49,28 @@ class Egl {
         return s
     }
 
+    fun offscreen(width: Int, height: Int): EGLSurface {
+        val attrs = intArrayOf(EGL14.EGL_WIDTH, width, EGL14.EGL_HEIGHT, height, EGL14.EGL_NONE)
+        return EGL14.eglCreatePbufferSurface(display, config, attrs, 0).also {
+            check(it != EGL14.EGL_NO_SURFACE) { "eglCreatePbufferSurface failed" }
+        }
+    }
+
     fun makeCurrent(s: EGLSurface) {
         check(EGL14.eglMakeCurrent(display, s, s, context)) { "eglMakeCurrent failed" }
     }
 
     fun makeIdle() = makeCurrent(pbuffer)
 
+    private val size = IntArray(1)
+    fun dimension(s: EGLSurface, attribute: Int): Int {
+        check(EGL14.eglQuerySurface(display, s, attribute, size, 0))
+        return size[0]
+    }
+
     fun swap(s: EGLSurface, presentationNs: Long) {
         EGLExt.eglPresentationTimeANDROID(display, s, presentationNs)
-        EGL14.eglSwapBuffers(display, s)
+        check(EGL14.eglSwapBuffers(display, s)) { "eglSwapBuffers failed" }
     }
 
     fun destroy(s: EGLSurface) {
@@ -77,8 +90,9 @@ class Egl {
     }
 }
 
-/** 把 SurfaceTexture（外部纹理）原样画满当前的 Surface */
-class OesBlit {
+/** SurfaceTexture 或者持久的桌面纹理。裁剪视频只覆盖它自己的矩形。 */
+class TextureBlit(external: Boolean = true) {
+    private val target = if (external) GLES11Ext.GL_TEXTURE_EXTERNAL_OES else GLES20.GL_TEXTURE_2D
     val texture: Int
     private val program: Int
     private val aPos: Int
@@ -94,11 +108,11 @@ class OesBlit {
         val t = IntArray(1)
         GLES20.glGenTextures(1, t, 0)
         texture = t[0]
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glBindTexture(target, texture)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         program = link(
             """
             attribute vec4 aPos;
@@ -108,10 +122,10 @@ class OesBlit {
             void main() { gl_Position = aPos; vTex = (uTexMatrix * aTex).xy; }
             """.trimIndent(),
             """
-            #extension GL_OES_EGL_image_external : require
+            ${if (external) "#extension GL_OES_EGL_image_external : require" else ""}
             precision mediump float;
             varying vec2 vTex;
-            uniform samplerExternalOES sTex;
+            uniform ${if (external) "samplerExternalOES" else "sampler2D"} sTex;
             void main() { gl_FragColor = texture2D(sTex, vTex); }
             """.trimIndent(),
         )
@@ -120,13 +134,11 @@ class OesBlit {
         uTexMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix")
     }
 
-    fun draw(width: Int, height: Int, texMatrix: FloatArray) {
-        GLES20.glViewport(0, 0, width, height)
-        GLES20.glClearColor(0f, 0f, 0f, 1f)
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+    fun draw(width: Int, height: Int, texMatrix: FloatArray, x: Int = 0, y: Int = 0) {
+        GLES20.glViewport(x, y, width, height)
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
+        GLES20.glBindTexture(target, texture)
         GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, texMatrix, 0)
         quad.position(0)
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad)

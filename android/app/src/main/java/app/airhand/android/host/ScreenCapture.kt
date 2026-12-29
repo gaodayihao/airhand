@@ -34,7 +34,9 @@ import android.view.Display
 import android.view.Surface
 import app.airhand.android.core.Codec
 import app.airhand.android.core.DisplayInfo
+import app.airhand.android.core.Egl
 import app.airhand.android.core.Native
+import app.airhand.android.core.TextureBlit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -111,7 +113,7 @@ class ScreenCapture(
     // ───────────────────────────── 渲染线程 ─────────────────────────────
 
     private lateinit var egl: Egl
-    private lateinit var blit: OesBlit
+    private lateinit var blit: TextureBlit
     private lateinit var texture: SurfaceTexture
     private lateinit var textureSurface: Surface
     private var virtualDisplay: VirtualDisplay? = null
@@ -127,7 +129,7 @@ class ScreenCapture(
     private fun loop() {
         try {
             egl = Egl()
-            blit = OesBlit()
+            blit = TextureBlit()
             texture = SurfaceTexture(blit.texture)
             texture.setOnFrameAvailableListener({
                 synchronized(lock) {
@@ -464,7 +466,7 @@ class ScreenCapture(
 
         /** 手机能编码的格式（HEVC / AV1 只算硬件编码器） */
         val encodable: List<Codec> by lazy {
-            Codec.ANDROID.filter { pickEncoder(it) != null }.ifEmpty { listOf(Codec.H264) }
+            Codec.VIDEO.filter { pickEncoder(it) != null }.ifEmpty { listOf(Codec.H264) }
         }
 
         /**

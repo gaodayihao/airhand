@@ -10,8 +10,15 @@ enum class Codec(val id: Int, val wire: String, val mime: String, val label: Str
     H265(1, "h265", "video/hevc", "H.265 / HEVC"),
     AV1(2, "av1", "video/av01", "AV1"),
     AV1_HIGH(3, "av1High", "video/av01", "AV1 4:4:4"),
-    // 仅识别协议编号。RIV 混合帧没有对应的 MediaCodec MIME，不能当作 H.264 解码。
+    // Rust 处理桌面和依赖关系，只有里面的视频单元进入 MediaCodec。
     RIV(4, "riv", "", "RIV");
+
+    val rivBit get() = when (this) {
+        AV1 -> 4
+        H265 -> 8
+        H264 -> 16
+        else -> 0
+    }
 
     companion object {
         /** 不分大小写：之前的版本在设置里存的是 "H264" 这样的 */
@@ -19,10 +26,9 @@ enum class Codec(val id: Int, val wire: String, val mime: String, val label: Str
         /** 媒体包头里的编号；不认识的格式（对方版本更新）为 null，不猜成 H.264 */
         fun fromId(id: Int): Codec? = entries.firstOrNull { it.id == id }
 
-        /** 压缩率从高到低（与桌面控制台相同：AV1 > HEVC > H.264） */
-        val PRIORITY = listOf(AV1, H265, H264)
-        /** Android 的编解码候选（按界面顺序）。AV1 High 和 Main 共用 MIME，不能据此认定支持 4:4:4。 */
-        val ANDROID = PRIORITY.reversed()
+        /** AV1 High 和 Main 共用 MIME，不能据此认定支持 4:4:4。 */
+        val VIDEO = listOf(AV1, H265, H264)
+        val ANDROID = listOf(RIV) + VIDEO
     }
 }
 
@@ -32,7 +38,8 @@ data class Quality(
     val kbps: Int,
     val maxShort: Int,
     val adaptive: Boolean = true,
-    val codec: Codec = Codec.H264,
+    val codec: Codec = Codec.RIV,
+    val rivVideoMask: Int = 0,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("fps", fps)
@@ -40,6 +47,7 @@ data class Quality(
         .put("maxShort", maxShort)
         .put("adaptive", adaptive)
         .put("codec", codec.wire)
+        .apply { if (codec == Codec.RIV) put("rivVideoMask", rivVideoMask) }
 
     companion object {
         // 与 QualitySettings::sanitized 一致。短边 0 表示原画，桌面编码器最小输出 64 px。
@@ -73,7 +81,7 @@ enum class Preset(val id: String, val fps: Int, val kbps: Int, val maxShort: Int
     companion object {
         val DEFAULT = BALANCED
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: DEFAULT
-        fun match(q: Quality) = entries.firstOrNull { it.quality(q.codec) == q }
+        fun match(q: Quality) = entries.firstOrNull { it.quality(q.codec) == q.copy(rivVideoMask = 0) }
     }
 }
 

@@ -292,6 +292,8 @@ class RemoteSession(
         requestKeyframe = { command { Commands.keyframe(it) } },
         onError = ::onDecoderError,
         rejected = { selection.rejected(it) },
+        rivMask = { selection.rivMask },
+        onLayerError = ::onLayerError,
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
         onStats = {
             decoderStats.value = it
@@ -390,7 +392,7 @@ class RemoteSession(
         client.acquire()
         try {
             // 首次枚举系统解码器可能很慢。在会话线程上做，和连接服务器重叠，不挡住点击连接的主线程。
-            val codec = pickCodec(Codec.PRIORITY)
+            val codec = pickCodec(Codec.ANDROID)
             quality.value = quality.value.copy(codec = codec)
             var attempts = 0
             while (!closed) {
@@ -865,7 +867,20 @@ class RemoteSession(
     }
 
     private fun currentSettings(displayIndex: Int = currentDisplay.value): Quality {
-        val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it, displayIndex)) }
+        val base = quality.value
+        val short = decodableMaxShort(base, displayIndex)
+        var mask = if (base.codec == Codec.RIV) selection.rivMask else 0
+        if (mask != 0) {
+            displays.value.firstOrNull { it.index == displayIndex }?.let { d ->
+                val sizes = VideoFit.sizes(d.width, d.height, short)
+                for (layer in Codec.VIDEO) {
+                    if (mask and layer.rivBit != 0 && sizes.any { (w, h) -> !VideoDecoder.fits(layer, w, h) }) {
+                        mask = mask and layer.rivBit.inv()
+                    }
+                }
+            }
+        }
+        val q = base.copy(maxShort = short, rivVideoMask = mask)
         return if (background) q.copy(fps = minOf(q.fps, BACKGROUND_FPS)) else q
     }
 
@@ -886,7 +901,14 @@ class RemoteSession(
                 // 多出来的像素解码之后又被缩掉，白白发热、费电、占带宽
                 viewportPixels(d)?.let { (w, h) -> s = VideoFit.stricter(s, VideoFit.viewMaxShort(d.width, d.height, w, h)) }
             }
-            s = VideoDecoder.fitMaxShort(q.codec, d.width, d.height, s)
+            val mask = selection.rivMask
+            s = if (q.codec == Codec.RIV && mask != 0) {
+                // Do not shrink a 4K desktop merely because one of several
+                // video decoders is 1080p-only. Filter that layer instead.
+                VideoFit.maxShort(d.width, d.height, s) { w, h ->
+                    Codec.VIDEO.any { c -> mask and c.rivBit != 0 && VideoDecoder.fits(c, w, h) }
+                }
+            } else VideoDecoder.fitMaxShort(q.codec, d.width, d.height, s)
         }
         frameLimit?.let { (c, limit) -> if (c == q.codec) s = VideoFit.stricter(s, limit) }
         return s
@@ -1010,11 +1032,18 @@ class RemoteSession(
     }
 
     @Synchronized
+    private fun onLayerError(codec: Codec) {
+        if (closed || background || sid < 0 || quality.value.codec != Codec.RIV) return
+        selection.rejectLayer(codec)
+        refreshSettings()
+    }
+
+    @Synchronized
     private fun onDecoderError(codec: Codec, why: String) {
         if (closed || background || sid < 0 || selection.rejected(codec)) return
         // 旧流的回调不能覆盖刚选的格式。对方也可能自行降为 H.264。
         if (codec != quality.value.codec && codec != Codec.H264) return
-        val next = selection.reject(codec, hello.value?.codecs ?: Codec.PRIORITY)
+        val next = selection.reject(codec, hello.value?.codecs ?: Codec.ANDROID)
         Log.w(TAG, "${codec.label}: $why; requesting ${next.label}")
         quality.value = quality.value.copy(codec = next)
         decoderFailure.value = codec
@@ -1027,7 +1056,7 @@ class RemoteSession(
         app.updateSettings { it.copy(codec = c?.wire ?: "") }
         if (c != null) selection.retry(c)
         decoderFailure.value = null
-        negotiate(hello.value?.codecs ?: Codec.PRIORITY)
+        negotiate(hello.value?.codecs ?: Codec.ANDROID)
         command { Commands.keyframe(it) }
     }
 
@@ -1269,7 +1298,7 @@ class RemoteSession(
 
 internal fun initialCodec(savedWire: String, decodable: Collection<Codec>): Codec =
     Codec.fromWire(savedWire)?.takeIf { it in decodable }
-        ?: Codec.PRIORITY.firstOrNull { it in decodable }
+        ?: Codec.ANDROID.firstOrNull { it in decodable }
         ?: Codec.H264
 
 private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { optString(it) }

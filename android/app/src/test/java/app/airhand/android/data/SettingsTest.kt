@@ -37,11 +37,10 @@ class SettingsTest {
     }
 
     @Test fun unsupportedCodecPreferenceFallsBackToAuto() {
-        for (codec in listOf("av1High", "riv")) {
-            val settings = Settings.parse(JSONObject().put("codec", codec))
-            assertEquals("", settings.codec)
-            assertEquals(Settings().quality(), settings.quality())
-        }
+        val settings = Settings.parse(JSONObject().put("codec", "av1High"))
+        assertEquals("", settings.codec)
+        assertEquals(Settings().quality(), settings.quality())
+        assertEquals("riv", Settings.parse(JSONObject().put("codec", "riv")).codec)
     }
     @Test fun bitrateRoundTripsAtKbpsPrecision() {
         for (kbps in listOf(100, 501, 1001, 37250, 99999, 100000)) {
