@@ -990,3 +990,53 @@ test("旧版被控端（supportsKeyLocks=false）或指针锁定时退回原始 
     cleanup();
   }
 });
+
+test("从工具栏按住鼠标移进画面时光标跟随，松开后下一次点击照常发给远端", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: any[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  const positions: number[] = [];
+  input.cursor.move = at => { positions.push(at.clientX); };
+  const at = { pointerType: "mouse", pointerId: 1, clientX: 10, clientY: 20, button: 0, buttons: 1 };
+  fire("pointerenter", at);
+  fire("pointermove", { ...at, button: -1, clientX: 30 });
+  fire("pointerup", { ...at, clientX: 40, buttons: 0 });
+  await Promise.resolve();
+  assert.deepEqual(positions, [10, 30, 40]);
+  assert.deepEqual(sent, []);
+
+  fire("pointerdown", { ...at, clientX: 50 });
+  fire("pointerup", { ...at, clientX: 50, buttons: 0 });
+  await Promise.resolve();
+  assert.ok(sent.some(e => e.type === "mouseButton" && e.down));
+  assert.ok(sent.some(e => e.type === "mouseButton" && !e.down));
+  input.dispose();
+});
+
+test("画面外拖入后，repoint 只更新本机光标，不借用旧坐标发送移动", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: any[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  const repointed: number[] = [];
+  input.cursor.repoint = at => { repointed.push(at.clientX); };
+  const at = { pointerType: "mouse", pointerId: 1, clientX: 20, clientY: 30, button: -1, buttons: 0 };
+  fire("pointermove", at);
+  await Promise.resolve();
+  assert.equal(sent.splice(0).length, 1);
+
+  fire("pointerleave", at);
+  fire("pointerenter", { ...at, clientX: 80, buttons: 1 });
+  input.repoint();
+  input.repoint({ clientX: 90, clientY: 30 });
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(repointed, [90]);
+
+  fire("pointerup", { ...at, button: 0, clientX: 90, buttons: 0 });
+  fire("pointerdown", { ...at, button: 0, clientX: 90, buttons: 1 });
+  await Promise.resolve();
+  assert.ok(sent.some(e => e.type === "mouseButton" && e.down));
+  input.dispose();
+});

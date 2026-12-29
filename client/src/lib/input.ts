@@ -419,8 +419,14 @@ export class RemoteInput {
    * `at`：指针现在在哪（被推回去了），不给就是没动
    */
   repoint(at?: Point) {
+    if (!this._interactive || this.relative || this.gamePaused) return;
+    // 在画面外按下后，边缘滚动也只能更新本机光标，不能拿上一次的坐标补发移动。
+    if (this.waitForPress) {
+      if (at) this.cursor.repoint(at);
+      return;
+    }
     if (at) this.lastPointer = { clientX: at.clientX, clientY: at.clientY };
-    if (!this._interactive || this.relative || this.gamePaused || !this.lastPointer) return;
+    if (!this.lastPointer) return;
     this.enqueue([{ type: "mouseMove", ...this.pos(this.lastPointer) }], false);
     if (at) this.cursor.repoint(this.lastPointer);
   }
@@ -676,7 +682,10 @@ export class RemoteInput {
     // 游戏模式没锁定：什么也不发（不发绝对坐标，对方的光标留在原处）；点画面重新锁定的那一下也不发
     if (this.gamePaused || this.swallowing) return;
     if (this.waitForPress) {
-      if (edge !== "down" && (edge === "up" || e.buttons)) return;
+      if (edge !== "down" && (edge === "up" || e.buttons)) {
+        if (e.pointerType === "mouse" && !this.relative) this.cursor.move({ clientX: e.clientX, clientY: e.clientY });
+        return;
+      }
       this.waitForPress = false;
     }
     const buttons = this.buttonEvents(this.buttonsAfter(e, move, edge));
@@ -740,7 +749,10 @@ export class RemoteInput {
       }, { signal });
     }
     on("pointerenter", e => {
-      if (this._interactive && e.pointerType === "mouse") this.cursor.move({ clientX: e.clientX, clientY: e.clientY });
+      if (!this._interactive || e.pointerType !== "mouse") return;
+      // 在工具栏等画面外按下的键不能靠移动事件补成远端点击，与光标绘制方式无关。
+      if (e.buttons && !this.buttons && !this.locked) this.waitForPress = true;
+      this.cursor.move({ clientX: e.clientX, clientY: e.clientY });
     });
     on("pointerleave", e => { if (e.pointerType === "mouse") this.cursor.leave(); });
     on("pointermove", e => {
