@@ -493,6 +493,7 @@ impl ServerChoice {
         Self {
             server: link.server.clone(),
             fingerprint: match &link.trust {
+                Trust::Lan { .. } => String::new(),
                 Trust::Pinned(fp) => format_fingerprint(fp),
                 Trust::FirstUse(_) => String::new(),
             },
@@ -543,7 +544,7 @@ pub fn server_config() -> ServerConfig {
     let now = ServerChoice::of(&link);
     let remembered = match &link.trust {
         Trust::FirstUse(store) => store.load(&link.server).map(|fp| format_fingerprint(&fp)),
-        Trust::Pinned(_) => None,
+        Trust::Lan { .. } | Trust::Pinned(_) => None,
     };
     ServerConfig {
         server: now.server,

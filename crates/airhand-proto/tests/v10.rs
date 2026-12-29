@@ -232,6 +232,7 @@ fn signal_and_handshake_layout() {
         HostVerdict {
             version: SESSION_VERSION,
             refused: None,
+            host: None,
         },
         "8101",
     );
@@ -239,6 +240,7 @@ fn signal_and_handshake_layout() {
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::PairingRequired),
+            host: None,
         },
         "820101",
     );
@@ -246,6 +248,7 @@ fn signal_and_handshake_layout() {
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::TerminalUnavailable),
+            host: None,
         },
         "820102",
     );
@@ -253,6 +256,7 @@ fn signal_and_handshake_layout() {
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::ApplicationUnavailable),
+            host: None,
         },
         "820103",
     );
@@ -260,6 +264,7 @@ fn signal_and_handshake_layout() {
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::FileTransferUnavailable),
+            host: None,
         },
         "82011864",
     );

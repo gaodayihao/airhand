@@ -70,6 +70,9 @@ impl std::fmt::Debug for LinkConfig {
 /// 怎样校验中转服务器的证书
 #[derive(Clone)]
 pub enum Trust {
+    /// No relay, DNS, TOFU store or signaling task. The port is used by
+    /// hosts only; a controller gets the destination port from its target.
+    Lan { port: u16 },
     /// 配置了指纹：只认这一个
     Pinned([u8; 32]),
     /// 没有配置：第一次连上时记下服务器的指纹，之后只认它（Trust On First Use）
@@ -109,6 +112,19 @@ impl TrustStore for MemoryTrust {
 }
 
 impl LinkConfig {
+    pub fn lan(port: u16, name: impl Into<String>, os: impl Into<String>) -> Self {
+        Self {
+            server: crate::lan::NAMESPACE.into(),
+            trust: Trust::Lan { port },
+            name: name.into(),
+            os: os.into(),
+        }
+    }
+
+    pub fn is_lan(&self) -> bool {
+        matches!(self.trust, Trust::Lan { .. })
+    }
+
     /// `fingerprint`：服务器日志里打印的 64 位十六进制指纹（允许用 `:` 或空白分隔）。
     /// 空字符串表示没有配置：第一次连上时记下服务器的指纹（先只记在内存里，用 [`LinkConfig::with_store`] 换成能保存下来的）。
     pub fn new(
@@ -117,12 +133,17 @@ impl LinkConfig {
         name: impl Into<String>,
         os: impl Into<String>,
     ) -> Result<Self> {
+        let server = server.into();
+        anyhow::ensure!(
+            !server.trim().eq_ignore_ascii_case(crate::lan::NAMESPACE),
+            "reserved LAN namespace"
+        );
         let trust = match parse_fingerprint(fingerprint)? {
             Some(fp) => Trust::Pinned(fp),
             None => Trust::FirstUse(Arc::new(MemoryTrust::default())),
         };
         Ok(Self {
-            server: server.into(),
+            server,
             trust,
             name: name.into(),
             os: os.into(),
@@ -145,6 +166,7 @@ impl LinkConfig {
     /// 这次连接认哪个指纹：配置的，或者之前记下的；`None` 表示第一次连接，记下对方的
     fn expected(&self) -> Option<[u8; 32]> {
         match &self.trust {
+            Trust::Lan { .. } => None,
             Trust::Pinned(fp) => Some(*fp),
             Trust::FirstUse(store) => store.load(&self.server),
         }
@@ -238,8 +260,23 @@ struct Seen {
     fp: Mutex<Option<[u8; 32]>>,
 }
 
+/// The TLS signature is always verified. LAN authenticates the TLS exporter
+/// with Noise instead of trusting a relay certificate or persisting a TOFU pin.
+pub(crate) fn lan_client_config(transport: TransportConfig) -> Result<ClientConfig> {
+    client_tls(None, Arc::default(), airhand_proto::LAN_ALPN, transport)
+}
+
 /// `expected`：只认这个指纹；`None` 表示第一次连接，什么证书都接受（指纹记在 `seen` 里）
 fn client_config(expected: Option<[u8; 32]>, seen: Arc<Seen>) -> Result<ClientConfig> {
+    client_tls(expected, seen, ALPN, transport_config())
+}
+
+fn client_tls(
+    expected: Option<[u8; 32]>,
+    seen: Arc<Seen>,
+    alpn: &[u8],
+    transport: TransportConfig,
+) -> Result<ClientConfig> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -250,9 +287,9 @@ fn client_config(expected: Option<[u8; 32]>, seen: Arc<Seen>) -> Result<ClientCo
             seen,
         }))
         .with_no_client_auth();
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.alpn_protocols = vec![alpn.to_vec()];
     let mut cfg = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-    cfg.transport_config(Arc::new(transport_config()));
+    cfg.transport_config(Arc::new(transport));
     Ok(cfg)
 }
 

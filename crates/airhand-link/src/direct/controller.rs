@@ -47,6 +47,22 @@ pub(crate) struct Diagnostics {
 }
 
 impl Diagnostics {
+    pub fn lan(peer: SocketAddr) -> Self {
+        Self {
+            started: Instant::now(),
+            current: Arc::new(Mutex::new(RouteStats {
+                mode: PathMode::Direct,
+                state: PathState::Direct,
+                round: 0,
+                family: Some(if peer.is_ipv4() { 4 } else { 6 }),
+                local_observed: None,
+                peer_observed: None,
+                relay_ms: None,
+                direct_ms: None,
+            })),
+        }
+    }
+
     pub fn new(mode: PathMode) -> Self {
         let mode = mode.or_auto();
         let state = if mode == PathMode::Relay {

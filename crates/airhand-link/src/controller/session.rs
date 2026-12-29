@@ -671,8 +671,8 @@ pub(super) struct SessionIo {
     pub feedback: Arc<Feedback>,
     /// 会话的两条路：控制通道在直连通着时也从直连发一份
     pub paths: Paths,
-    /// 直连任务
-    pub direct: Direct,
+    /// 直连任务（LAN 会话无中转与打洞任务）
+    pub direct: Option<Direct>,
     /// 麦克风：会话 ID、界面交过来的声音包、声音数据报的加密端
     pub mic: (u64, mpsc::Receiver<Bytes>, Sealer),
     pub camera: (crate::camera::Feed, Sealer),
@@ -718,18 +718,22 @@ pub(super) async fn run(
         arrivals,
         feedback,
         paths,
-        direct:
-            Direct {
-                diagnostics,
-                offers,
-                task: direct_task,
-            },
+        direct,
         mic: (session_id, mut mic_rx, mut mic_sealer),
         camera: (camera, camera_sealer),
         files: (files, _files_task),
         remote,
         activity,
     } = io;
+    let lan = paths.is_lan();
+    let (diagnostics, offers, direct_task) = match direct {
+        Some(d) => (d.diagnostics, Some(d.offers), Some(d.task)),
+        None => (
+            Diagnostics::lan(paths.primary().remote_address()),
+            None,
+            None,
+        ),
+    };
     let mut file_notices = files.notices();
     let notices_ui = ui.clone();
     let notices = async move {
@@ -815,7 +819,7 @@ pub(super) async fn run(
     let reader = async move {
         let mut cursor = super::cursor::CursorReceiver::default();
         // 没有选路通知的被控端只能按帧推断。收到首次通知后，旧路的在途帧（包括其他屏）不能再改选路。
-        let mut path_announced = false;
+        let mut path_announced = lan;
         // 每个终端被拆开的半个 UTF-8 字符（见 utf8_chunk）
         let mut partial: std::collections::HashMap<u32, Vec<u8>> = Default::default();
         loop {
@@ -1062,14 +1066,23 @@ pub(super) async fn run(
                 }
                 // 直连的候选地址：交给直连任务
                 HostMsg::Direct(offer) => {
-                    let _ = offers.try_send(offer);
+                    if let Some(offers) = &offers {
+                        let _ = offers.try_send(offer);
+                    }
                 }
                 HostMsg::MediaPath { direct } => {
+                    if lan {
+                        continue;
+                    }
                     debug!(sid, direct, "host selected the media path");
                     path_announced = true;
                     media_paths.set_media(if direct { Via::Direct } else { Via::Relay });
                 }
-                HostMsg::PathReport(report) => host_reports.report(report),
+                HostMsg::PathReport(report) => {
+                    if !lan {
+                        host_reports.report(report);
+                    }
+                }
                 HostMsg::Camera { generation, state } => {
                     if !control_tx.view_only() && state.is_known() {
                         camera.status(generation, state);
@@ -1269,7 +1282,11 @@ pub(super) async fn run(
                         s.finish_interval(now.duration_since(prev));
                     }
                 }
-                s.event(media.borrow_and_update().is_some(), &diagnostics)
+                let mut event = s.event(lan || media.borrow_and_update().is_some(), &diagnostics);
+                if lan && let SessionEvent::Stats { route, .. } = &mut event {
+                    route.direct_ms = s.rtt;
+                }
+                event
             };
             out.event(event).map_err(|_| ui_closed())?;
             if periodic {
@@ -1342,9 +1359,11 @@ pub(super) async fn run(
         }
     };
 
-    // 直连任务一直跑到会话结束（它不再试了：一直等着）
+    // 直连任务一直跑到会话结束（它不再试了：一直等着）；LAN 会话没有打洞任务
     let direct = async move {
-        direct_task.await;
+        if let Some(task) = direct_task {
+            task.await;
+        }
         std::future::pending::<()>().await
     };
     // 麦克风：界面打好的声音包带上之前几包的副本（见 crate::audio），加密之后发成数据报。

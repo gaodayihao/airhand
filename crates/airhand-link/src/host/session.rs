@@ -1040,10 +1040,12 @@ mod tests {
         let (kick, _) = watch::channel(ByeReason::Kicked);
         let incoming = |session_id| Incoming {
             conn: host.clone(),
-            router: router.clone(),
+            origin: crate::host::Origin::Relay {
+                router: router.clone(),
+                code: 123456,
+            },
             session_id,
             init: init.clone(),
-            code: 123456,
             peer: airhand_proto::signal::Peer {
                 name: "phone".into(),
                 ip: "127.0.0.1".parse().unwrap(),

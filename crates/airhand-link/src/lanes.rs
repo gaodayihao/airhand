@@ -165,6 +165,19 @@ pub async fn open_lane(
     written.map(|()| send)
 }
 
+/// First primary stream. While negotiating we still hold a Feed, so the
+/// inbox alone cannot detect a lost peer. Prefer an already queued reply.
+pub(crate) async fn handshake_stream(
+    conn: &Connection,
+    lane: &mut LaneStreams,
+) -> Result<RecvStream> {
+    tokio::select! {
+        biased;
+        stream = first_stream(lane, crate::secure::STEP_TIMEOUT) => stream,
+        reason = conn.closed() => Err(reason.into()),
+    }
+}
+
 /// 对方在这条通道上开的第一条流（中转上的那条）。握手用：那时还没有直连
 pub async fn first_stream(lane: &mut LaneStreams, wait: Duration) -> Result<RecvStream> {
     let s = tokio::time::timeout(wait, lane.recv())
@@ -204,20 +217,34 @@ struct RouterState {
     early: VecDeque<(Instant, SessionHeader, RecvStream)>,
 }
 
-/// 会话在 [`Router`] 上的登记，丢掉时注销（之后来的流、数据报都不要了）
-pub struct Registration {
-    router: Arc<Router>,
-    session_id: u64,
+/// 会话在 [`Router`] 上的登记或独立的 LAN 接收任务，丢掉时注销（之后来的流、数据报都不要了）
+pub enum Registration {
+    Relay {
+        router: Arc<Router>,
+        session_id: u64,
+    },
+    Lan(OwnedTask<()>),
+}
+
+impl Registration {
+    pub(crate) fn lan(conn: &Connection, session_id: u64) -> (Inbox, Self) {
+        let inbox = Inbox::new();
+        let task = tokio::spawn(accept_single(
+            conn.clone(),
+            session_id,
+            inbox.feed.clone(),
+            None,
+            Via::Direct,
+        ));
+        (inbox, Self::Lan(OwnedTask(task)))
+    }
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        self.router
-            .state
-            .lock()
-            .unwrap()
-            .sessions
-            .remove(&self.session_id);
+        if let Self::Relay { router, session_id } = self {
+            router.state.lock().unwrap().sessions.remove(session_id);
+        }
     }
 }
 
@@ -245,7 +272,7 @@ impl Router {
             }
         }
         drop(st);
-        let reg = Registration {
+        let reg = Registration::Relay {
             router: self.clone(),
             session_id,
         };
@@ -315,6 +342,16 @@ pub async fn accept_direct(
     feed: Feed,
     first: Option<RecvStream>,
 ) {
+    accept_single(conn, session_id, feed, first, Via::Direct).await;
+}
+
+async fn accept_single(
+    conn: Connection,
+    session_id: u64,
+    feed: Feed,
+    first: Option<RecvStream>,
+    via: Via,
+) {
     let mut headers = JoinSet::new();
     if let Some(recv) = first {
         headers.spawn(header(recv));
@@ -328,14 +365,14 @@ pub async fn accept_direct(
                 Err(_) => break,
             },
             d = conn.read_datagram() => match d {
-                Ok(d) if datagram::session(&d) == Some(session_id) => feed.datagram(d, Via::Direct),
+                Ok(d) if datagram::session(&d) == Some(session_id) => feed.datagram(d, via),
                 Ok(_) => {}
                 Err(_) => break,
             },
             // 只匹配 `Some(_)`（见 Router::run）
             Some(r) = headers.join_next() => match r {
                 Ok(Some((h, recv))) if h.session_id == session_id => {
-                    feed.stream(h.lane, recv, Via::Direct);
+                    feed.stream(h.lane, recv, via);
                 }
                 Ok(Some((_, recv))) => stop(recv),
                 _ => {}

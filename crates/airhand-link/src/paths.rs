@@ -51,6 +51,7 @@ pub struct Paths(Arc<Shared>);
 
 struct Shared {
     relay: Connection,
+    lan: bool,
     /// 已接上的直连（控制、文件能用）。修改媒体选路时也持有这把锁，不能换到已被摘掉的连接上。
     direct: Mutex<Option<Direct>>,
     /// 媒体实际选中的直连，None 表示中转。发送端和界面读的是同一个值。
@@ -68,8 +69,13 @@ struct Direct {
 impl Paths {
     /// 只有中转（直连通了由直连任务接上，[`Paths::attach`]）
     pub fn new(relay: Connection) -> Self {
+        Self::primary_path(relay, false)
+    }
+
+    pub(crate) fn primary_path(relay: Connection, lan: bool) -> Self {
         Self(Arc::new(Shared {
             relay,
+            lan,
             direct: Mutex::default(),
             media: watch::Sender::new(None),
             broken: watch::Sender::new(0),
@@ -80,8 +86,19 @@ impl Paths {
         &self.0.relay
     }
 
+    pub fn primary(&self) -> &Connection {
+        &self.0.relay
+    }
+
+    pub fn is_lan(&self) -> bool {
+        self.0.lan
+    }
+
     /// 通着的直连
     pub fn direct(&self) -> Option<Connection> {
+        if self.0.lan {
+            return None;
+        }
         self.0
             .direct
             .lock()
@@ -92,6 +109,9 @@ impl Paths {
 
     /// 画面、声音现在走的直连；`None`：走中转
     pub fn media(&self) -> Option<Connection> {
+        if self.0.lan {
+            return None;
+        }
         self.0.media.borrow().clone()
     }
 
@@ -149,6 +169,9 @@ impl Paths {
     /// 控制通道的写任务每加密一帧就调用一次（`sealed`：带长度前缀的密文）：直连通着的话也从直连发一份。
     /// 直连上排不下就不发了（中转上还有一份）
     pub(crate) fn mirror(&self, sealed: &Bytes) {
+        if self.0.lan {
+            return;
+        }
         let mut direct = self.0.direct.lock().unwrap();
         let Some(d) = &mut *direct else { return };
         if let Some(c) = &d.control

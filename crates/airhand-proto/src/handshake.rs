@@ -376,6 +376,9 @@ pub struct HostVerdict {
     /// `None` 表示接受；拒绝时给出原因。
     #[n(1)]
     pub refused: Option<Refusal>,
+    /// 本机名称和系统（LAN 握手完成后才带，可选字段保持向后兼容）。
+    #[n(2)]
+    pub host: Option<(String, String)>,
 }
 
 open_enum! {
@@ -415,6 +418,13 @@ pub fn prologue(init: &HandshakeInit) -> Vec<u8> {
 pub fn pake_password(code: u32, pairing: &str) -> Vec<u8> {
     let mut p = b"airhand pairing 9".to_vec();
     p.extend_from_slice(&code.to_le_bytes());
+    p.extend_from_slice(pairing.as_bytes());
+    p
+}
+
+/// Separate pairing domain; LAN has neither a control code nor a broker.
+pub fn lan_pake_password(pairing: &str) -> Vec<u8> {
+    let mut p = b"airhand-lan/1 pairing\0".to_vec();
     p.extend_from_slice(pairing.as_bytes());
     p
 }

@@ -38,10 +38,10 @@ use super::write::{FrameStreams, Writers, write_all};
 use crate::audio::Unbundler;
 use crate::direct;
 use crate::files::Files;
-use crate::lanes::{Via, first_stream, open_lane};
+use crate::lanes::{Registration, Via, handshake_stream, open_lane};
 use crate::merge::Merge;
 use crate::paths::{DatagramSender, Paths};
-use crate::secure::{self, Admission, Gate, Opener, ResponderParams, STEP_TIMEOUT};
+use crate::secure::{self, Admission, Gate, Opener, Scope};
 use crate::tasks::OwnedTask;
 use crate::transport::{next_msg, open_datagram};
 use airhand_proto::files::FileMsg;
@@ -421,19 +421,30 @@ impl HostStreams {
     ) -> Result<(Self, Admitted)> {
         let session_id = inc.session_id;
         let conn = &inc.conn;
-        let (mut inbox, registration) = inc.router.register(session_id);
+        let (mut inbox, registration, lan, (scope, local)) = match &inc.origin {
+            super::Origin::Relay { router, code } => {
+                let (inbox, reg) = router.register(session_id);
+                (inbox, reg, false, (Scope::Relay(*code), None))
+            }
+            super::Origin::Lan { config, binding } => {
+                let (inbox, reg) = Registration::lan(conn, session_id);
+                (inbox, reg, true, (Scope::Lan(binding), Some(config.as_ref())))
+            }
+        };
         // 握手的回答写进本端的控制通道；控制端要等收到回答才开它的，用到时再等
         let mut send = open_lane(conn, session_id, SessionLane::Control).await?;
-        let (r, control_in) = secure::respond(
+        let (r, control_in) = secure::respond_for(
+            scope,
+            local,
             &inc.init,
             &mut send,
-            first_stream(&mut inbox.control, STEP_TIMEOUT),
-            ResponderParams {
-                code: inc.code,
-                gate,
-            },
+            handshake_stream(conn, &mut inbox.control),
+            gate,
         )
         .await?;
+        if lan {
+            crate::lan::admitted(conn);
+        }
         let admitted = Admitted {
             key: r.secured.peer,
             name: r.intro.name.chars().take(64).collect(),
@@ -484,7 +495,7 @@ impl HostStreams {
             .unzip();
         let (audio_tx, audio_rx) = mpsc::channel(audio_queue);
         // 两条路：直连通了由直连任务接上，画面、声音走哪条也由它决定（没有直连时一直是中转）
-        let paths = Paths::new(conn.clone());
+        let paths = Paths::primary_path(conn.clone(), lan);
         let writer = OwnedTask(tokio::spawn(write_all(Writers {
             session_id,
             paths: paths.clone(),
