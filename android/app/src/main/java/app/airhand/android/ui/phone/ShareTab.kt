@@ -84,6 +84,9 @@ import app.airhand.android.R
 import app.airhand.android.core.Code
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.Lan
+import app.airhand.android.data.Relay
+import app.airhand.android.data.sharedExtraRelays
+import app.airhand.android.host.ExtraRelayStatus
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.host.InputService
@@ -139,6 +142,7 @@ fun ShareContent(snackbar: SnackbarHostState, showHeader: Boolean = true) {
     val settings by app.settings.flow.collectAsState()
     var confirmStop by remember { mutableStateOf(false) }
     var confirmNewCode by remember { mutableStateOf(false) }
+    var confirmNewExtraCode by remember { mutableStateOf<Relay?>(null) }
     var confirmKick by remember { mutableStateOf(false) }
     var confirmForget by remember { mutableStateOf(false) }
     val pairing by app.pairing.flow.collectAsState()
@@ -271,6 +275,19 @@ fun ShareContent(snackbar: SnackbarHostState, showHeader: Boolean = true) {
                 onNewCode = { HostService.newPairingCode() },
                 onForget = { confirmForget = true },
             )
+
+            val sharedExtras = settings.sharedExtraRelays
+            if (sharedExtras.isNotEmpty()) {
+                ExtraRelaysCard(
+                    relays = sharedExtras,
+                    statuses = st.extraRelays,
+                    onCopy = { code ->
+                        app.clipboard.write(Code.format(code))
+                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
+                    },
+                    onNewCode = { relay -> confirmNewExtraCode = relay },
+                )
+            }
 
             SectionTitle(stringResource(R.string.share_viewers))
             Card(
@@ -417,6 +434,18 @@ fun ShareContent(snackbar: SnackbarHostState, showHeader: Boolean = true) {
             },
         )
     }
+    confirmNewExtraCode?.let { relay ->
+        ConfirmDialog(
+            title = stringResource(R.string.share_new_code_title),
+            text = stringResource(R.string.share_extra_relay_new_code_text, relay.label),
+            confirm = stringResource(R.string.share_new_code),
+            onDismiss = { confirmNewExtraCode = null },
+            onConfirm = {
+                confirmNewExtraCode = null
+                HostService.newRelayCode(relay.server)
+            },
+        )
+    }
     if (confirmKick) {
         ConfirmDialog(
             title = stringResource(R.string.share_kick_all),
@@ -453,6 +482,64 @@ fun ShareContent(snackbar: SnackbarHostState, showHeader: Boolean = true) {
 }
 
 /** 停止共享始终可见，不必滚过控制码、配对码和连接列表。 */
+@Composable
+private fun ExtraRelaysCard(
+    relays: List<Relay>,
+    statuses: Map<String, ExtraRelayStatus>,
+    onCopy: (String) -> Unit,
+    onNewCode: (Relay) -> Unit,
+) {
+    val ctx = LocalContext.current
+    SectionTitle(stringResource(R.string.share_extra_relays))
+    Card(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(Modifier.padding(vertical = 8.dp)) {
+            relays.forEachIndexed { idx, relay ->
+                val status = statuses[relay.server] ?: ExtraRelayStatus(relay.server)
+                if (idx > 0) {
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(serverColor(status.state)))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(relay.label, style = MaterialTheme.typography.bodyMedium)
+                        val code = status.code
+                        if (code != null && status.state == ServerState.Connected) {
+                            Text(Code.format(code), style = MaterialTheme.typography.titleMedium)
+                        } else {
+                            Text(
+                                Messages.server(ctx, status.state),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    val code = status.code
+                    if (code != null && status.state == ServerState.Connected) {
+                        IconButton(onClick = { onCopy(code) }) {
+                            Icon(Icons.Outlined.ContentCopy, stringResource(R.string.copy_code))
+                        }
+                        IconButton(onClick = { onNewCode(relay) }) {
+                            Icon(Icons.Outlined.Refresh, stringResource(R.string.share_new_code))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun LanSharingCard(
     enabled: Boolean,

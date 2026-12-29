@@ -595,6 +595,7 @@ data class HostCode(val code: Int, val secret: String)
 
 class HostCodeStore(context: Context) {
     private val file = File(context.filesDir, "host.json")
+    private val extraFile = File(context.filesDir, "host_relays.json")
 
     @Synchronized
     fun load(): HostCode? = JsonFile.read(file)?.let {
@@ -611,6 +612,28 @@ class HostCodeStore(context: Context) {
         } else {
             JsonFile.write(file, JSONObject().put("code", c.code).put("secret", c.secret).toString())
         }
+    }
+
+    private fun readExtras(): JSONObject =
+        JsonFile.read(extraFile)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
+
+    @Synchronized
+    fun load(server: String): HostCode? {
+        val o = readExtras().optJSONObject(server.trim().lowercase()) ?: return null
+        return runCatching { HostCode(o.getInt("code"), o.getString("secret")) }.getOrNull()
+    }
+
+    @Synchronized
+    fun save(server: String, c: HostCode?) {
+        val key = server.trim().lowercase()
+        val all = readExtras()
+        if (c == null) {
+            if (!all.has(key)) return
+            all.remove(key)
+        } else {
+            all.put(key, JSONObject().put("code", c.code).put("secret", c.secret))
+        }
+        if (all.length() == 0) AtomicFile(extraFile).delete() else JsonFile.write(extraFile, all.toString())
     }
 }
 

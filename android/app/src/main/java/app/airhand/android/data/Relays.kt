@@ -9,6 +9,7 @@ data class Relay(
     val fingerprint: String = "",
     val name: String = "",
     val remembered: String? = null,
+    val share: Boolean = false,
 ) {
     val label get() = name.ifBlank { server }
 
@@ -17,7 +18,7 @@ data class Relay(
     } else JSONObject.NULL
 
     fun toJson(): JSONObject = JSONObject().put("server", server).put("name", name)
-        .put("fingerprint", fingerprint).put("remembered", remembered)
+        .put("fingerprint", fingerprint).put("remembered", remembered).put("share", share)
 
     /** 改备注或首次记住证书不需要重连。 */
     fun needsRestart(next: Relay?) = next == null || server != next.server || fingerprint != next.fingerprint ||
@@ -114,7 +115,7 @@ data class Relay(
                 val fp = normalizeFp(o.opt("fingerprint") as? String ?: continue) ?: continue
                 // 损坏的信任记录不能当成“尚未连接过”。
                 val learned = if (!o.has("remembered")) null else normalizeFp(o.optString("remembered"))?.ifEmpty { null } ?: continue
-                add(Relay(server, fp, o.optString("name").trim().take(MAX_NAME), learned))
+                add(Relay(server, fp, o.optString("name").trim().take(MAX_NAME), learned, share = o.optBoolean("share", false)))
             }
         }
     }
@@ -122,6 +123,7 @@ data class Relay(
 
 val Settings.primaryRelay get() = Relay(server, fingerprint, remembered = learnedFp)
 val Settings.servers get() = listOf(primaryRelay) + relays
+val Settings.sharedExtraRelays get() = relays.filter { it.share }
 val Settings.selectedRelay get() = relays.firstOrNull { it.server == selectedServer } ?: primaryRelay
 fun Settings.relay(address: String) = if (address == server) primaryRelay else relays.firstOrNull { it.server == address }
 
@@ -133,8 +135,19 @@ fun Settings.selectRelay(address: String) = when {
     else -> this
 }
 
+fun Settings.setRelayShare(address: String, share: Boolean): Settings = copy(
+    relays = relays.map { if (it.server == address) it.copy(share = share) else it },
+)
+
 /** 在最新的设置上合并修改，不能用打开对话框时的快照覆盖后来记住的证书。 */
-fun Settings.withRelay(original: String?, address: String, fp: String, name: String = "", forget: Boolean = false): Settings {
+fun Settings.withRelay(
+    original: String?,
+    address: String,
+    fp: String,
+    name: String = "",
+    forget: Boolean = false,
+    share: Boolean? = null,
+): Settings {
     val old = original?.let { relay(it) ?: return this }
     val addr = old?.server?.takeIf { it.equals(address.trim(), true) } ?: address.trim()
     val pin = Relay.normalizeFp(fp) ?: return this
@@ -143,7 +156,7 @@ fun Settings.withRelay(original: String?, address: String, fp: String, name: Str
     if (original == server) {
         return copy(server = addr, fingerprint = pin, trustedServer = if (learned == null) "" else addr, trustedFp = learned.orEmpty())
     }
-    val entry = Relay(addr, pin, name.trim().take(Relay.MAX_NAME), learned)
+    val entry = Relay(addr, pin, name.trim().take(Relay.MAX_NAME), learned, share = share ?: (old?.share ?: false))
     if (old == null) {
         if (relays.size >= Relay.MAX_EXTRA) return this
         return copy(relays = relays + entry, selectedServer = addr)

@@ -35,6 +35,7 @@ import app.airhand.android.data.ShortcutStore
 import app.airhand.android.data.controllerServer
 import app.airhand.android.data.primaryRelay
 import app.airhand.android.data.relay
+import app.airhand.android.data.sharedExtraRelays
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -244,8 +245,18 @@ class AirhandApp : Application() {
             hostCodes.save(null)
             HostState.update { it.copy(code = null) }
         }
+        val oldShared = old.sharedExtraRelays
+        val nowShared = now.sharedExtraRelays
+        val extraHostChanged = oldShared.map { it.server } != nowShared.map { it.server } ||
+            nowShared.any { r -> oldShared.firstOrNull { it.server == r.server }?.needsRestart(r) != false }
+        for (oldRelay in old.relays) {
+            val updated = now.relay(oldRelay.server)
+            if (updated == null || oldRelay.needsRestart(updated)) {
+                hostCodes.save(oldRelay.server, null)
+            }
+        }
         if (renamed || old.primaryRelay.needsRestart(now.primaryRelay) ||
-            old.lanEnabled != now.lanEnabled || old.lanPort != now.lanPort
+            old.lanEnabled != now.lanEnabled || old.lanPort != now.lanPort || extraHostChanged
         ) {
             HostService.restartIfRunning(this)
         }

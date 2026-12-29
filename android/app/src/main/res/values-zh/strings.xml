@@ -974,4 +974,9 @@
     <string name="lan_port_invalid">请输入 1 到 65535 之间的端口号。</string>
     <string name="lan_port_apply">应用</string>
     <string name="lan_delete_text">断开与“%1$s”的所有会话并删除已记住的局域网设备身份？下次连接时需要重新输入地址。</string>
+    <string name="relay_share_toggle">同时在此中转上共享本机</string>
+    <string name="relay_share_hint">开始共享时，除主服务器外还会同时向此中转服务器注册并接收连接。</string>
+    <string name="relay_sharing_badge">已启用共享</string>
+    <string name="share_extra_relays">额外中转服务器</string>
+    <string name="share_extra_relay_new_code_text">更换“%1$s”上的控制码？通过该中转连接的设备将会断开。</string>
 </resources>

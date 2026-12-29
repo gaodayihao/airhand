@@ -30,6 +30,7 @@ import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.HostCode
 import app.airhand.android.data.primaryRelay
+import app.airhand.android.data.sharedExtraRelays
 import app.airhand.android.data.Pairing
 import app.airhand.android.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -111,6 +112,22 @@ class HostService : Service() {
     private fun startNative() {
         val s = app.settings.value
         val saved = app.hostCodes.load()
+        val extraRelays = s.sharedExtraRelays
+        val extraArray = JSONArray().apply {
+            for (relay in extraRelays) {
+                val rSaved = app.hostCodes.load(relay.server)
+                put(
+                    JSONObject()
+                        .put("server", relay.server)
+                        .put("fingerprint", relay.fingerprint)
+                        .put("trust", relay.trustJson())
+                        .put(
+                            "reclaim",
+                            rSaved?.let { JSONObject().put("code", it.code).put("secret", it.secret) } ?: JSONObject.NULL,
+                        ),
+                )
+            }
+        }
         val cfg = JSONObject()
             .put("server", s.server)
             .put("fingerprint", s.fingerprint)
@@ -130,6 +147,7 @@ class HostService : Service() {
             // 配对码、配对过的控制端（没有的话 Rust 生成配对码，用 pairing 事件交回来保存）
             .put("pairing", app.pairing.value?.toJson() ?: JSONObject.NULL)
             .put("lanPort", if (s.lanEnabled) s.lanPort else JSONObject.NULL)
+            .put("extraRelays", extraArray)
         val h = try {
             Native.hostStart(cfg.toString())
         } catch (e: IllegalArgumentException) {
@@ -138,7 +156,10 @@ class HostService : Service() {
             return
         }
         handle = h
-        saved?.let { c -> HostState.update { it.copy(code = c.code.toString()) } }
+        val initialExtras = extraRelays.associate { r ->
+            r.server to ExtraRelayStatus(r.server, ServerState.Connecting, app.hostCodes.load(r.server)?.code?.toString())
+        }
+        HostState.update { it.copy(code = saved?.code?.toString() ?: it.code, extraRelays = initialExtras) }
         thread(name = "airhand-host-events", isDaemon = true) { pump(h) }
     }
 
@@ -150,7 +171,13 @@ class HostService : Service() {
         audio = null
         releaseWakeLock()
         HostState.update {
-            it.copy(viewers = emptyList(), streaming = false, server = ServerState.Connecting, lanAddresses = emptyList())
+            it.copy(
+                viewers = emptyList(),
+                streaming = false,
+                server = ServerState.Connecting,
+                lanAddresses = emptyList(),
+                extraRelays = emptyMap(),
+            )
         }
     }
 
@@ -214,6 +241,36 @@ class HostService : Service() {
                 val arr = e.optJSONArray("addresses") ?: JSONArray()
                 val addrs = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
                 HostState.update { it.copy(lanAddresses = addrs) }
+            }
+            "relayState" -> {
+                val srv = e.optString("server")
+                val st = ServerState.parse(e.getJSONObject("state"))
+                if (srv.isNotEmpty()) HostState.update {
+                    val old = it.extraRelays[srv] ?: ExtraRelayStatus(srv)
+                    it.copy(extraRelays = it.extraRelays + (srv to old.copy(state = st)))
+                }
+            }
+            "relayRegistered" -> {
+                val srv = e.optString("server")
+                val code = e.getInt("code")
+                val secret = e.getString("secret")
+                if (srv.isNotEmpty()) {
+                    app.hostCodes.save(srv, HostCode(code, secret))
+                    HostState.update {
+                        val old = it.extraRelays[srv] ?: ExtraRelayStatus(srv)
+                        it.copy(extraRelays = it.extraRelays + (srv to old.copy(code = code.toString())))
+                    }
+                }
+            }
+            "relayReleased" -> {
+                val srv = e.optString("server")
+                if (srv.isNotEmpty()) {
+                    app.hostCodes.save(srv, null)
+                    HostState.update {
+                        val old = it.extraRelays[srv] ?: ExtraRelayStatus(srv)
+                        it.copy(extraRelays = it.extraRelays + (srv to old.copy(code = null)))
+                    }
+                }
             }
             "video" -> {
                 val active = e.optBoolean("active")
@@ -452,6 +509,16 @@ class HostService : Service() {
         fun newCode() {
             val h = instance?.handle ?: return
             if (h != 0L) Native.hostCall(h, JSONObject().put("op", "newCode").toString())
+        }
+
+        fun newRelayCode(server: String) {
+            val h = instance?.handle ?: return
+            if (h != 0L) Native.hostCall(h, JSONObject().put("op", "relayNewCode").put("server", server).toString())
+        }
+
+        fun kickRelay(server: String) {
+            val h = instance?.handle ?: return
+            if (h != 0L) Native.hostCall(h, JSONObject().put("op", "relayKickAll").put("server", server).toString())
         }
 
         fun restartIfRunning(context: Context) {

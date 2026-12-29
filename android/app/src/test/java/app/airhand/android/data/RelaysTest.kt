@@ -96,4 +96,19 @@ class RelaysTest {
         assertEquals(laptop, saved.get(workId))
         assertEquals(desk, saved.get(homeId))
     }
+
+    @Test fun shareFlagPersistsAndTogglesIndependently() {
+        val base = Settings(server = home).withRelay(null, work, "", "Work")
+        assertTrue(base.sharedExtraRelays.isEmpty())
+        val enabled = base.setRelayShare(work, true)
+        assertEquals(listOf(work), enabled.sharedExtraRelays.map { it.server })
+        val reloaded = Settings.parse(enabled.toJson())
+        assertEquals(listOf(work), reloaded.sharedExtraRelays.map { it.server })
+        val renamed = reloaded.withRelay(work, work, "", "Office")
+        assertTrue(renamed.relay(work)!!.share)
+        assertFalse(reloaded.relay(work)!!.needsRestart(renamed.relay(work)))
+        val disabled = renamed.withRelay(work, work, "", "Office", share = false)
+        assertFalse(disabled.relay(work)!!.share)
+        assertTrue(disabled.sharedExtraRelays.isEmpty())
+    }
 }

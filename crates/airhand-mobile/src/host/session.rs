@@ -26,8 +26,17 @@ use tracing::warn;
 use super::{Shared, audio, video};
 use airhand_link::host::Incoming;
 
+struct ControllerCleanup(Arc<Shared>, u64);
+
+impl Drop for ControllerCleanup {
+    fn drop(&mut self) {
+        self.0.remove_controller(self.1);
+    }
+}
+
 pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
-    let id = inc.session_id;
+    let id = shared.next_session_id();
+    let _cleanup = ControllerCleanup(shared.clone(), id);
     let ip = inc.peer.ip;
     let sh = shared.clone();
     serve(

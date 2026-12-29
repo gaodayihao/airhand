@@ -983,4 +983,9 @@
     <string name="lan_port_invalid">Enter a port from 1 to 65535.</string>
     <string name="lan_port_apply">Apply</string>
     <string name="lan_delete_text">Disconnect all sessions for “%1$s” and remove its saved LAN identity? You’ll need its address to connect again.</string>
+    <string name="relay_share_toggle">Share this device on this relay</string>
+    <string name="relay_share_hint">When sharing starts, register on this relay simultaneously alongside the primary relay.</string>
+    <string name="relay_sharing_badge">Sharing enabled</string>
+    <string name="share_extra_relays">Additional relays</string>
+    <string name="share_extra_relay_new_code_text">Replace the control code on “%1$s”? Devices connected through this relay will be disconnected.</string>
 </resources>

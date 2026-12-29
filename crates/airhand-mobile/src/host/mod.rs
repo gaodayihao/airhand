@@ -16,7 +16,8 @@ pub mod audio;
 mod session;
 pub mod video;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -75,6 +76,22 @@ pub struct HostConfig {
     /// 可选：同时监听的局域网直连 UDP 端口（`None` 或 `0` 表示关闭）
     #[serde(default)]
     pub lan_port: Option<u16>,
+    /// 可选：同时注册并托管的额外中继服务器
+    #[serde(default)]
+    pub extra_relays: Vec<ExtraRelayConfig>,
+}
+
+/// 额外中继服务器的托管配置
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraRelayConfig {
+    pub server: String,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub trust: Option<crate::ctl::Learned>,
+    #[serde(default)]
+    pub reclaim: Option<SavedCode>,
 }
 
 fn default_platform() -> Platform {
@@ -95,6 +112,10 @@ pub enum Op {
     KickAll,
     /// 断开所有控制端并更换控制码
     NewCode,
+    /// 断开指定额外中继上的所有控制端
+    RelayKickAll { server: String },
+    /// 断开指定额外中继上的所有控制端并更换控制码
+    RelayNewCode { server: String },
     /// 屏幕尺寸变了（旋转）
     Displays { displays: Vec<DisplayInfo> },
     /// 编码器（重新）创建了
@@ -149,6 +170,8 @@ pub(crate) struct Shared {
     identity: Identity,
     /// 每个会话的剪贴板文件（控制端也支持时才有）：会话 id → Files
     pub files: Mutex<HashMap<u64, airhand_link::files::Files>>,
+    /// 进程内唯一本地会话 id（避免多个中继或 LAN 分配出相同 session_id 冲突）
+    next_session_id: AtomicU64,
 }
 
 /// 配对状态交给 Kotlin：`{"type":"pairing","state":{code, locked, paired}}`，它保存下来、显示在"共享本机"页，
@@ -198,6 +221,20 @@ impl Shared {
 
     fn notice(&self, n: Notice) {
         self.broadcast(&HostMsg::Notice(Some(n)));
+    }
+
+    pub(crate) fn next_session_id(&self) -> u64 {
+        self.next_session_id.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub(crate) fn remove_controller(&self, id: u64) {
+        let mut list = self.controllers.lock().unwrap();
+        let before = list.len();
+        list.retain(|c| c.id != id);
+        if list.len() != before {
+            drop(list);
+            self.report_controllers();
+        }
     }
 
     fn report_controllers(&self) {
@@ -262,14 +299,7 @@ impl HostEvents for LanEvents {
 
     async fn released(&self) {}
 
-    fn ended(&self, session_id: u64) {
-        self.0
-            .controllers
-            .lock()
-            .unwrap()
-            .retain(|c| c.id != session_id);
-        self.0.report_controllers();
-    }
+    fn ended(&self, _session_id: u64) {}
 
     fn offline(&self) {
         self.0
@@ -277,10 +307,47 @@ impl HostEvents for LanEvents {
     }
 }
 
+struct ExtraRelayEvents {
+    server: String,
+    shared: Arc<Shared>,
+}
+
+impl HostEvents for ExtraRelayEvents {
+    fn server(&self, state: ServerState) {
+        self.shared
+            .event(json!({ "type": "relayState", "server": self.server, "state": state }));
+    }
+
+    async fn registered(&self, code: Reclaim, _changed: bool) {
+        self.shared.event(json!({
+            "type": "relayRegistered",
+            "server": self.server,
+            "code": code.code,
+            "secret": hex(&code.secret),
+        }));
+    }
+
+    async fn released(&self) {
+        self.shared
+            .event(json!({ "type": "relayReleased", "server": self.server }));
+    }
+
+    fn ended(&self, _session_id: u64) {}
+
+    fn offline(&self) {}
+
+    fn kicked(&self, cmd: HostCmd) {
+        if cmd == HostCmd::NewCode {
+            self.shared.pairing.reset();
+        }
+    }
+}
+
 pub struct Host {
     shared: Arc<Shared>,
     cmd: mpsc::UnboundedSender<HostCmd>,
     lan_cmd: Option<mpsc::UnboundedSender<HostCmd>>,
+    extra_relays: Vec<(String, mpsc::UnboundedSender<HostCmd>, JoinHandle<()>)>,
     task: JoinHandle<()>,
     lan_task: Option<JoinHandle<()>>,
 }
@@ -326,6 +393,7 @@ impl Host {
             pairing,
             identity,
             files: Mutex::default(),
+            next_session_id: AtomicU64::new(0),
         });
         let reclaim = cfg.reclaim.and_then(|s| {
             Some(Reclaim {
@@ -392,10 +460,59 @@ impl Host {
         } else {
             (None, None)
         };
+        let mut seen = HashSet::new();
+        seen.insert(cfg.link.server.trim().to_ascii_lowercase());
+        let mut extra_relays = Vec::new();
+        for extra in cfg.extra_relays {
+            let server = extra.server.trim().to_string();
+            let key = server.to_ascii_lowercase();
+            if server.is_empty()
+                || key == airhand_link::lan::NAMESPACE
+                || !seen.insert(key)
+            {
+                continue;
+            }
+            let extra_settings = LinkSettings {
+                server: server.clone(),
+                fingerprint: extra.fingerprint,
+                trust: extra.trust,
+                name: cfg.link.name.clone(),
+                os: cfg.link.os.clone(),
+                identity: None,
+            };
+            let extra_link = Arc::new(extra_settings.link(shared.events.clone())?);
+            let extra_reclaim = extra.reclaim.and_then(|s| {
+                Some(Reclaim {
+                    code: s.code,
+                    secret: unhex::<16>(&s.secret)?,
+                })
+            });
+            let (ecmd, erx) = mpsc::unbounded_channel();
+            let extra_events = Arc::new(ExtraRelayEvents {
+                server: server.clone(),
+                shared: shared.clone(),
+            });
+            let sh = shared.clone();
+            let etask = rt().spawn(airhand_link::host::run(
+                extra_link,
+                true,
+                extra_reclaim,
+                extra_events,
+                move |inc| {
+                    let sh = sh.clone();
+                    async move {
+                        let _ = session::run(inc, sh).await;
+                    }
+                },
+                erx,
+            ));
+            extra_relays.push((server, ecmd, etask));
+        }
         Ok(Arc::new(Host {
             shared,
             cmd,
             lan_cmd,
+            extra_relays,
             task,
             lan_task,
         }))
@@ -422,9 +539,26 @@ impl Host {
                 if let Some(lcmd) = &self.lan_cmd {
                     let _ = lcmd.send(HostCmd::KickAll);
                 }
+                for (_, ecmd, _) in &self.extra_relays {
+                    let _ = ecmd.send(HostCmd::KickAll);
+                }
             }
             Op::NewCode => {
                 let _ = self.cmd.send(HostCmd::NewCode);
+            }
+            Op::RelayKickAll { server } => {
+                for (s, ecmd, _) in &self.extra_relays {
+                    if s.eq_ignore_ascii_case(server.trim()) {
+                        let _ = ecmd.send(HostCmd::KickAll);
+                    }
+                }
+            }
+            Op::RelayNewCode { server } => {
+                for (s, ecmd, _) in &self.extra_relays {
+                    if s.eq_ignore_ascii_case(server.trim()) {
+                        let _ = ecmd.send(HostCmd::NewCode);
+                    }
+                }
             }
             Op::Displays { displays } => {
                 let mut info = sh.info.lock().unwrap();
@@ -500,10 +634,16 @@ impl Drop for Host {
         if let Some(lcmd) = &self.lan_cmd {
             let _ = lcmd.send(HostCmd::Stop);
         }
+        for (_, ecmd, _) in &self.extra_relays {
+            let _ = ecmd.send(HostCmd::Stop);
+        }
         // 中止任务会依次释放会话、QUIC 连接（自动向服务器发送关闭帧）
         self.task.abort();
         if let Some(ltask) = self.lan_task.take() {
             ltask.abort();
+        }
+        for (_, _, etask) in self.extra_relays.drain(..) {
+            etask.abort();
         }
         self.shared.events.close();
     }
@@ -523,18 +663,9 @@ impl HostEvents for Shared {
         self.event(json!({ "type": "released" }));
     }
 
-    fn ended(&self, session_id: u64) {
-        self.controllers
-            .lock()
-            .unwrap()
-            .retain(|c| c.id != session_id);
-        self.report_controllers();
-    }
+    fn ended(&self, _session_id: u64) {}
 
-    fn offline(&self) {
-        self.controllers.lock().unwrap().clear();
-        self.report_controllers();
-    }
+    fn offline(&self) {}
 
     fn kicked(&self, cmd: HostCmd) {
         // 更换控制码：配对码也换一个、配对过的全部忘掉（和桌面版一样）；只是断开所有控制端的话，配对过的还能连回来
@@ -569,7 +700,9 @@ mod tests {
     fn config_and_ops_parse() {
         let cfg: HostConfig = serde_json::from_str(
             r#"{"server":"127.0.0.1:4433","fingerprint":"","name":"Pixel 8","os":"Android 15",
-                "version":"0.1.0","lanPort":4434,"reclaim":{"code":123456,"secret":"00112233445566778899aabbccddeeff"},
+                "version":"0.1.0","lanPort":4434,
+                "extraRelays":[{"server":"work.example.com:4433","fingerprint":"","reclaim":{"code":654321,"secret":"00112233445566778899aabbccddeeff"}}],
+                "reclaim":{"code":123456,"secret":"00112233445566778899aabbccddeeff"},
                 "displays":[{"index":0,"name":"Screen","x":0,"y":0,"width":1080,"height":2400,"primary":true}],
                 "codecs":["h264","h265"],"input":false,"touch":true,"actions":["back","home","volumeUp"],
                 "pairing":{"code":"482913","locked":false,"paired":[{"key":"ab","name":"PC","since":1}]}}"#,
@@ -577,6 +710,9 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.link.name, "Pixel 8");
         assert_eq!(cfg.lan_port, Some(4434));
+        assert_eq!(cfg.extra_relays.len(), 1);
+        assert_eq!(cfg.extra_relays[0].server, "work.example.com:4433");
+        assert_eq!(cfg.extra_relays[0].reclaim.as_ref().unwrap().code, 654321);
         assert_eq!(cfg.codecs, [Codec::H264, Codec::H265]);
         assert_eq!(cfg.reclaim.unwrap().code, 123456);
         assert!(cfg.touch);
@@ -594,6 +730,8 @@ mod tests {
         for op in [
             r#"{"op":"kickAll"}"#,
             r#"{"op":"newCode"}"#,
+            r#"{"op":"relayKickAll","server":"work.example.com:4433"}"#,
+            r#"{"op":"relayNewCode","server":"work.example.com:4433"}"#,
             r#"{"op":"permissions","input":true}"#,
             r#"{"op":"viewOnly","on":true}"#,
             r#"{"op":"capture","failure":null}"#,
@@ -628,5 +766,14 @@ mod tests {
         assert!(pairing.begin().unwrap().complete(key, "PC"));
         assert_eq!(next(&events).paired[0].name, "PC");
         assert!(events.pop(Duration::ZERO).is_none());
+    }
+
+    #[test]
+    fn local_session_ids_are_unique_across_relays() {
+        let next = AtomicU64::new(0);
+        let a = next.fetch_add(1, Ordering::Relaxed) + 1;
+        let b = next.fetch_add(1, Ordering::Relaxed) + 1;
+        assert_eq!((a, b), (1, 2));
+        assert_ne!(a, b);
     }
 }

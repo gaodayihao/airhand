@@ -256,6 +256,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                         val label = if (relay.server == s.server) stringResource(R.string.server_primary) else relay.label
                         val detail = listOfNotNull(
                             relay.server.takeUnless { it == label },
+                            if (relay.share) stringResource(R.string.relay_sharing_badge) else null,
                             if (selected) Messages.server(ctx, server) else null,
                             when {
                                 relay.fingerprint.isNotBlank() -> "${stringResource(R.string.server_fingerprint)} · ${relay.fingerprint.take(16)}…"
@@ -643,6 +644,7 @@ private fun ServerDialog(settings: Settings, original: String?, onDismiss: () ->
     var address by rememberSaveable { mutableStateOf(original.orEmpty()) }
     var name by rememberSaveable { mutableStateOf(old?.name.orEmpty()) }
     var fp by rememberSaveable { mutableStateOf(old?.fingerprint.orEmpty()) }
+    var share by rememberSaveable { mutableStateOf(old?.share ?: false) }
     var forget by rememberSaveable { mutableStateOf(false) }
     var removing by rememberSaveable { mutableStateOf(false) }
     val addressError = when {
@@ -652,7 +654,9 @@ private fun ServerDialog(settings: Settings, original: String?, onDismiss: () ->
     }
     val badFp = Relay.normalizeFp(fp) == null
     val inUse = original != null && (app.serverInUse(original) || primary && HostState.value.running)
-    val onlyRename = old != null && name.trim() != old.name && address == original && fp == old.fingerprint && !forget
+    val onlyMetaChange = old != null &&
+        (name.trim() != old.name || share != old.share) &&
+        address == original && fp == old.fingerprint && !forget
     if (removing && original != null && !primary) {
         ConfirmDialog(
             title = stringResource(R.string.server_remove),
@@ -701,6 +705,22 @@ private fun ServerDialog(settings: Settings, original: String?, onDismiss: () ->
                         Text(stringResource(R.string.server_forget), Modifier.padding(10.dp))
                     }
                 }
+                if (!primary) {
+                    Row(
+                        Modifier.toggleable(share, role = Role.Checkbox) { share = it },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(share, onCheckedChange = null)
+                        Column(Modifier.padding(start = 10.dp)) {
+                            Text(stringResource(R.string.relay_share_toggle))
+                            Text(
+                                stringResource(R.string.relay_share_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
                 if (old != null && !primary) TextButton(onClick = { removing = true }, enabled = !inUse) {
                     Text(stringResource(R.string.server_remove), color = if (inUse) Color.Unspecified else MaterialTheme.colorScheme.error)
                 }
@@ -708,9 +728,9 @@ private fun ServerDialog(settings: Settings, original: String?, onDismiss: () ->
         },
         confirmButton = {
             TextButton(
-                enabled = addressError == null && !badFp && (!inUse || onlyRename),
+                enabled = addressError == null && !badFp && (!inUse || onlyMetaChange),
                 onClick = {
-                    app.updateSettings { it.withRelay(original, address, fp, name, forget) }
+                    app.updateSettings { it.withRelay(original, address, fp, name, forget, share = if (primary) null else share) }
                     onDismiss()
                 },
             ) { Text(stringResource(R.string.save)) }

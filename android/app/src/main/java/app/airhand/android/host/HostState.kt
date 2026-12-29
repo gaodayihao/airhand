@@ -19,6 +19,12 @@ data class Viewer(
     val viewOnly: Boolean = false,
 )
 
+data class ExtraRelayStatus(
+    val server: String,
+    val state: ServerState = ServerState.Connecting,
+    val code: String? = null,
+)
+
 /** 本机作为被控端的状态（界面观察，[HostService] 更新）。配对码在 [app.airhand.android.data.PairingStore] 里 */
 data class HostStatus(
     /** 正在共享（前台服务在运行） */
@@ -35,6 +41,8 @@ data class HostStatus(
     val audioProblem: String? = null,
     /** 当前绑定的局域网直连地址（`IP:port`） */
     val lanAddresses: List<String> = emptyList(),
+    /** 同时托管的额外中继服务器状态（key 为服务器地址） */
+    val extraRelays: Map<String, ExtraRelayStatus> = emptyMap(),
 )
 
 object HostState {
