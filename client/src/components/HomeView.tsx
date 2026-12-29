@@ -270,9 +270,112 @@ function Codes({ host }: { host: HostState }) {
           </div>
         </div>
       )}
+      <LanSharingSection host={host} />
       <span role="status" className={copied === "failed" ? "field-error" : "visually-hidden"}>
         {copied && t(copied === "failed" ? "common.copyFailed" : "common.copied")}
       </span>
+    </div>
+  );
+}
+
+function LanSharingSection({ host }: { host: HostState }) {
+  const t = useT();
+  const enabled = !!host.lanEnabled;
+  const port = host.lanPort ?? 4434;
+  const addresses = host.lanAddresses ?? [];
+  const [portDraft, setPortDraft] = useState(String(port));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copiedAddr, setCopiedAddr] = useState<string | null>(null);
+  useEffect(() => {
+    setPortDraft(String(port));
+  }, [port]);
+  useEffect(() => {
+    if (!copiedAddr) return;
+    const timer = window.setTimeout(() => setCopiedAddr(null), 1800);
+    return () => clearTimeout(timer);
+  }, [copiedAddr]);
+  if (!api.setLanSharing) return null;
+
+  const apply = async (nextEnabled: boolean, rawPort = portDraft) => {
+    const parsed = Number(rawPort);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+      setError(t("host.lanPortInvalid"));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await api.setLanSharing!(nextEnabled, parsed);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="pairing-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <div className="code-label">
+          <span>{t("host.lanTitle")}</span>
+          <span className="field-hint">{t("host.lanHint")}</span>
+        </div>
+        <input
+          type="checkbox"
+          className="switch"
+          checked={enabled}
+          disabled={busy}
+          aria-label={t("host.lanTitle")}
+          onChange={(e) => void apply(e.target.checked)}
+        />
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <label className="field-hint" htmlFor="host-lan-port">{t("host.lanPort")}</label>
+        <input
+          id="host-lan-port"
+          type="number"
+          min={1}
+          max={65535}
+          value={portDraft}
+          disabled={busy}
+          style={{ width: 92 }}
+          onChange={(e) => setPortDraft(e.target.value)}
+        />
+        {Number(portDraft) !== port && (
+          <button type="button" className="ghost-btn small" disabled={busy} onClick={() => void apply(enabled)}>
+            {t("host.lanApply")}
+          </button>
+        )}
+      </div>
+      {enabled && (
+        addresses.length > 0 ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            {addresses.map((addr) => (
+              <button
+                key={addr}
+                type="button"
+                className="ghost-btn small"
+                style={{ display: "flex", justifyContent: "space-between", fontFamily: "var(--mono)" }}
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(addr);
+                    setCopiedAddr(addr);
+                  } catch {
+                    // ignore
+                  }
+                }}
+              >
+                <span>{addr}</span>
+                {copiedAddr === addr ? <IconCheck size={15} /> : <IconCopy size={15} />}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <span className="field-hint">{t("host.lanNoAddresses")}</span>
+        )
+      )}
+      {error && <span className="field-error">{error}</span>}
     </div>
   );
 }

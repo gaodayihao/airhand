@@ -5,8 +5,9 @@ import { watchLocalScreen } from "../lib/local-screen";
 import { api } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import {
-  codeDigits, extensionResolution, followsScreen, ORIENTATIONS, oriented, pasteCodes, requestsPairing,
-  resolutionPresets, screenResolution, validControlCode, validPairing, type Orientation, type ResolutionDraft,
+  codeDigits, extensionResolution, followsScreen, isLanAddress, looksLikeLanTarget, ORIENTATIONS, oriented,
+  parseLanAddress, pasteCodes, requestsPairing, resolutionPresets, screenResolution, validControlCode, validPairing,
+  type Orientation, type ResolutionDraft,
 } from "../lib/connection-form";
 import { deviceTitle } from "../lib/devices";
 import { useT, type MsgKey } from "../lib/i18n";
@@ -172,6 +173,12 @@ export function ConnectCard() {
   };
 
   const paste = (text: string, start: number, end: number) => {
+    const lan = parseLanAddress(text);
+    if (lan) {
+      changeCode(lan, "");
+      codeInput.current?.focus();
+      return;
+    }
     const next = pasteCodes(text, code, start, end);
     if (next) changeCode(next.code, next.pairing);
     else setFeedback("connect.pasteInvalid");
@@ -191,13 +198,17 @@ export function ConnectCard() {
     }
   };
 
+  const lanTarget = parseLanAddress(code);
+  const canConnect = !busy && (!!lanTarget || online) && (terminal || files || !!codec);
+
   const connect = () => {
-    if (busy || !online) return;
+    if (busy || (!online && !lanTarget)) return;
     if (feedback === "connect.pasteInvalid") {
       codeInput.current?.select();
       return;
     }
-    if (!validControlCode(code)) {
+    const target = lanTarget ?? (validControlCode(code) ? code : null);
+    if (!target) {
       setFeedback("connect.invalid");
       codeInput.current?.focus();
       return;
@@ -209,9 +220,9 @@ export function ConnectCard() {
     }
     setFeedback(null);
     const options = { pairing: pairing || null };
-    if (files) void openFiles(code, options);
-    else if (terminal) void openTerminal(code, options);
-    else if (codec) void openSession(code, presetSettings(preset, codec), { ...options, mode });
+    if (files) void openFiles(target, options);
+    else if (terminal) void openTerminal(target, options);
+    else if (codec) void openSession(target, presetSettings(preset, codec), { ...options, mode });
   };
 
   return (
@@ -238,8 +249,8 @@ export function ConnectCard() {
             {known && <span className="field-known ellipsis">{t("devices.known", { name: deviceTitle(known) })}</span>}
           </div>
           <div className={`code-entry ${invalidCode ? "invalid" : ""}`}>
-            <input id="connect-code" ref={codeInput} name="code" type="text" inputMode="numeric" autoComplete="off"
-              required maxLength={6} spellCheck={false} enterKeyHint="go" value={code} disabled={busy}
+            <input id="connect-code" ref={codeInput} name="code" type="text" inputMode="text" autoComplete="off"
+              required maxLength={64} spellCheck={false} enterKeyHint="go" value={code} disabled={busy}
               placeholder={t("connect.placeholder")} aria-invalid={invalidCode}
               aria-describedby={feedback ? "code-feedback" : showError && !pairingProblem ? "connect-error" : undefined}
               onPaste={(e) => {
@@ -248,7 +259,8 @@ export function ConnectCard() {
                 paste(e.clipboardData.getData("text"), selectionStart ?? 0, selectionEnd ?? code.length);
               }}
               onChange={(e) => {
-                const next = codeDigits(e.currentTarget.value);
+                const raw = e.currentTarget.value;
+                const next = looksLikeLanTarget(raw) ? raw.trim() : codeDigits(raw);
                 if (next !== code || feedback) changeCode(next);
               }} />
             {code ? (
@@ -330,14 +342,14 @@ export function ConnectCard() {
         )}
 
         <div className="card-actions">
-          <button type="submit" className="primary-btn large" disabled={busy || !online || (!terminal && !files && !codec)}>
+          <button type="submit" className="primary-btn large" disabled={!canConnect}>
             {busy && <span className="spinner" />}
             <span>{t(busy ? "connect.busy" : files ? "connect.openFiles" : terminal ? "connect.openTerminal" : application ? "apps.choose" : "connect.go")}</span>
             {!busy && <IconArrowRight size={18} />}
           </button>
           {busy && <button type="button" className="ghost-btn large" onClick={cancelConnect}>{t("connect.cancel")}</button>}
         </div>
-        {!online && (
+        {!online && !isLanAddress(code) && (
           <div className="server-note" role="status">
             <span>{serverProblem ? `${problemText(serverProblem)} · ${t("server.retrying")}` : t("connect.waitServer")}</span>
             <button type="button" className="text-btn" onClick={() => store.openSettings("server")}>{t("settings.server")}</button>

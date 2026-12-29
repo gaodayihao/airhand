@@ -5,6 +5,74 @@ export const codeDigits = (text: string) => text.normalize("NFKC").replace(/\D/g
 export const validControlCode = (code: string) => /^[1-9]\d{5}$/.test(code);
 export const validPairing = (pairing: string) => /^\d{6}$/.test(pairing);
 
+export const LAN_DEFAULT_PORT = 4434;
+const LAN_PREFIX = "airhand://lan/";
+
+function validLanIpv4(host: string): string | null {
+  const parts = host.split(".");
+  if (parts.length !== 4) return null;
+  const nums = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : -1));
+  if (nums.some((n) => n < 0 || n > 255)) return null;
+  const [a, b] = nums;
+  if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
+    return nums.join(".");
+  }
+  return null;
+}
+
+function validLanIpv6(host: string): string | null {
+  if (!host.includes(":") || host.includes("%") || !/^[0-9a-fA-F:]+$/.test(host)) return null;
+  const first = host.split(":")[0];
+  if (!first) return null;
+  const prefix = parseInt(first, 16);
+  if (!Number.isFinite(prefix) || prefix < 0xfc00 || prefix > 0xfdff) return null;
+  return host.toLowerCase();
+}
+
+/** 解析局域网直连地址（私有 IPv4 或 IPv6 ULA，可选端口默认 4434，支持 airhand://lan/ 前缀）。 */
+export function parseLanAddress(text: string): string | null {
+  let raw = text.trim();
+  if (raw.startsWith(LAN_PREFIX)) raw = raw.slice(LAN_PREFIX.length);
+  if (!raw || raw.length > 64 || raw.includes("%") || raw.includes("/") || raw.includes("?")) return null;
+  let host = raw;
+  let port = LAN_DEFAULT_PORT;
+  if (raw.startsWith("[")) {
+    const end = raw.indexOf("]");
+    if (end < 0) return null;
+    host = raw.slice(1, end);
+    const rest = raw.slice(end + 1);
+    if (rest) {
+      if (!/^:\d{1,5}$/.test(rest)) return null;
+      port = Number(rest.slice(1));
+    }
+    const ip = validLanIpv6(host);
+    if (!ip || port < 1 || port > 65535) return null;
+    return `[${ip}]:${port}`;
+  }
+  const colons = (raw.match(/:/g) ?? []).length;
+  if (colons > 1) {
+    const ip = validLanIpv6(raw);
+    return ip ? `[${ip}]:${port}` : null;
+  }
+  if (colons === 1) {
+    const [h, p] = raw.split(":");
+    if (!/^\d{1,5}$/.test(p)) return null;
+    host = h;
+    port = Number(p);
+  }
+  const ip = validLanIpv4(host);
+  if (!ip || port < 1 || port > 65535) return null;
+  return `${ip}:${port}`;
+}
+
+export const isLanAddress = (text: string) => parseLanAddress(text) !== null;
+export const validTarget = (text: string) => validControlCode(text) || isLanAddress(text);
+
+export function looksLikeLanTarget(text: string): boolean {
+  const raw = text.trim();
+  return raw.startsWith(LAN_PREFIX) || raw.startsWith("[") || raw.includes(".") || raw.includes(":");
+}
+
 /** 粘贴整个编号时替换旧值；短片段沿用普通输入框的选区语义。不把多余数字截成另一台设备的编号。 */
 export function pasteCodes(text: string, code: string, start: number, end: number) {
   const digits = codeDigits(text);

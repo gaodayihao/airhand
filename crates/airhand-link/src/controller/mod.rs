@@ -797,6 +797,11 @@ impl ControllerService {
         host_online: HostOnline,
         identity: Identity,
     ) -> Self {
+        let next_sid = if cfg.is_lan() {
+            crate::lan::SID_BASE
+        } else {
+            0
+        };
         let inner = Arc::new(Inner {
             cfg,
             identity,
@@ -804,7 +809,7 @@ impl ControllerService {
             live: Mutex::default(),
             sessions: Mutex::default(),
             next_req: AtomicU32::new(0),
-            next_sid: AtomicU32::new(0),
+            next_sid: AtomicU32::new(next_sid),
             host_online,
             presence_handler: Mutex::default(),
             watched_presence: Mutex::default(),

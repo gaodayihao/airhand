@@ -21,7 +21,12 @@ use crate::{Problem, net, udp};
 
 pub const NAMESPACE: &str = "lan";
 pub const DEFAULT_PORT: u16 = 4434;
+pub(crate) const SID_BASE: u32 = 0x4000_0000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) fn is_lan_sid(sid: u32) -> bool {
+    sid >= SID_BASE
+}
 
 fn private(ip: IpAddr) -> bool {
     match ip {

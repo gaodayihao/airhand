@@ -47,8 +47,9 @@ pub(crate) mod wayland;
 pub(crate) mod x11;
 
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
-use airhand_link::ServerState;
+use airhand_link::{LinkConfig, ServerState};
 use airhand_link::files::LocalFs;
 use airhand_link::host::HostEvents;
 use airhand_proto::signal::Reclaim;
@@ -291,6 +292,14 @@ async fn run(
         code: code.clone(),
     });
     let mut links = config::watch_link();
+    let mut lan_rx = config::watch_lan();
+    let (init_lan_on, init_lan_port) = *lan_rx.borrow_and_update();
+    events.hub.send_modify(|s| {
+        s.host.lan_enabled = init_lan_on;
+        s.host.lan_port = init_lan_port;
+    });
+    let lan_task = tokio::spawn(run_lan(events.hub.clone(), gate.clone(), lan_rx));
+    let _lan_guard = LanTaskGuard(lan_task);
     let host_terms = terminal::host();
     let mut terminals = host_terms.subscribe();
     loop {
@@ -343,6 +352,103 @@ async fn run(
         // 旧的连接和它上面的会话已经随着上面那一轮结束了：托盘里的控制码、正在控制本机的控制端都清掉，
         // 用新的设置重新连接（控制码照样先试着取回）
         events.offline();
+    }
+}
+
+struct LanTaskGuard(tokio::task::JoinHandle<()>);
+
+impl Drop for LanTaskGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct LanStatus {
+    hub: StatusHub,
+}
+
+impl HostEvents for LanStatus {
+    fn lan_addresses(&self, addresses: Vec<std::net::SocketAddr>) {
+        let list: Vec<String> = addresses.into_iter().map(|a| a.to_string()).collect();
+        self.hub.send_if_modified(|s| {
+            if s.host.lan_addresses == list {
+                return false;
+            }
+            s.host.lan_addresses = list;
+            true
+        });
+    }
+
+    fn server(&self, _state: ServerState) {}
+
+    async fn registered(&self, _code: Reclaim, _changed: bool) {}
+
+    async fn released(&self) {}
+
+    fn ended(&self, session_id: u64) {
+        self.hub
+            .send_modify(|s| s.host.controllers.retain(|c| c.session_id != session_id));
+    }
+
+    fn offline(&self) {
+        self.hub.send_modify(|s| s.host.lan_addresses.clear());
+    }
+}
+
+async fn run_lan(
+    hub: StatusHub,
+    gate: Arc<DesktopGate>,
+    mut lan_rx: tokio::sync::watch::Receiver<(bool, u16)>,
+) {
+    loop {
+        let (enabled, port) = *lan_rx.borrow_and_update();
+        hub.send_modify(|s| {
+            s.host.lan_enabled = enabled;
+            s.host.lan_port = port;
+            if !enabled {
+                s.host.lan_addresses.clear();
+            }
+        });
+        if !enabled {
+            if lan_rx.changed().await.is_err() {
+                break;
+            }
+            continue;
+        }
+        let (name, os) = crate::sysinfo::host_identity();
+        let link = Arc::new(LinkConfig::lan(port, name, os));
+        let (tx, rx) = mpsc::unbounded_channel();
+        let events = Arc::new(LanStatus { hub: hub.clone() });
+        let g = gate.clone();
+        let host = airhand_link::host::run(
+            link,
+            false,
+            None,
+            events,
+            move |inc| {
+                let g = g.clone();
+                async move {
+                    let _ = session::run(inc, g).await;
+                }
+            },
+            rx,
+        );
+        tokio::pin!(host);
+        loop {
+            tokio::select! {
+                () = &mut host => {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    break;
+                }
+                changed = lan_rx.changed() => {
+                    let _ = tx.send(HostCmd::Stop);
+                    if changed.is_err() {
+                        return;
+                    }
+                    break;
+                }
+            }
+        }
     }
 }
 

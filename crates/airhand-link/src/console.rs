@@ -546,12 +546,25 @@ where
             let _ = out.json(&Out::HostOnline { code });
         })
     };
+    let lan_cfg = Arc::new(LinkConfig::lan(
+        crate::lan::DEFAULT_PORT,
+        setup.link.name.clone(),
+        setup.link.os.clone(),
+    ));
+    let lan_identity = setup.identity.clone();
     let svc = Arc::new(ControllerService::start(
         setup.link,
         Handle::current(),
         report,
         host_online,
         setup.identity,
+    ));
+    let lan = Arc::new(ControllerService::start(
+        lan_cfg,
+        Handle::current(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        lan_identity,
     ));
     {
         let out = out.clone();
@@ -568,6 +581,7 @@ where
     }
     let mut console = Console {
         svc,
+        lan,
         local: Arc::new(LocalLink {
             out: out.clone(),
             next: std::sync::atomic::AtomicU32::new(1),
@@ -603,11 +617,11 @@ where
                 WsMessage::Text(text) => console.handle(&text),
                 WsMessage::Binary(b) => {
                     if let Some((sid, stream, seq)) = parse_ack(&b) {
-                        let _ = console.svc.ack(sid, stream, seq);
+                        let _ = console.service_for(sid).ack(sid, stream, seq);
                     } else if let Some((sid, packet)) = parse_mic(&b) {
-                        let _ = console.svc.mic(sid, packet);
+                        let _ = console.service_for(sid).mic(sid, packet);
                     } else if let Some((sid, generation, jpeg)) = parse_camera(&b) {
-                        console.svc.camera(sid, generation, jpeg);
+                        console.service_for(sid).camera(sid, generation, jpeg);
                     } else if let Some((req, data)) = parse_file(&b) {
                         console.local.reply(req, Reply::Data(data));
                     }
@@ -819,6 +833,7 @@ impl SessionUi for ConsoleUi {
 
 struct Console {
     svc: Arc<ControllerService>,
+    lan: Arc<ControllerService>,
     /// 控制台这边复制的文件：被控端来取时问控制台
     local: Arc<LocalLink>,
     /// 控制台在读的被控端复制的文件：(sid, 控制台选的编号) → 文件
@@ -971,6 +986,14 @@ impl std::io::Read for ConsoleReader {
 }
 
 impl Console {
+    fn service_for(&self, sid: u32) -> &Arc<ControllerService> {
+        if crate::lan::is_lan_sid(sid) {
+            &self.lan
+        } else {
+            &self.svc
+        }
+    }
+
     fn handle(&mut self, text: &str) {
         let req: Request = match serde_json::from_str(text) {
             Ok(r) => r,
@@ -1040,7 +1063,16 @@ impl Console {
                     }
                     _ => Frontend::Browser,
                 };
-                let (svc, out) = (self.svc.clone(), self.out.clone());
+                let raw_code = code.trim();
+                let lan_input = raw_code.strip_prefix("airhand://lan/").unwrap_or(raw_code);
+                let lan_addr = crate::lan::parse_address(lan_input).ok();
+                let (svc, code, opts, out) = if let Some(addr) = lan_addr {
+                    let mut opts = opts;
+                    opts.resume = None;
+                    (self.lan.clone(), addr.to_string(), opts, self.out.clone())
+                } else {
+                    (self.svc.clone(), code, opts, self.out.clone())
+                };
                 let guard = self.session.map(|new| new());
                 let on_transfer_progress = self.on_transfer_progress.clone();
                 let video = self.video.clone();
@@ -1077,7 +1109,7 @@ impl Console {
                     items,
                     known: Mutex::default(),
                 };
-                self.svc
+                self.service_for(sid)
                     .offer_files(sid, Arc::new(files))
                     .map(|()| Value::Null)
             }
@@ -1101,7 +1133,7 @@ impl Console {
                 path,
                 recursive,
             } => {
-                let offer = match self.svc.remote_files(sid, clip) {
+                let offer = match self.service_for(sid).remote_files(sid, clip) {
                     Ok(o) => o,
                     Err(e) => return self.out.reply(req.id, Err(e)),
                 };
@@ -1133,7 +1165,7 @@ impl Console {
                     let mut remote = self.remote.lock().unwrap();
                     match remote.get(&(sid, file)) {
                         Some(f) => Ok(f.clone()),
-                        None => self.svc.remote_files(sid, clip).map(|o| {
+                        None => self.service_for(sid).remote_files(sid, clip).map(|o| {
                             let f = Arc::new(tokio::sync::Mutex::new(o.open(path, size, mtime)));
                             remote.insert((sid, file), f.clone());
                             f
@@ -1279,7 +1311,7 @@ impl Console {
                         Err(Problem::failed("local filesystem is unavailable")),
                     );
                 };
-                let svc = self.svc.clone();
+                let svc = self.service_for(sid).clone();
                 let out = self.out.clone();
                 let active_downloads = self.active_downloads.clone();
                 let fallback_job = self.next_fs_job.fetch_add(1, Ordering::Relaxed);
@@ -1364,7 +1396,7 @@ impl Console {
                         Err(Problem::failed("upload path list cannot be empty")),
                     );
                 }
-                let svc = self.svc.clone();
+                let svc = self.service_for(sid).clone();
                 let out = self.out.clone();
                 let job_id = self.next_fs_job.fetch_add(1, Ordering::Relaxed);
                 self.tasks.spawn(async move {
@@ -1420,7 +1452,7 @@ impl Console {
                 if let Some(cancel) = self.active_downloads.lock().unwrap().get(&job_id) {
                     let _ = cancel.send(true);
                 }
-                self.svc
+                self.service_for(sid)
                     .command(Command::FileManager {
                         sid,
                         req: FsRequest::CancelJob { job_id },
@@ -1428,7 +1460,7 @@ impl Console {
                     .map(|()| Value::Null)
             }
             Call::FsSetRateLimit { sid, limit } => self
-                .svc
+                .service_for(sid)
                 .command(Command::FileManager {
                     sid,
                     req: FsRequest::SetRateLimit { limit },
@@ -1447,7 +1479,7 @@ impl Console {
                 self.svc.watch_presence(parsed);
                 Ok(Value::Null)
             }
-            Call::Session(c) => self.svc.command(c).map(|()| Value::Null),
+            Call::Session(c) => self.service_for(c.sid()).command(c).map(|()| Value::Null),
         };
         self.out.reply(req.id, result);
     }

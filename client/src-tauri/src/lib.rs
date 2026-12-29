@@ -937,6 +937,38 @@ async fn set_server_config(
     server_config().await
 }
 
+#[tauri::command]
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn set_lan_sharing(
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+    port: u16,
+) -> Result<(), Problem> {
+    if port == 0 {
+        return Err(Problem::failed("LAN port cannot be zero"));
+    }
+    #[cfg(windows)]
+    if state.service_mode {
+        let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+        let sv = state.services.lock().unwrap();
+        match &sv.host {
+            Some(Hosting::Service(link)) if connected => {
+                link.send(winsvc::ipc::ToAgent::SetLan { enabled, port });
+                return Ok(());
+            }
+            _ => {
+                return Err(Problem::failed(
+                    "the Airhand service isn't reachable from this session",
+                ));
+            }
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || config::set_lan(enabled, port))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
 /// 主窗口切换界面语言
 #[tauri::command]
 fn set_language(app: AppHandle, lang: Lang) {
@@ -1505,6 +1537,7 @@ pub fn run() {
             thumb_style_save,
             server_config,
             set_server_config,
+            set_lan_sharing,
             update_status,
             update_check,
             update_install,

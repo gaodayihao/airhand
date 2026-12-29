@@ -70,6 +70,19 @@ pub struct HostStatus {
     /// Windows 虚拟显示器选卡。None：不可用或旧版被控端；空字符串：自动选择。
     #[serde(default)]
     pub virtual_display_gpu: Option<String>,
+    /// 局域网直连监听是否开启
+    #[serde(default)]
+    pub lan_enabled: bool,
+    /// 局域网直连监听的 UDP 端口
+    #[serde(default = "default_lan_port")]
+    pub lan_port: u16,
+    /// 当前绑定的局域网直连地址（`IP:port`）
+    #[serde(default)]
+    pub lan_addresses: Vec<String>,
+}
+
+fn default_lan_port() -> u16 {
+    airhand_link::lan::DEFAULT_PORT
 }
 
 impl Default for HostStatus {
@@ -87,6 +100,9 @@ impl Default for HostStatus {
             view_only: None,
             terminals: Vec::new(),
             virtual_display_gpu: None,
+            lan_enabled: false,
+            lan_port: airhand_link::lan::DEFAULT_PORT,
+            lan_addresses: Vec::new(),
         }
     }
 }
@@ -168,6 +184,12 @@ pub struct HostView {
     pub user_install: bool,
     /// macOS：可以在设置或托盘菜单里卸载（是从 App 运行的）
     pub can_uninstall: bool,
+    /// 局域网直连监听是否开启
+    pub lan_enabled: bool,
+    /// 局域网直连监听的 UDP 端口
+    pub lan_port: u16,
+    /// 当前绑定的局域网直连地址（`IP:port`）
+    pub lan_addresses: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -270,6 +292,9 @@ impl HostView {
             windows_to_go: windows_to_go(),
             user_install: user_install(st),
             can_uninstall: can_uninstall(),
+            lan_enabled: h.lan_enabled,
+            lan_port: h.lan_port,
+            lan_addresses: h.lan_addresses.clone(),
         }
     }
 }

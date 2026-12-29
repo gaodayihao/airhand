@@ -173,6 +173,10 @@ pub struct Settings {
     pub host_view_only: bool,
     /// 允许无画面独立文件传输会话（`file_transfer`，被控端，见 `host::file_manager`）。默认开启
     pub file_transfer: bool,
+    /// 允许局域网直连（无需中继，监听私有网卡 UDP 端口，默认关闭）
+    pub lan_enabled: bool,
+    /// 局域网直连监听的 UDP 端口（默认 4434）
+    pub lan_port: u16,
     /// 远程终端里跑什么 shell（`terminal_shell`，模板里没有它）：Windows 是一整条命令行（例如
     /// `"C:\Program Files\Git\bin\bash.exe" --login -i`），macOS / Linux 是 shell 的路径。没写：用登录的用户平时用的
     pub terminal_shell: Option<String>,
@@ -219,6 +223,8 @@ impl Default for Settings {
             remote_terminal: true,
             host_view_only: false,
             file_transfer: true,
+            lan_enabled: false,
+            lan_port: airhand_link::lan::DEFAULT_PORT,
             terminal_shell: None,
             prevent_sleep: false,
             pause_awdl: false,
@@ -359,6 +365,17 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("file_transfer").and_then(|v| v.as_bool()) {
         s.file_transfer = v;
     }
+    if let Some(v) = doc.get("lan_enabled").and_then(|v| v.as_bool()) {
+        s.lan_enabled = v;
+    }
+    if let Some(v) = doc
+        .get("lan_port")
+        .and_then(|v| v.as_integer())
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|&p| p != 0)
+    {
+        s.lan_port = v;
+    }
     if let Some(v) = doc.get("terminal_shell").and_then(|v| v.as_str())
         && !v.trim().is_empty()
     {
@@ -426,6 +443,34 @@ fn parse(text: &str) -> Result<Settings> {
         }
     }
     Ok(s)
+}
+
+static LAN: LazyLock<watch::Sender<(bool, u16)>> = LazyLock::new(|| {
+    let s = settings();
+    watch::Sender::new((s.lan_enabled, s.lan_port))
+});
+
+pub fn lan_config() -> (bool, u16) {
+    *LAN.borrow()
+}
+
+pub fn watch_lan() -> watch::Receiver<(bool, u16)> {
+    LAN.subscribe()
+}
+
+pub fn set_lan(enabled: bool, port: u16) -> Result<()> {
+    anyhow::ensure!(port != 0, "LAN port cannot be zero");
+    edit(|doc| {
+        put_setting(doc, "lan_enabled", toml_edit::value(enabled), || {
+            "# 允许局域网直连（无需中继，监听私有网卡 UDP 端口）\n".to_string()
+        });
+        put_setting(doc, "lan_port", toml_edit::value(port as i64), || {
+            "# 局域网直连监听的 UDP 端口\n".to_string()
+        });
+        Ok(())
+    })?;
+    let _ = LAN.send((enabled, port));
+    Ok(())
 }
 
 /// 现在用的中转服务器设置：启动时按配置文件，之后在控制台里改了就换掉（[`set_server`]、[`apply_server`]）

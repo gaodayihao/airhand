@@ -228,6 +228,9 @@ class DesktopConsole extends ConsoleLink implements Backend {
       sourceLabel,
       sourceStream,
     });
+
+  readonly setLanSharing = (enabled: boolean, port: number) =>
+    invoke<void>("set_lan_sharing", { enabled, port });
 }
 
 export function tauriBackend(): Backend {

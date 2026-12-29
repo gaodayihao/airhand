@@ -154,6 +154,11 @@ pub enum ToAgent {
         server: String,
         fingerprint: String,
     },
+    /// 局域网直连监听开关与端口
+    SetLan {
+        enabled: bool,
+        port: u16,
+    },
     /// 控制端安全与隐私偏好（防窥模式、隐私屏保预设等）：写进 config.toml
     SaveSecurityPrefs {
         prefs: crate::config::ControllerSecurityPrefs,
@@ -462,6 +467,12 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
                 Ok(Ok(())) => info!(channel = channel.code(), check, "update settings saved"),
                 Ok(Err(e)) => warn!("can't save the update settings: {e:#}"),
                 Err(e) => warn!("can't save the update settings: {e}"),
+            }
+        }
+        ToAgent::SetLan { enabled, port } => {
+            let r = tokio::task::spawn_blocking(move || crate::config::set_lan(enabled, port)).await;
+            if let Ok(Err(e)) = r {
+                warn!("can't save LAN settings: {e:#}");
             }
         }
         ToAgent::SetServer {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { codeDigits, extensionResolution, pasteCodes, requestsPairing, resolutionPresets, validControlCode, validPairing } from "../src/lib/connection-form.ts";
+import { codeDigits, extensionResolution, isLanAddress, parseLanAddress, pasteCodes, requestsPairing, resolutionPresets, validControlCode, validPairing, validTarget } from "../src/lib/connection-form.ts";
 
 test("扩展屏预设按本机长短边生成、成对排列，过滤无效尺寸及正方形重复项", () => {
   const portrait = { width: 1080, height: 2400 };
@@ -70,4 +70,19 @@ test("仅配对相关的提示显示配对码输入框", () => {
   }
   assert.equal(requestsPairing("hostOffline"), false);
   assert.equal(requestsPairing(), false);
+});
+
+test("局域网直连地址校验：仅接受私有 IPv4 与 IPv6 ULA", () => {
+  assert.equal(parseLanAddress("192.168.1.10"), "192.168.1.10:4434");
+  assert.equal(parseLanAddress("10.0.0.5:5555"), "10.0.0.5:5555");
+  assert.equal(parseLanAddress("172.16.0.1:4434"), "172.16.0.1:4434");
+  assert.equal(parseLanAddress("airhand://lan/192.168.0.2:4434"), "192.168.0.2:4434");
+  assert.equal(parseLanAddress("fd00::1"), "[fd00::1]:4434");
+  assert.equal(parseLanAddress("[fc00::9]:1234"), "[fc00::9]:1234");
+  assert.equal(isLanAddress("192.168.1.10:4434"), true);
+  assert.equal(validTarget("192.168.1.10:4434"), true);
+  assert.equal(validTarget("123456"), true);
+  for (const bad of ["127.0.0.1", "8.8.8.8", "172.32.0.1", "localhost:4434", "192.168.1.1:0", "192.168.1.1:99999", "192.168.1.1/path", "fe80::1"]) {
+    assert.equal(parseLanAddress(bad), null, bad);
+  }
 });

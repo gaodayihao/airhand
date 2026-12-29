@@ -260,6 +260,10 @@ export interface HostState {
   userInstall: boolean;
   /** macOS：可以在设置里卸载 */
   canUninstall: boolean;
+  /** 局域网直连监听是否开启、端口和当前绑定地址 */
+  lanEnabled?: boolean;
+  lanPort?: number;
+  lanAddresses?: string[];
 }
 
 /** 主窗口里对本机和 Airhand 本身的操作（与 Rust 的 Action 对应，以 cmd 区分） */
@@ -1095,6 +1099,8 @@ export interface Backend {
   readonly updates?: Updates;
   /** 改中转服务器的设置（只有桌面版） */
   readonly serverSettings?: ServerSettings;
+  /** 切换局域网直连监听与端口（只有桌面版） */
+  readonly setLanSharing?: (enabled: boolean, port: number) => Promise<void>;
   /** 跨窗口（主窗 + Popout）物理鼠标命中查询（只有 Windows 桌面版） */
   readonly locateGlobalPointer?: (
     targets: WindowCanvasTargets[],
