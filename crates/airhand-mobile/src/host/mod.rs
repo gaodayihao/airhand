@@ -72,6 +72,9 @@ pub struct HostConfig {
     /// 告诉控制端的平台（默认 Android）。iOS 只能被看：不能操作是这个平台本来就这样，不提示"缺少权限"
     #[serde(default = "default_platform")]
     pub platform: Platform,
+    /// 可选：同时监听的局域网直连 UDP 端口（`None` 或 `0` 表示关闭）
+    #[serde(default)]
+    pub lan_port: Option<u16>,
 }
 
 fn default_platform() -> Platform {
@@ -242,16 +245,59 @@ impl Gate for Shared {
     }
 }
 
+struct LanEvents(Arc<Shared>);
+
+impl HostEvents for LanEvents {
+    fn lan_addresses(&self, addresses: Vec<std::net::SocketAddr>) {
+        let list: Vec<String> = addresses.into_iter().map(|a| a.to_string()).collect();
+        self.0
+            .event(json!({ "type": "lanAddresses", "addresses": list }));
+    }
+
+    fn server(&self, state: ServerState) {
+        self.0.event(json!({ "type": "lanState", "state": state }));
+    }
+
+    async fn registered(&self, _code: Reclaim, _changed: bool) {}
+
+    async fn released(&self) {}
+
+    fn ended(&self, session_id: u64) {
+        self.0
+            .controllers
+            .lock()
+            .unwrap()
+            .retain(|c| c.id != session_id);
+        self.0.report_controllers();
+    }
+
+    fn offline(&self) {
+        self.0
+            .event(json!({ "type": "lanAddresses", "addresses": Vec::<String>::new() }));
+    }
+}
+
 pub struct Host {
     shared: Arc<Shared>,
     cmd: mpsc::UnboundedSender<HostCmd>,
+    lan_cmd: Option<mpsc::UnboundedSender<HostCmd>>,
     task: JoinHandle<()>,
+    lan_task: Option<JoinHandle<()>>,
 }
 
 impl Host {
     pub fn start(cfg: HostConfig) -> Result<Arc<Host>> {
         let events = Arc::new(Queue::new(1024));
-        let link = Arc::new(cfg.link.link(events.clone())?);
+        let lan_port = cfg.lan_port.filter(|&p| p != 0);
+        let link = Arc::new(if cfg.link.server.trim() == airhand_link::lan::NAMESPACE {
+            airhand_link::LinkConfig::lan(
+                lan_port.unwrap_or(airhand_link::lan::DEFAULT_PORT),
+                &cfg.link.name,
+                &cfg.link.os,
+            )
+        } else {
+            cfg.link.link(events.clone())?
+        });
         let identity = cfg.link.identity(&events);
         let pairing = Pairing::new(cfg.pairing, KotlinStore(events.clone()));
         // 现在的配对状态给"共享本机"页显示（新生成的配对码上面已经发过一次，再发一次也没关系）
@@ -289,20 +335,70 @@ impl Host {
         });
         let (cmd, rx) = mpsc::unbounded_channel();
         let sh = shared.clone();
-        let task = rt().spawn(airhand_link::host::run(
-            link,
-            true,
-            reclaim,
-            shared.clone(),
-            move |inc| {
-                let sh = sh.clone();
-                async move {
-                    let _ = session::run(inc, sh).await;
-                }
-            },
-            rx,
-        ));
-        Ok(Arc::new(Host { shared, cmd, task }))
+        let primary_is_lan = link.is_lan();
+        let task = if primary_is_lan {
+            let lan_events = Arc::new(LanEvents(shared.clone()));
+            rt().spawn(airhand_link::host::run(
+                link,
+                false,
+                None,
+                lan_events,
+                move |inc| {
+                    let sh = sh.clone();
+                    async move {
+                        let _ = session::run(inc, sh).await;
+                    }
+                },
+                rx,
+            ))
+        } else {
+            rt().spawn(airhand_link::host::run(
+                link,
+                true,
+                reclaim,
+                shared.clone(),
+                move |inc| {
+                    let sh = sh.clone();
+                    async move {
+                        let _ = session::run(inc, sh).await;
+                    }
+                },
+                rx,
+            ))
+        };
+        let (lan_cmd, lan_task) = if !primary_is_lan && let Some(port) = lan_port {
+            let (lcmd, lrx) = mpsc::unbounded_channel();
+            let lan_link = Arc::new(airhand_link::LinkConfig::lan(
+                port,
+                &cfg.link.name,
+                &cfg.link.os,
+            ));
+            let lan_events = Arc::new(LanEvents(shared.clone()));
+            let sh = shared.clone();
+            let ltask = rt().spawn(airhand_link::host::run(
+                lan_link,
+                false,
+                None,
+                lan_events,
+                move |inc| {
+                    let sh = sh.clone();
+                    async move {
+                        let _ = session::run(inc, sh).await;
+                    }
+                },
+                lrx,
+            ));
+            (Some(lcmd), Some(ltask))
+        } else {
+            (None, None)
+        };
+        Ok(Arc::new(Host {
+            shared,
+            cmd,
+            lan_cmd,
+            task,
+            lan_task,
+        }))
     }
 
     pub fn poll_event(&self, timeout: Duration) -> Option<String> {
@@ -323,6 +419,9 @@ impl Host {
         match op {
             Op::KickAll => {
                 let _ = self.cmd.send(HostCmd::KickAll);
+                if let Some(lcmd) = &self.lan_cmd {
+                    let _ = lcmd.send(HostCmd::KickAll);
+                }
             }
             Op::NewCode => {
                 let _ = self.cmd.send(HostCmd::NewCode);
@@ -397,8 +496,15 @@ impl Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
+        let _ = self.cmd.send(HostCmd::Stop);
+        if let Some(lcmd) = &self.lan_cmd {
+            let _ = lcmd.send(HostCmd::Stop);
+        }
         // 中止任务会依次释放会话、QUIC 连接（自动向服务器发送关闭帧）
         self.task.abort();
+        if let Some(ltask) = self.lan_task.take() {
+            ltask.abort();
+        }
         self.shared.events.close();
     }
 }
@@ -463,13 +569,14 @@ mod tests {
     fn config_and_ops_parse() {
         let cfg: HostConfig = serde_json::from_str(
             r#"{"server":"127.0.0.1:4433","fingerprint":"","name":"Pixel 8","os":"Android 15",
-                "version":"0.1.0","reclaim":{"code":123456,"secret":"00112233445566778899aabbccddeeff"},
+                "version":"0.1.0","lanPort":4434,"reclaim":{"code":123456,"secret":"00112233445566778899aabbccddeeff"},
                 "displays":[{"index":0,"name":"Screen","x":0,"y":0,"width":1080,"height":2400,"primary":true}],
                 "codecs":["h264","h265"],"input":false,"touch":true,"actions":["back","home","volumeUp"],
                 "pairing":{"code":"482913","locked":false,"paired":[{"key":"ab","name":"PC","since":1}]}}"#,
         )
         .unwrap();
         assert_eq!(cfg.link.name, "Pixel 8");
+        assert_eq!(cfg.lan_port, Some(4434));
         assert_eq!(cfg.codecs, [Codec::H264, Codec::H265]);
         assert_eq!(cfg.reclaim.unwrap().code, 123456);
         assert!(cfg.touch);

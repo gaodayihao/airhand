@@ -7,6 +7,7 @@ import android.util.Log
 import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
+import app.airhand.android.data.Lan
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.data.SettingsStore
 import app.airhand.android.data.relay
@@ -60,6 +61,7 @@ class ControllerClient(private val settings: SettingsStore, val address: String)
     val presence: StateFlow<Map<String, Boolean>> = _presence.asStateFlow()
 
     suspend fun watchPresence(devices: List<SavedDevice>) {
+        if (address == Lan.SERVER) return
         val h = synchronized(lock) {
             if (handle == 0L || server.value != ServerState.Connected) return
             handle
@@ -131,15 +133,26 @@ class ControllerClient(private val settings: SettingsStore, val address: String)
 
     private fun startLocked() {
         if (disposed || handle != 0L) return
-        val s = settings.value.relay(address) ?: return
-        val cfg = JSONObject()
-            .put("server", s.server)
-            .put("fingerprint", s.fingerprint)
-            .put("trust", s.trustJson())
-            .put("name", settings.deviceName())
-            .put("os", osName())
-            // 本机的端到端加密身份：配对过的电脑靠它认出本机
-            .put("identity", settings.identity())
+        val isLan = address == Lan.SERVER
+        val cfg = if (isLan) {
+            JSONObject()
+                .put("server", Lan.SERVER)
+                .put("fingerprint", "")
+                .put("trust", JSONObject.NULL)
+                .put("name", settings.deviceName())
+                .put("os", osName())
+                .put("identity", settings.identity())
+        } else {
+            val s = settings.value.relay(address) ?: return
+            JSONObject()
+                .put("server", s.server)
+                .put("fingerprint", s.fingerprint)
+                .put("trust", s.trustJson())
+                .put("name", settings.deviceName())
+                .put("os", osName())
+                // 本机的端到端加密身份：配对过的电脑靠它认出本机
+                .put("identity", settings.identity())
+        }
         val h = try {
             Native.ctlStart(cfg.toString())
         } catch (e: IllegalArgumentException) {
@@ -148,7 +161,7 @@ class ControllerClient(private val settings: SettingsStore, val address: String)
             return
         }
         handle = h
-        _server.value = ServerState.Connecting
+        _server.value = if (isLan) ServerState.Connected else ServerState.Connecting
         thread(name = "airhand-ctl-events", isDaemon = true) { pump(h) }
     }
 
@@ -166,7 +179,7 @@ class ControllerClient(private val settings: SettingsStore, val address: String)
             val text = Native.ctlPollEvent(h, 500) ?: continue
             val e = runCatching { JSONObject(text) }.getOrNull() ?: continue
             when (e.optString("type")) {
-                "server" -> if (handle == h) {
+                "server" -> if (handle == h && address != Lan.SERVER) {
                     val state = ServerState.parse(e.getJSONObject("state"))
                     _server.value = state
                     if (state != ServerState.Connected) {

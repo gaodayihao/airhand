@@ -962,4 +962,25 @@
     <string name="menu_game_keys_toggle">On-screen keys</string>
     <string name="menu_mouse_lock_short">Mouse lock</string>
     <string name="dragging_indicator">Dragging</string>
+    <string name="lan_via_code">Control code</string>
+    <string name="lan_direct">Direct LAN</string>
+    <string name="lan_connect_hint">On the same network, enter the other device’s IP address. The default port is 4434. No relay or internet needed.</string>
+    <string name="lan_address">IP address and port</string>
+    <string name="lan_invalid_address">Enter a private IPv4 or IPv6 ULA address and UDP port, e.g. 192.168.1.2:4434 or [fd00::1]:4434.</string>
+    <string name="lan_copy_address">Copy address</string>
+    <string name="lan_paste_address">Paste address</string>
+    <string name="lan_scan">Scan QR</string>
+    <string name="lan_scan_prompt">Scan the Airhand LAN QR code on the other device</string>
+    <string name="lan_invalid_qr">Not a valid Airhand LAN QR code. Scan the code shown on the other device.</string>
+    <string name="lan_camera_denied">Camera unavailable. Allow camera access in Android settings or enter the address manually.</string>
+    <string name="lan_qr">QR code</string>
+    <string name="lan_qr_hint">In Airhand, choose Direct LAN → Scan QR. This code contains only the address. Enter the pairing code separately on first connection.</string>
+    <string name="lan_sharing_title">LAN direct sharing</string>
+    <string name="lan_sharing_hint">Let nearby devices connect by IP address or QR code on your local network. No relay needed.</string>
+    <string name="lan_no_address">No LAN address available. Check your Wi-Fi or Ethernet connection and UDP port.</string>
+    <string name="lan_address_hint">Use an address below or show its QR code to the other device.</string>
+    <string name="lan_port">LAN UDP port</string>
+    <string name="lan_port_invalid">Enter a port from 1 to 65535.</string>
+    <string name="lan_port_apply">Apply</string>
+    <string name="lan_delete_text">Disconnect all sessions for “%1$s” and remove its saved LAN identity? You’ll need its address to connect again.</string>
 </resources>

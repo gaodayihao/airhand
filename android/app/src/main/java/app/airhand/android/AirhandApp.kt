@@ -27,13 +27,14 @@ import app.airhand.android.data.CredentialStore
 import app.airhand.android.data.DeviceStore
 import app.airhand.android.data.GameStore
 import app.airhand.android.data.HostCodeStore
+import app.airhand.android.data.Lan
 import app.airhand.android.data.PairingStore
 import app.airhand.android.data.Settings
 import app.airhand.android.data.SettingsStore
 import app.airhand.android.data.ShortcutStore
+import app.airhand.android.data.controllerServer
 import app.airhand.android.data.primaryRelay
 import app.airhand.android.data.relay
-import app.airhand.android.data.selectedRelay
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -222,7 +223,7 @@ class AirhandApp : Application() {
     }
 
     private fun selectedController(): ControllerClient {
-        val address = settings.value.selectedRelay.server
+        val address = settings.value.controllerServer
         return controllers.getOrPut(address) { ControllerClient(settings, address) }
     }
 
@@ -243,11 +244,16 @@ class AirhandApp : Application() {
             hostCodes.save(null)
             HostState.update { it.copy(code = null) }
         }
-        if (renamed || old.primaryRelay.needsRestart(now.primaryRelay)) {
+        if (renamed || old.primaryRelay.needsRestart(now.primaryRelay) ||
+            old.lanEnabled != now.lanEnabled || old.lanPort != now.lanPort
+        ) {
             HostService.restartIfRunning(this)
         }
-        if (!renamed && old.primaryRelay == now.primaryRelay && old.relays == now.relays && old.selectedServer == now.selectedServer) return
+        if (!renamed && old.primaryRelay == now.primaryRelay && old.relays == now.relays &&
+            old.selectedServer == now.selectedServer && old.lanControl == now.lanControl
+        ) return
         for ((address, client) in controllers.toMap()) {
+            if (!renamed && address == Lan.SERVER) continue
             if (!renamed && old.relay(address)?.needsRestart(now.relay(address)) == false) continue
             _session.value?.takeIf { it.server == address }?.let { endSession(it) }
             _terminals.value.filter { it.server == address }.forEach { endTerminal(it) }

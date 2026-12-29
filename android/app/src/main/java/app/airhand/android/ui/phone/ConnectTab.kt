@@ -122,6 +122,7 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.DeviceThumbnails
+import app.airhand.android.data.Lan
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.data.Settings
 import app.airhand.android.data.relay
@@ -145,6 +146,12 @@ import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private fun parseTarget(address: String, input: String): String? =
+    if (address == Lan.SERVER) Lan.input(input) else Code.parse(input)
+
+private fun formatTarget(server: String, target: String): String =
+    if (server == Lan.SERVER) target else Code.format(target)
 
 private data class PairingPrompt(
     val code: String,
@@ -250,9 +257,9 @@ private fun rememberConnectBridge(
     }
 
     fun connect(c: String, mode: Mode, extension: ExtensionResolution?) {
-        val parsed = Code.parse(c)
+        val parsed = parseTarget(address, c)
         if (parsed == null) {
-            error = ctx.getString(R.string.problem_invalid_code)
+            error = ctx.getString(if (address == Lan.SERVER) R.string.lan_invalid_address else R.string.problem_invalid_code)
             errorCode = c
             return
         }
@@ -281,9 +288,9 @@ private fun rememberConnectBridge(
     }
 
     fun openTerminal(c: String) {
-        val parsed = Code.parse(c)
+        val parsed = parseTarget(address, c)
         if (parsed == null) {
-            error = ctx.getString(R.string.problem_invalid_code)
+            error = ctx.getString(if (address == Lan.SERVER) R.string.lan_invalid_address else R.string.problem_invalid_code)
             errorCode = c
             return
         }
@@ -302,9 +309,9 @@ private fun rememberConnectBridge(
     }
 
     fun openFiles(c: String, confirmed: Boolean = false) {
-        val parsed = Code.parse(c)
+        val parsed = parseTarget(address, c)
         if (parsed == null) {
-            error = ctx.getString(R.string.problem_invalid_code)
+            error = ctx.getString(if (address == Lan.SERVER) R.string.lan_invalid_address else R.string.problem_invalid_code)
             errorCode = c
             return
         }
@@ -358,7 +365,7 @@ private fun rememberConnectBridge(
             title = stringResource(R.string.files_replace_title),
             text = stringResource(
                 R.string.files_replace_text,
-                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: Code.format(cur?.code ?: ""),
+                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: formatTarget(cur?.server ?: address, cur?.code ?: ""),
             ),
             confirm = stringResource(R.string.files_close),
             destructive = true,
@@ -376,9 +383,12 @@ private fun rememberConnectBridge(
             title = { Text(stringResource(R.string.server)) },
             text = {
                 Column {
-                    Text(address, style = MaterialTheme.typography.bodyLarge)
+                    Text(if (address == Lan.SERVER) stringResource(R.string.lan_direct) else address, style = MaterialTheme.typography.bodyLarge)
                     Spacer(Modifier.height(8.dp))
-                    Text(Messages.server(ctx, server), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        if (address == Lan.SERVER) stringResource(R.string.lan_connect_hint) else Messages.server(ctx, server),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             },
             confirmButton = { TextButton(onClick = onDismissServerDetails) { Text(stringResource(R.string.close)) } },
@@ -494,16 +504,18 @@ fun ConnectTab(
                 Text(stringResource(R.string.tab_devices), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 ServerPill(server) { serverDetails = true }
             }
-            if (settings.relays.isNotEmpty()) {
-                ServerPicker(settings) { a -> app.updateSettings { it.selectRelay(a) } }
-            }
+            ServerPicker(
+                settings = settings,
+                onSelectRelay = { a -> app.updateSettings { it.selectRelay(a) } },
+                onSelectLan = { app.updateSettings { it.copy(lanControl = true) } },
+            )
         }
 
         val s = session
         if (s != null && (phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting)) {
             item {
                 ActiveSessionCard(
-                    name = cardName(s.hostName.collectAsState().value.ifBlank { Code.format(s.code) }, s.server),
+                    name = cardName(s.hostName.collectAsState().value.ifBlank { formatTarget(s.server, s.code) }, s.server),
                     os = s.hostOs.collectAsState().value,
                     status = stringResource(when {
                         s.access.collectAsState().value.viewOnly -> R.string.view_only
@@ -522,7 +534,7 @@ fun ConnectTab(
             item(key = "terminal-${t.deviceId}") {
                 val count = t.tabs.collectAsState().value.size
                 ActiveSessionCard(
-                    name = cardName(t.hostName.collectAsState().value.ifBlank { Code.format(t.code) }, t.server),
+                    name = cardName(t.hostName.collectAsState().value.ifBlank { formatTarget(t.server, t.code) }, t.server),
                     os = t.hostOs.collectAsState().value,
                     status = when (p) {
                         is RemoteSession.Phase.Ended -> stringResource(R.string.session_ended)
@@ -539,7 +551,7 @@ fun ConnectTab(
         if (f != null && (filesPhase is RemoteSession.Phase.Live || filesPhase is RemoteSession.Phase.Reconnecting)) {
             item {
                 ActiveSessionCard(
-                    name = f.hostName.collectAsState().value.ifBlank { Code.format(f.code) },
+                    name = f.hostName.collectAsState().value.ifBlank { formatTarget(f.server, f.code) },
                     os = f.hostOs.collectAsState().value,
                     status = stringResource(R.string.files_active),
                     action = stringResource(R.string.files_close),
@@ -642,13 +654,13 @@ fun ConnectTab(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            d.title().ifBlank { Code.format(d.code) },
+                            d.title().ifBlank { formatTarget(d.server, d.code) },
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            listOf(Code.format(d.code), d.hostOs).filter { it.isNotBlank() }.joinToString(" · "),
+                            listOf(formatTarget(d.server, d.code), d.hostOs).filter { it.isNotBlank() }.joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -766,8 +778,8 @@ fun ConnectTab(
                 }
 
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                SheetAction(R.string.copy_code, Icons.Outlined.ContentCopy) {
-                    app.clipboard.write(Code.format(d.code))
+                SheetAction(if (d.server == Lan.SERVER) R.string.lan_copy_address else R.string.copy_code, Icons.Outlined.ContentCopy) {
+                    app.clipboard.write(formatTarget(d.server, d.code))
                     scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
                 }
                 SheetAction(R.string.device_rename, Icons.Outlined.Edit) {
@@ -781,7 +793,7 @@ fun ConnectTab(
     }
 
     confirming?.let { (device, action) ->
-        val name = listOf(device.title(), Code.format(device.code)).filter { it.isNotBlank() }.joinToString(" · ")
+        val name = listOf(device.title(), formatTarget(device.server, device.code)).filter { it.isNotBlank() }.joinToString(" · ")
         val label = stringResource(action.label)
         val message = when (action) {
             DeviceAction.LOCK_SCREEN -> R.string.device_lock_confirm
@@ -814,7 +826,7 @@ fun ConnectTab(
         val count = cur.tabs.collectAsState().value.size
         ConfirmDialog(
             title = stringResource(R.string.disconnect_title),
-            text = stringResource(R.string.terminal_close_all_text, cur.hostName.collectAsState().value.ifBlank { Code.format(cur.code) }, count),
+            text = stringResource(R.string.terminal_close_all_text, cur.hostName.collectAsState().value.ifBlank { formatTarget(cur.server, cur.code) }, count),
             confirm = stringResource(R.string.disconnect),
             destructive = false,
             onDismiss = { closingTerminal = null },
@@ -833,7 +845,7 @@ fun ConnectTab(
                 title = stringResource(R.string.files_close_title),
                 text = stringResource(
                     R.string.files_close_text,
-                    cur.hostName.collectAsState().value.ifBlank { null } ?: Code.format(cur.code),
+                    cur.hostName.collectAsState().value.ifBlank { null } ?: formatTarget(cur.server, cur.code),
                 ),
                 confirm = stringResource(R.string.files_close),
                 destructive = true,
@@ -849,7 +861,7 @@ fun ConnectTab(
         EditTextDialog(
             title = stringResource(R.string.device_rename),
             initial = d.title(),
-            placeholder = d.hostName.ifBlank { Code.format(d.code) },
+            placeholder = d.hostName.ifBlank { formatTarget(d.server, d.code) },
             onDismiss = { renaming = null },
             onSave = {
                 app.devices.rename(d.id, it.takeIf { n -> n != d.hostName })
@@ -860,7 +872,10 @@ fun ConnectTab(
     deleting?.let { d ->
         ConfirmDialog(
             title = stringResource(R.string.device_delete_title),
-            text = stringResource(R.string.device_delete_text, d.title().ifBlank { Code.format(d.code) }),
+            text = stringResource(
+                if (d.server == Lan.SERVER) R.string.lan_delete_text else R.string.device_delete_text,
+                d.title().ifBlank { formatTarget(d.server, d.code) },
+            ),
             confirm = stringResource(R.string.delete),
             destructive = true,
             onDismiss = { deleting = null },
@@ -1039,6 +1054,7 @@ fun AssistTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: (
     val server by app.controller.server.collectAsState()
     val session by app.session.collectAsState()
     val settings by app.settings.flow.collectAsState()
+    val isLan = settings.lanControl
     val selected = when {
         settings.preferTerminal -> null
         settings.preferViewOnly -> Mode.VIEW_ONLY
@@ -1047,6 +1063,7 @@ fun AssistTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: (
     }
 
     var code by rememberSaveable { mutableStateOf("") }
+    var lanAddress by rememberSaveable { mutableStateOf("") }
     var serverDetails by remember { mutableStateOf(false) }
     var matchScreen by rememberSaveable { mutableStateOf(true) }
     var localLandscape by rememberSaveable { mutableStateOf<Boolean?>(null) }
@@ -1072,12 +1089,21 @@ fun AssistTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: (
 
     val bridge = rememberConnectBridge(
         onConnectedCode = { liveCode ->
-            if (Code.parse(code) == liveCode) code = ""
+            if (isLan) {
+                if (Lan.input(lanAddress) == liveCode) lanAddress = ""
+            } else if (Code.parse(code) == liveCode) {
+                code = ""
+            }
         },
         onOpenSettings = onOpenSettings,
         serverDetails = serverDetails,
         onDismissServerDetails = { serverDetails = false },
     )
+    val scanLan = rememberLanScanner(snackbar) { addr ->
+        lanAddress = addr
+        if (!isLan) app.updateSettings { it.copy(lanControl = true) }
+        bridge.clearError()
+    }
 
     fun choose(mode: Mode?) {
         if (selected != mode) {
@@ -1114,7 +1140,7 @@ fun AssistTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: (
             ServerPill(server) { serverDetails = true }
         }
 
-        if (server is ServerState.Disconnected) {
+        if (!isLan && server is ServerState.Disconnected) {
             ServerProblemCard((server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) }, onOpenSettings)
         }
 
@@ -1143,7 +1169,7 @@ fun AssistTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: (
                                 onClick = { choose(mode) },
                                 modifier = Modifier.weight(1f),
                             ) {
-                                if (busy != null && busy == Code.parse(code)) {
+                                if (busy != null && busy == parseTarget(app.controller.address, if (isLan) lanAddress else code)) {
                                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
                                 } else {
                                     Text(stringResource(label))
@@ -1229,41 +1255,97 @@ fun AssistTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: (
                         )
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.connect_hint), Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.labelLarge)
-                    if (code.length == 6) {
-                        TextButton(onClick = { go(code) }, enabled = bridge.busyCode == null && bridge.termBusyCode == null) {
-                            Text(stringResource(R.string.connect))
-                        }
-                    } else if (clipHasText && bridge.busyCode == null && bridge.termBusyCode == null) {
-                        TextButton(onClick = {
-                            val found = Code.find(app.clipboard.read())
-                            if (found != null) {
-                                code = found
-                                go(found)
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ModeButton(
+                        primary = !isLan,
+                        enabled = bridge.busyCode == null && bridge.termBusyCode == null && bridge.filesBusyCode == null,
+                        onClick = {
+                            if (isLan) app.updateSettings { it.copy(lanControl = false) }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text(stringResource(R.string.lan_via_code)) }
+                    ModeButton(
+                        primary = isLan,
+                        enabled = bridge.busyCode == null && bridge.termBusyCode == null && bridge.filesBusyCode == null,
+                        onClick = {
+                            if (!isLan) app.updateSettings { it.copy(lanControl = true) }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text(stringResource(R.string.lan_direct)) }
+                }
+                if (isLan) {
+                    Text(
+                        stringResource(R.string.lan_connect_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 10.dp),
+                    )
+                    LanInput(
+                        value = lanAddress,
+                        busy = bridge.busyCode != null || bridge.termBusyCode != null,
+                        isError = bridge.error != null && bridge.errorCode == lanAddress,
+                        onEdit = {
+                            lanAddress = it
+                            if (bridge.errorCode != null) bridge.clearError()
+                        },
+                        onScan = scanLan,
+                        onPaste = if (clipHasText) ({
+                            val pasted = app.clipboard.read()?.trim().orEmpty()
+                            val parsed = Lan.input(pasted)
+                            if (parsed != null) {
+                                lanAddress = parsed
+                                bridge.clearError()
                             } else {
-                                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
+                                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.lan_invalid_address)) }
                             }
-                        }) {
-                            Icon(Icons.Outlined.ContentPaste, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.connect_paste))
+                        }) else null,
+                        onSubmit = { go(lanAddress) },
+                        onCancel = {
+                            app.session.value?.let { app.endSession(it) }
+                            app.terminals.value.filter { it.server == Lan.SERVER }.forEach { app.endTerminal(it) }
+                        },
+                    )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.connect_hint), Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.labelLarge)
+                        if (code.length == 6) {
+                            TextButton(onClick = { go(code) }, enabled = bridge.busyCode == null && bridge.termBusyCode == null) {
+                                Text(stringResource(R.string.connect))
+                            }
+                        } else if (clipHasText && bridge.busyCode == null && bridge.termBusyCode == null) {
+                            TextButton(onClick = {
+                                val found = Code.find(app.clipboard.read())
+                                if (found != null) {
+                                    code = found
+                                    go(found)
+                                } else {
+                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
+                                }
+                            }) {
+                                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.connect_paste))
+                            }
                         }
                     }
+                    val codeLabel = stringResource(R.string.connect_title)
+                    CodeInput(
+                        value = code,
+                        onValueChange = {
+                            code = it
+                            if (bridge.errorCode != null) bridge.clearError()
+                        },
+                        onComplete = { go(it) },
+                        enabled = bridge.busyCode == null && bridge.termBusyCode == null && bridge.filesBusyCode == null,
+                        isError = bridge.error != null && bridge.errorCode == code,
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = codeLabel },
+                    )
                 }
-                val codeLabel = stringResource(R.string.connect_title)
-                CodeInput(
-                    value = code,
-                    onValueChange = {
-                        code = it
-                        if (bridge.errorCode != null) bridge.clearError()
-                    },
-                    onComplete = { go(it) },
-                    enabled = bridge.busyCode == null && bridge.termBusyCode == null && bridge.filesBusyCode == null,
-                    isError = bridge.error != null && bridge.errorCode == code,
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = codeLabel },
-                )
-                AnimatedVisibility(bridge.error != null && (bridge.errorCode == null || bridge.errorCode == code || code.isEmpty())) {
+                val activeInput = if (isLan) lanAddress else code
+                AnimatedVisibility(bridge.error != null && (bridge.errorCode == null || bridge.errorCode == activeInput || activeInput.isEmpty())) {
                     Text(
                         bridge.error ?: "",
                         color = MaterialTheme.colorScheme.error,
@@ -1271,14 +1353,15 @@ fun AssistTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: (
                         modifier = Modifier.padding(top = 12.dp),
                     )
                 }
-                if (code.length == 6 || bridge.filesBusyCode != null) {
+                val canOpenFiles = if (isLan) Lan.input(lanAddress) != null else code.length == 6
+                if (canOpenFiles || bridge.filesBusyCode != null) {
                     Spacer(Modifier.height(10.dp))
                     OutlinedButton(
                         enabled = bridge.busyCode == null && bridge.termBusyCode == null && bridge.filesBusyCode == null,
-                        onClick = { bridge.openFiles(code, false) },
+                        onClick = { bridge.openFiles(activeInput, false) },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        if (bridge.filesBusyCode != null && bridge.filesBusyCode == Code.parse(code)) {
+                        if (bridge.filesBusyCode != null && bridge.filesBusyCode == parseTarget(app.controller.address, activeInput)) {
                             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
                         } else {
                             Icon(Icons.Outlined.FolderOpen, null, Modifier.size(16.dp))
@@ -1368,7 +1451,7 @@ private fun DeviceCard(
     onCancel: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val title = d.title().ifBlank { Code.format(d.code) }
+    val title = d.title().ifBlank { formatTarget(d.server, d.code) }
     val isOffline = onlineState == false
     val thumbVersion by DeviceThumbnails.version.collectAsState()
     val thumb by produceState(initialValue = DeviceThumbnails.peek(d.code), d.code, thumbVersion) {
@@ -1429,7 +1512,7 @@ private fun DeviceCard(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }
-                val sub = listOf(Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed))
+                val sub = listOf(formatTarget(d.server, d.code), d.hostOs, Messages.ago(ctx, d.lastUsed))
                     .filter { it.isNotBlank() }
                     .joinToString(" · ")
                 Text(
@@ -1610,18 +1693,35 @@ private fun EmptyDevices(onGoAssist: () -> Unit) {
 }
 
 @Composable
-private fun ServerPicker(settings: Settings, onSelect: (String) -> Unit) {
+private fun ServerPicker(
+    settings: Settings,
+    onSelectRelay: (String) -> Unit,
+    onSelectLan: () -> Unit,
+) {
+    val isLan = settings.lanControl
     val current = settings.selectedRelay
     var open by remember { mutableStateOf(false) }
     Box {
         TextButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Outlined.Dns, stringResource(R.string.server))
-            Text(current.label, Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                if (isLan) stringResource(R.string.lan_direct) else current.label,
+                Modifier.weight(1f).padding(horizontal = 10.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Icon(Icons.Outlined.ArrowDropDown, null)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                modifier = Modifier.semantics { this.selected = isLan },
+                text = { Text(stringResource(R.string.lan_direct)) },
+                trailingIcon = { if (isLan) Icon(Icons.Outlined.Check, null) },
+                onClick = { open = false; onSelectLan() },
+            )
+            HorizontalDivider()
             for (relay in settings.servers) {
-                val selected = relay.server == current.server
+                val selected = !isLan && relay.server == current.server
                 DropdownMenuItem(
                     modifier = Modifier.semantics { this.selected = selected },
                     text = {
@@ -1632,7 +1732,7 @@ private fun ServerPicker(settings: Settings, onSelect: (String) -> Unit) {
                         }
                     },
                     trailingIcon = { if (selected) Icon(Icons.Outlined.Check, null) },
-                    onClick = { open = false; onSelect(relay.server) },
+                    onClick = { open = false; onSelectRelay(relay.server) },
                 )
             }
         }

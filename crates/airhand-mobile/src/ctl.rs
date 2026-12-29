@@ -20,7 +20,7 @@ use airhand_link::controller::{
 };
 use airhand_link::net::{MemoryTrust, Report, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::{Identity, hex, unhex32};
-use airhand_link::{LinkConfig, Problem, ServerState};
+use airhand_link::{LinkConfig, Problem, ServerState, lan};
 use airhand_proto::fs::{FileRateLimit, FsConflict, FsRequest};
 use airhand_proto::handshake::DeviceAction;
 use airhand_proto::signal::{PresenceTarget, ResumeToken};
@@ -103,6 +103,13 @@ impl LinkSettings {
 
     /// `events`：第一次连上服务器时把记下的指纹作为事件（[`TRUST_EVENT`]）放进这里
     pub fn link(&self, events: Arc<Queue<String>>) -> Result<LinkConfig> {
+        if self.server.trim() == lan::NAMESPACE {
+            anyhow::ensure!(
+                self.fingerprint.is_empty() && self.trust.is_none(),
+                "LAN connections cannot use relay trust"
+            );
+            return Ok(LinkConfig::lan(lan::DEFAULT_PORT, &self.name, &self.os));
+        }
         let learned = self.trust.as_ref().and_then(|t| {
             let fp = parse_fingerprint(&t.fp).ok()??;
             Some((t.server.trim(), fp))
@@ -223,6 +230,7 @@ pub enum Cmd {
 
 pub struct Ctl {
     svc: ControllerService,
+    is_lan: bool,
     events: Arc<Queue<String>>,
     sessions: Mutex<HashMap<u32, Arc<SessionQueue>>>,
     downloads: Arc<Mutex<HashMap<u64, (u32, watch::Sender<bool>)>>>,
@@ -233,6 +241,7 @@ impl Ctl {
     pub fn start(cfg: &LinkSettings) -> Result<Arc<Ctl>> {
         let events = Arc::new(Queue::new(256));
         let link = Arc::new(cfg.link(events.clone())?);
+        let is_lan = link.is_lan();
         let ev = events.clone();
         let report: Report = Arc::new(move |s: ServerState| {
             ev.push(json!({ "type": "server", "state": s }).to_string());
@@ -259,6 +268,7 @@ impl Ctl {
         }
         Ok(Arc::new(Ctl {
             svc,
+            is_lan,
             events,
             sessions: Mutex::default(),
             downloads: Arc::default(),
@@ -385,6 +395,9 @@ impl Ctl {
                 req: FsRequest::SetRateLimit { limit },
             }),
             Cmd::WatchPresence { targets } => {
+                if self.is_lan {
+                    return json!({ "ok": null }).to_string();
+                }
                 let parsed = targets
                     .into_iter()
                     .filter_map(|t| {
@@ -542,11 +555,17 @@ impl Ctl {
         }
     }
 
-    fn connect(&self, code: &str, opts: ConnectOptions) -> String {
+    fn connect(&self, code: &str, mut opts: ConnectOptions) -> String {
+        let target = if self.is_lan {
+            opts.resume = None;
+            code.trim().strip_prefix("airhand://lan/").unwrap_or(code.trim())
+        } else {
+            code
+        };
         let queue = Arc::new(SessionQueue::default());
         let result = rt().block_on(
             self.svc
-                .connect(code, opts, queue.clone(), Frontend::Browser),
+                .connect(target, opts, queue.clone(), Frontend::Browser),
         );
         match result {
             Ok(info) => {
@@ -792,5 +811,29 @@ mod tests {
                 limit: FileRateLimit::Limit5M
             }
         ));
+    }
+
+    #[test]
+    fn lan_never_starts_relay_trust_or_presence() {
+        let cfg: LinkSettings = serde_json::from_str(
+            r#"{"server":"lan","name":"Phone","os":"Android 15"}"#,
+        )
+        .unwrap();
+        let events = Arc::new(Queue::new(16));
+        let link = cfg.link(events.clone()).unwrap();
+        assert!(link.is_lan());
+        assert!(events.pop(Duration::ZERO).is_none());
+
+        let with_fp: LinkSettings = serde_json::from_str(
+            r#"{"server":"lan","fingerprint":"0000000000000000000000000000000000000000000000000000000000000000"}"#,
+        )
+        .unwrap();
+        assert!(with_fp.link(events.clone()).is_err());
+
+        let with_trust: LinkSettings = serde_json::from_str(
+            r#"{"server":"lan","trust":{"server":"lan","fp":"0000000000000000000000000000000000000000000000000000000000000000"}}"#,
+        )
+        .unwrap();
+        assert!(with_trust.link(events).is_err());
     }
 }

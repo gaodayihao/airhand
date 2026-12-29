@@ -33,12 +33,15 @@ import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,9 +52,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -78,6 +83,7 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.core.Code
 import app.airhand.android.core.ServerState
+import app.airhand.android.data.Lan
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.host.InputService
@@ -323,6 +329,19 @@ fun ShareContent(snackbar: SnackbarHostState, showHeader: Boolean = true) {
                 app.updateSettings { it.copy(hostViewOnly = on) }
             }
         }
+        Spacer(Modifier.height(12.dp))
+        LanSharingCard(
+            enabled = settings.lanEnabled,
+            port = settings.lanPort,
+            running = st.running,
+            addresses = st.lanAddresses,
+            onToggle = { on -> app.updateSettings { it.copy(lanEnabled = on) } },
+            onPort = { p -> app.updateSettings { it.copy(lanPort = p) } },
+            onCopy = { addr ->
+                app.clipboard.write(addr)
+                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
+            },
+        )
         SectionTitle(stringResource(R.string.permissions))
         Card(
             Modifier
@@ -434,6 +453,109 @@ fun ShareContent(snackbar: SnackbarHostState, showHeader: Boolean = true) {
 }
 
 /** 停止共享始终可见，不必滚过控制码、配对码和连接列表。 */
+@Composable
+private fun LanSharingCard(
+    enabled: Boolean,
+    port: Int,
+    running: Boolean,
+    addresses: List<String>,
+    onToggle: (Boolean) -> Unit,
+    onPort: (Int) -> Unit,
+    onCopy: (String) -> Unit,
+) {
+    var portDraft by remember(port) { mutableStateOf(port.toString()) }
+    var portError by remember { mutableStateOf(false) }
+    var qrAddress by remember { mutableStateOf<String?>(null) }
+
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(Modifier.padding(bottom = 12.dp)) {
+            Toggle(
+                Icons.Outlined.Wifi,
+                stringResource(R.string.lan_sharing_title),
+                stringResource(R.string.lan_sharing_hint),
+                enabled,
+                onToggle,
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = portDraft,
+                    onValueChange = {
+                        portDraft = it.filter(Char::isDigit).take(5)
+                        portError = false
+                    },
+                    label = { Text(stringResource(R.string.lan_port)) },
+                    singleLine = true,
+                    isError = portError,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                val parsed = Lan.port(portDraft)
+                if (portDraft != port.toString()) {
+                    FilledTonalButton(onClick = {
+                        if (parsed == null) portError = true else onPort(parsed)
+                    }) {
+                        Text(stringResource(R.string.lan_port_apply))
+                    }
+                }
+            }
+            if (portError) {
+                Text(
+                    stringResource(R.string.lan_port_invalid),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            if (enabled && running) {
+                Spacer(Modifier.height(8.dp))
+                if (addresses.isEmpty()) {
+                    Text(
+                        stringResource(R.string.lan_no_address),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                } else {
+                    Text(
+                        stringResource(R.string.lan_address_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                    for (addr in addresses) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(addr, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { onCopy(addr) }) {
+                                Icon(Icons.Outlined.ContentCopy, stringResource(R.string.lan_copy_address))
+                            }
+                            if (Lan.address(addr) != null) {
+                                IconButton(onClick = { qrAddress = addr }) {
+                                    Icon(Icons.Outlined.QrCode2, stringResource(R.string.lan_qr))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    qrAddress?.let { addr ->
+        LanQrDialog(addr) { qrAddress = null }
+    }
+}
+
 @Composable
 private fun SharePage(modifier: Modifier, running: Boolean, onStop: () -> Unit, content: @Composable () -> Unit) {
     Column(modifier) {

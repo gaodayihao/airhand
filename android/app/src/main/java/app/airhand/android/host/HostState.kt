@@ -33,6 +33,8 @@ data class HostStatus(
     val stoppedReason: String? = null,
     /** 声音共享不了的原因 */
     val audioProblem: String? = null,
+    /** 当前绑定的局域网直连地址（`IP:port`） */
+    val lanAddresses: List<String> = emptyList(),
 )
 
 object HostState {

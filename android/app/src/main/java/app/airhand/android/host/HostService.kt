@@ -129,6 +129,7 @@ class HostService : Service() {
             .put("identity", app.settings.identity())
             // 配对码、配对过的控制端（没有的话 Rust 生成配对码，用 pairing 事件交回来保存）
             .put("pairing", app.pairing.value?.toJson() ?: JSONObject.NULL)
+            .put("lanPort", if (s.lanEnabled) s.lanPort else JSONObject.NULL)
         val h = try {
             Native.hostStart(cfg.toString())
         } catch (e: IllegalArgumentException) {
@@ -148,7 +149,9 @@ class HostService : Service() {
         audio?.release()
         audio = null
         releaseWakeLock()
-        HostState.update { it.copy(viewers = emptyList(), streaming = false, server = ServerState.Connecting) }
+        HostState.update {
+            it.copy(viewers = emptyList(), streaming = false, server = ServerState.Connecting, lanAddresses = emptyList())
+        }
     }
 
     /** 服务器设置变了：用新设置重新连接（屏幕录制授权保留） */
@@ -207,6 +210,11 @@ class HostService : Service() {
                 for (v in viewers) if (before[v.id] != v.viewOnly) notifyConnected(v)
             }
             "pairing" -> e.optJSONObject("state")?.let { app.pairing.save(Pairing.parse(it)) }
+            "lanAddresses" -> {
+                val arr = e.optJSONArray("addresses") ?: JSONArray()
+                val addrs = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+                HostState.update { it.copy(lanAddresses = addrs) }
+            }
             "video" -> {
                 val active = e.optBoolean("active")
                 capture?.setActive(active)

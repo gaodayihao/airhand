@@ -107,6 +107,12 @@ data class Settings(
     val relays: List<Relay> = emptyList(),
     /** 远程页选中的额外服务器；空表示主服务器。 */
     val selectedServer: String = "",
+    /** 远程页当前处于局域网直连模式（`Lan.SERVER`） */
+    val lanControl: Boolean = false,
+    /** 共享本机时同时监听局域网直连 UDP 端口 */
+    val lanEnabled: Boolean = false,
+    /** 局域网直连监听的 UDP 端口（默认 4434） */
+    val lanPort: Int = Lan.DEFAULT_PORT,
     /** 告诉对方的本机名称，空字符串表示用系统里的设备名称 */
     val deviceName: String = "",
     /** Android 12 及以下的界面语言；Android 13 起由系统保存。 */
@@ -216,6 +222,9 @@ data class Settings(
         .put("trustedFp", trustedFp)
         .put("relays", JSONArray(relays.map { it.toJson() }))
         .put("selectedServer", selectedServer)
+        .put("lanControl", lanControl)
+        .put("lanEnabled", lanEnabled)
+        .put("lanPort", lanPort)
         .put("deviceName", deviceName)
         .put("language", language.tag.ifEmpty { null })
         .put("preset", (Preset.match(quality()) ?: Preset.DEFAULT).id)
@@ -283,10 +292,24 @@ data class Settings(
             val tips = o.optJSONArray("tipsSeen")
             val primary = o.optString("server", d.server).ifBlank { d.server }.trim()
             val relays = Relay.parseList(o.optJSONArray("relays"), primary)
+            val rawLanPort = if (o.has("lanPort")) o.opt("lanPort") else null
+            val validLanPort = when (rawLanPort) {
+                null -> Lan.DEFAULT_PORT
+                is Number -> {
+                    val v = rawLanPort.toInt()
+                    if (rawLanPort.toDouble() == v.toDouble() && v in 1..65535) v else null
+                }
+                else -> null
+            }
+            val lanEnabled = validLanPort != null && (o.opt("lanEnabled") == true)
+            val lanPort = validLanPort ?: Lan.DEFAULT_PORT
             return Settings(
                 server = primary,
                 relays = relays,
                 selectedServer = relays.firstOrNull { it.server == o.optString("selectedServer") }?.server.orEmpty(),
+                lanControl = o.opt("lanControl") == true,
+                lanEnabled = lanEnabled,
+                lanPort = lanPort,
                 fingerprint = o.optString("fingerprint", d.fingerprint),
                 trustedServer = o.optString("trustedServer", ""),
                 trustedFp = o.optString("trustedFp", ""),
@@ -401,7 +424,11 @@ class SettingsStore(context: Context) {
 }
 
 /** 同一个控制码在不同中转服务器上是不同设备。只在本机存储用，协议里仍然传六位码。 */
-fun deviceKey(server: String, code: String) = "${server.trim().lowercase()}/$code"
+fun deviceKey(server: String, code: String): String {
+    val srv = server.trim().lowercase()
+    val normCode = if (srv == Lan.SERVER) Lan.address(code) ?: code else code
+    return "$srv/$normCode"
+}
 
 /** 连接过的设备 */
 data class SavedDevice(
@@ -483,7 +510,14 @@ class DeviceStore internal constructor(primary: String, text: String?, private v
         if (text == null) return emptyList()
         return runCatching {
             val a = JSONArray(text)
-            (0 until a.length()).mapNotNull { runCatching { SavedDevice.parse(a.getJSONObject(it)) }.getOrNull() }
+            (0 until a.length()).mapNotNull {
+                runCatching { SavedDevice.parse(a.getJSONObject(it)) }.getOrNull()
+            }.mapNotNull { d ->
+                if (d.server.equals(Lan.SERVER, ignoreCase = true)) {
+                    val addr = Lan.address(d.code) ?: return@mapNotNull null
+                    d.copy(server = Lan.SERVER, code = addr, resume = null)
+                } else d
+            }
         }.getOrDefault(emptyList()).sortedByDescending { it.lastUsed }
     }
 
@@ -504,12 +538,15 @@ class DeviceStore internal constructor(primary: String, text: String?, private v
 
     /** 连上了：记下（或者更新）这台设备。`hostKey` 是这次确认过的对方公钥（第一次连上、或者用户信任了新的身份） */
     @Synchronized
-    fun connected(server: String, code: String, hostName: String, hostOs: String, resume: String, hostKey: String?) {
-        val old = get(deviceKey(server, code))
-        val d = (old ?: SavedDevice(code, server = server)).copy(
+    fun connected(server: String, code: String, hostName: String, hostOs: String, resume: String?, hostKey: String?) {
+        val isLan = server.equals(Lan.SERVER, ignoreCase = true)
+        val normServer = if (isLan) Lan.SERVER else server
+        val normCode = if (isLan) (Lan.address(code) ?: return) else code
+        val old = get(deviceKey(normServer, normCode))
+        val d = (old ?: SavedDevice(normCode, server = normServer)).copy(
             hostName = hostName.ifBlank { old?.hostName ?: "" },
             hostOs = hostOs.ifBlank { old?.hostOs ?: "" },
-            resume = resume,
+            resume = if (isLan) null else resume?.takeIf { it.isNotBlank() },
             lastUsed = System.currentTimeMillis(),
             hostKey = hostKey?.takeIf { it.isNotBlank() } ?: old?.hostKey,
         )

@@ -953,4 +953,25 @@
     <string name="menu_game_keys_toggle">游戏按键</string>
     <string name="menu_mouse_lock_short">锁定鼠标</string>
     <string name="dragging_indicator">拖动中</string>
+    <string name="lan_via_code">控制码</string>
+    <string name="lan_direct">局域网直连</string>
+    <string name="lan_connect_hint">两台设备在同一局域网时，输入对方的 IP 地址即可（默认端口 4434），无需外网或中转服务器。</string>
+    <string name="lan_address">IP 地址和端口</string>
+    <string name="lan_invalid_address">请输入私有 IPv4 或 IPv6 ULA 地址和 UDP 端口，例如 192.168.1.2:4434 或 [fd00::1]:4434。</string>
+    <string name="lan_copy_address">复制地址</string>
+    <string name="lan_paste_address">粘贴地址</string>
+    <string name="lan_scan">扫码连接</string>
+    <string name="lan_scan_prompt">请扫描对方 Airhand 显示的局域网二维码</string>
+    <string name="lan_invalid_qr">这不是有效的 Airhand 局域网二维码，请扫描对方显示的二维码。</string>
+    <string name="lan_camera_denied">无法使用相机。请在系统设置中允许相机权限，或手动输入地址。</string>
+    <string name="lan_qr">二维码</string>
+    <string name="lan_qr_hint">在对方的 Airhand 中选择“局域网直连 → 扫码连接”。二维码只包含地址，首次连接仍需单独输入配对码。</string>
+    <string name="lan_sharing_title">局域网直连共享</string>
+    <string name="lan_sharing_hint">允许同一局域网内的设备输入 IP 地址或扫码直连，无需中转服务器。</string>
+    <string name="lan_no_address">暂无可用的局域网地址，请检查无线网络或网线连接及 UDP 端口。</string>
+    <string name="lan_address_hint">请在对方设备上输入下方地址，或让对方扫描对应的二维码。</string>
+    <string name="lan_port">局域网 UDP 端口</string>
+    <string name="lan_port_invalid">请输入 1 到 65535 之间的端口号。</string>
+    <string name="lan_port_apply">应用</string>
+    <string name="lan_delete_text">断开与“%1$s”的所有会话并删除已记住的局域网设备身份？下次连接时需要重新输入地址。</string>
 </resources>
